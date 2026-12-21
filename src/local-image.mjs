@@ -1,0 +1,131 @@
+import { uploadsRoot, isUploadedPath } from './attachment-text.mjs';
+import { constants } from 'node:fs';
+import { lstat, open, realpath } from 'node:fs/promises';
+import os from 'node:os';
+import { dirname, extname, isAbsolute, normalize, resolve, sep } from 'node:path';
+
+const maxImageBytes = 12 * 1024 * 1024;
+const imageExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+const threadIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const homeCollections = new Set([
+  'applications', 'code', 'desktop', 'documents', 'downloads', 'library', 'movies',
+  'music', 'pictures', 'projects', 'public', 'repos', 'work', 'workspace', 'workspaces'
+]);
+const statOptions = { bigint: true };
+
+// Darwin's <sys/fcntl.h> defines O_NOFOLLOW_ANY, which Node 20 does not expose.
+const noFollowAny = 0x20000000;
+
+function contains(root, path) {
+  return path.startsWith(root + sep);
+}
+
+function validPath(path) {
+  return typeof path === 'string' && path.length > 0
+    && !path.includes('\0') && !path.split(sep).includes('..');
+}
+
+function eligibleProjectRoot(root, home) {
+  if (!validPath(root) || !isAbsolute(root)) return undefined;
+  root = resolve(root);
+  const parts = root.split(sep).filter(Boolean);
+  if (parts.length < 3 || parts[0] === 'System' || root === home || contains(root, home)) {
+    return undefined;
+  }
+  if (contains(home, root)) {
+    const [name, ...nested] = root.slice(home.length + 1).split(sep);
+    if (name.startsWith('.') || (nested.length === 0 && homeCollections.has(name.toLowerCase()))) {
+      return undefined;
+    }
+  }
+  return root;
+}
+
+function sameIdentity(before, after) {
+  return before.dev === after.dev && before.ino === after.ino
+    && before.birthtimeNs === after.birthtimeNs;
+}
+
+function sameFile(before, after) {
+  return sameIdentity(before, after) && before.size === after.size
+    && before.ctimeNs === after.ctimeNs && before.mtimeNs === after.mtimeNs;
+}
+
+function eligibleFile(stat) {
+  return stat.isFile() && stat.nlink === 1n && stat.size <= BigInt(maxImageBytes);
+}
+
+async function snapshotDirectories(path) {
+  const directories = [];
+  for (let current = dirname(path); ; current = dirname(current)) {
+    directories.unshift(current);
+    if (current === sep) break;
+  }
+  const snapshot = [];
+  for (const directory of directories) {
+    const stat = await lstat(directory, statOptions);
+    if (!stat.isDirectory()) throw new Error();
+    snapshot.push([directory, stat]);
+  }
+  return snapshot;
+}
+
+async function verifyFile(handle, path, before, directories) {
+  const opened = await handle.stat(statOptions);
+  const named = await lstat(path, statOptions);
+  if (!eligibleFile(opened) || !eligibleFile(named)
+    || !sameFile(before, opened) || !sameFile(opened, named)) {
+    throw new Error();
+  }
+  for (const [directory, snapshot] of directories) {
+    const current = await lstat(directory, statOptions);
+    if (!current.isDirectory() || !sameIdentity(snapshot, current)) throw new Error();
+  }
+}
+
+export async function readLocalImage({ path, threadId, projectRoot, uploadClientId } = {}) {
+  try {
+    if (process.platform !== 'darwin' || !validPath(path) || path.endsWith(sep)
+      || !imageExtensions.has(extname(path).toLowerCase())
+      || typeof threadId !== 'string' || threadId.length !== 36 || !threadIdPattern.test(threadId)) {
+      throw new Error();
+    }
+
+    const home = await realpath(os.homedir());
+    const generatedRoot = resolve(home, '.codex', 'generated_images', threadId.toLowerCase());
+    const absolute = isAbsolute(path);
+    const requested = normalize(path);
+    const root = absolute && isUploadedPath(requested, threadId, uploadClientId)
+      ? resolve(uploadsRoot, threadId, uploadClientId)
+      : absolute && contains(generatedRoot, requested)
+      ? generatedRoot
+      : eligibleProjectRoot(projectRoot, home);
+    if (!root || await realpath(root) !== root) throw new Error();
+
+    const file = resolve(root, requested);
+    if (!contains(root, file)) throw new Error();
+    // Access to uploads is never implied by a parent project registration.
+    if (contains(uploadsRoot.toLowerCase(), file.toLowerCase()) &&
+        !isUploadedPath(file, threadId, uploadClientId)) throw new Error();
+    const directories = await snapshotDirectories(file);
+    const before = await lstat(file, statOptions);
+    if (!eligibleFile(before)) throw new Error();
+
+    const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK | noFollowAny);
+    try {
+      await verifyFile(handle, file, before, directories);
+      const contents = Buffer.allocUnsafe(Number(before.size));
+      for (let offset = 0; offset < contents.length;) {
+        const { bytesRead } = await handle.read(contents, offset, contents.length - offset, offset);
+        if (bytesRead === 0) throw new Error();
+        offset += bytesRead;
+      }
+      await verifyFile(handle, file, before, directories);
+      return contents;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    throw new Error('无法读取此会话引用的本地图片。');
+  }
+}

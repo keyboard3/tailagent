@@ -1,0 +1,805 @@
+import { createHash } from 'node:crypto';
+import { basename, isAbsolute, relative, resolve } from 'node:path';
+import { withFiles, showAttachments } from './attachment-text.mjs';
+import { createImageRegistry, imageKeyPattern, messageImageSources } from './images.mjs';
+import { createReplyFeed } from './replies.mjs';
+import { createTransport } from './transport.mjs';
+import { turnQuestions } from './turn-questions.mjs';
+import { createUploadStore, validateFiles } from './uploads.mjs';
+
+const historyLimit = 12;
+const listLimit = 24;
+const projectLimit = 100;
+const projectPageLimit = 5;
+const modelLimit = 100;
+const modelPageLimit = 5;
+// codex-rs/state/src/lib.rs PINNED_THREAD_SECTION_ID
+const pinnedSection = '01984de2-8f74-7c91-a3b2-5c5e937cf318';
+const sourceKinds = ['vscode', 'cli', 'exec'];
+const threadIdPattern = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+const projectKeyPattern = /^[\w-]{22}$/;
+const clientIdPattern = /^[\w.-]{1,128}$/;
+const statuses = new Set(['completed', 'inProgress', 'interrupted', 'failed']);
+const asyncQuestionTool = 'request_user_input_async';
+const questionReplyFields = ['questionItemId', 'question', 'answer'];
+const unavailable = '暂时无法核对官方服务状态。';
+const busy = '该会话正在处理一次提交。';
+const imageUnavailable = '找不到该会话图片。';
+const imagePageLimit = 64;
+const replyTurnLimit = 4;
+const replyPageLimit = 3;
+
+function failure(statusCode, message) {
+  return Object.assign(new Error(message), { statusCode });
+}
+
+function threadId(value) {
+  if (typeof value !== 'string' || !threadIdPattern.test(value)) {
+    throw failure(400, '会话 ID 无效。');
+  }
+  return value.toLowerCase();
+}
+
+function isCursor(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 2048 &&
+    !/[\x00-\x1f\x7f]/.test(value);
+}
+
+function inputCursor(value) {
+  if (value == null) return null;
+  if (!isCursor(value)) throw failure(400, '分页位置无效。');
+  return value;
+}
+
+function projectThreadCursor(key, value) {
+  if (value == null) return { cursor: null, legacy: false };
+  if (typeof value === 'string') {
+    if (value.startsWith(`${key}:p:`)) return { cursor: inputCursor(value.slice(key.length + 3)), legacy: false };
+    if (value.startsWith(`${key}:c:`)) {
+      return { cursor: inputCursor(value.slice(key.length + 3) || null), legacy: true };
+    }
+  }
+  throw failure(400, '分页位置无效。');
+}
+
+function checkedPage(response, cursor, limit) {
+  const { data, nextCursor } = response ?? {};
+  if (!Array.isArray(data) || data.length > limit ||
+      (nextCursor !== null && (!isCursor(nextCursor) || nextCursor === cursor))) {
+    throw failure(502, unavailable);
+  }
+  return { data, nextCursor };
+}
+
+function isOrdinary(thread) {
+  return thread && typeof thread.id === 'string' && threadIdPattern.test(thread.id) &&
+    sourceKinds.includes(thread.source) && thread.ephemeral === false &&
+    thread.archived !== true && thread.parentThreadId == null;
+}
+
+function settingValue(value) {
+  return typeof value === 'string' && value.trim() ? value : null;
+}
+
+function isPinEligible(thread) {
+  return isOrdinary(thread) && thread.parentThreadId === null &&
+    (thread.archived === undefined || thread.archived === false);
+}
+
+function sectionPinState(section) {
+  if (section === null) return false;
+  if (section?.id === pinnedSection) return true;
+  return undefined;
+}
+
+function hashProjectKey(identity) {
+  return createHash('sha256').update(identity).digest('base64url').slice(0, 22);
+}
+
+function threadSummary(thread) {
+  const cwd = typeof thread.cwd === 'string' && isAbsolute(thread.cwd) ? thread.cwd : '';
+  const projectIdentity = typeof thread.projectId === 'string' && thread.projectId.trim()
+    ? `project:${thread.projectId}`
+    : cwd ? `cwd:${cwd}` : `thread:${thread.id}`;
+  const pinState = sectionPinState(thread.section);
+  return {
+    id: thread.id,
+    title: typeof thread.name === 'string' && thread.name.trim()
+      ? thread.name.slice(0, 240) : '未命名会话',
+    project: cwd ? basename(cwd).slice(0, 120) : '',
+    projectKey: hashProjectKey(projectIdentity),
+    pinned: pinState === true,
+    canPin: isPinEligible(thread) && pinState !== undefined && thread.status?.type === 'notLoaded',
+    updatedAt: Number.isSafeInteger(thread.updatedAt) ? thread.updatedAt : 0
+  };
+}
+
+function visibleMessage(item) {
+  const moderation = item.moderation;
+  return moderation?.display ? moderation.display.mode === 'show' : !moderation?.moderated;
+}
+
+function lastVisibleAgentMessage(turn) {
+  return turn.items.findLast(item => item?.type === 'agentMessage' && visibleMessage(item));
+}
+
+function asyncQuestionKey(messageId, index) {
+  const identity = JSON.stringify([asyncQuestionTool, messageId, index]);
+  return createHash('sha256').update(identity).digest('base64url').slice(0, 22);
+}
+
+function replyQuestionKey(questionItemId) {
+  let identity;
+  try {
+    identity = JSON.parse(questionItemId);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(identity) || identity.length !== 3) return undefined;
+  const [tool, messageId, index] = identity;
+  if (tool === asyncQuestionTool && typeof messageId === 'string' && messageId && messageId.isWellFormed() &&
+      Number.isSafeInteger(index) && index >= 0) {
+    return asyncQuestionKey(messageId, index);
+  }
+  return undefined;
+}
+
+function hasDuplicateReplyFields(json, replyDepth) {
+  // Walk keys in the already validated JSON. Serde rejects duplicate reply fields.
+  const tokens = /("(?:[^"\\]|\\.)*")\s*:|"(?:[^"\\]|\\.)*"|[{}\[\]]/gs;
+  let depth = 0;
+  let keys;
+  for (const [token, key] of json.matchAll(tokens)) {
+    if (token === '{' || token === '[') {
+      depth += 1;
+      if (depth === replyDepth && token === '{') keys = new Set();
+    } else if (token === '}' || token === ']') {
+      depth -= 1;
+    } else if (depth === replyDepth && key) {
+      const name = JSON.parse(key);
+      if (!questionReplyFields.includes(name)) continue;
+      if (keys.has(name)) return true;
+      keys.add(name);
+    }
+  }
+  return false;
+}
+
+function parseQuestionReplies(text) {
+  const start = '<send_user_message_question_reply>';
+  const end = '</send_user_message_question_reply>';
+  const requestHeading = '\n## My request for Codex:\n';
+  const edgeWhitespace = /^\p{White_Space}+|\p{White_Space}+$/gu;
+  let body = text.replace(edgeWhitespace, '');
+  if (body.startsWith('# Context from my IDE setup:\n')) {
+    const requestStart = body.lastIndexOf(requestHeading);
+    if (requestStart === -1) return null;
+    body = body.slice(requestStart + requestHeading.length).replace(edgeWhitespace, '');
+  }
+  if (!body.startsWith(start) || !body.endsWith(end)) return null;
+
+  const json = body.slice(start.length, -end.length);
+  let payload;
+  try {
+    payload = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  const batched = Array.isArray(payload);
+  const replies = batched ? payload : [payload];
+  if (!replies.length || !replies.every(reply => reply && typeof reply === 'object' && questionReplyFields.every(field =>
+    Object.hasOwn(reply, field) && typeof reply[field] === 'string' && reply[field].isWellFormed())) ||
+      hasDuplicateReplyFields(json, batched ? 2 : 1)) return null;
+  return replies.map(({ questionItemId, question, answer }) => {
+    const key = replyQuestionKey(questionItemId);
+    return key ? { question, answer, key } : { question, answer };
+  });
+}
+
+function validAsyncQuestion(question) {
+  return question && typeof question === 'object' && typeof question.title === 'string' &&
+    question.title.trim() && question.title.isWellFormed() &&
+    Object.keys(question).every(field => field === 'title' || field === 'options') &&
+    (question.options == null || (Array.isArray(question.options) &&
+      question.options.every(option => typeof option === 'string' && option.isWellFormed())));
+}
+
+function publicAgentMessage(item, kind, allowTurnQuestions = false) {
+  const entry = { id: item.id, kind, text: item.text };
+  if (!item.id || !item.id.isWellFormed()) return entry;
+  const isAsync = item.delivery === 'async';
+  const source = isAsync ? item.questions : allowTurnQuestions ? turnQuestions(item.text) : undefined;
+  if (!Array.isArray(source) || !source.length || !source.every(validAsyncQuestion)) return entry;
+
+  const questions = source.map(({ title, options }, index) => ({
+    key: asyncQuestionKey(item.id, index), title, options: options ?? []
+  }));
+  if (!isAsync) return { ...entry, text: '', questions };
+  const summary = questions.map(({ title, options }) => [title, ...options.map(option => `- ${option}`)].join('\n'))
+    .join('\n\n');
+  return { ...entry, text: item.text === summary ? '' : item.text, questions };
+}
+
+function publicItem(item, status, lastMessage) {
+  if (!visibleMessage(item)) return;
+  if (item.type === 'userMessage' && Array.isArray(item.content)) {
+    const texts = item.content.filter(part => part?.type === 'text' && typeof part.text === 'string');
+    if (!texts.length && !item.content.some(part => part?.type === 'image' || part?.type === 'localImage')) return;
+    const entry = { id: item.id, kind: 'user', text: texts.map(part => part.text).join('\n') };
+    if (texts.length === 1 && item.content.every(part => part === texts[0] ||
+        part?.type === 'skill' || part?.type === 'mention')) {
+      const replies = parseQuestionReplies(entry.text);
+      if (replies) {
+        entry.replies = replies;
+        entry.text = replies.map(({ question, answer }) => `${question}\n\n${answer}`).join('\n\n');
+      }
+    }
+    if (typeof item.clientId === 'string' && clientIdPattern.test(item.clientId)) entry.clientId = item.clientId;
+    return entry;
+  }
+  if (item.type === 'agentMessage' && typeof item.text === 'string') {
+    if (item.phase === 'final_answer' || (item.phase == null && status === 'completed' && item === lastMessage)) {
+      return publicAgentMessage(item, 'answer', status === 'completed' && item === lastMessage);
+    }
+    if (item.phase === 'commentary' || item.phase == null) return publicAgentMessage(item, 'progress');
+  }
+  if (item.type === 'imageGeneration' && item.status === 'completed' && item.failure == null) {
+    return { id: item.id, kind: 'answer', text: '' };
+  }
+}
+
+async function publicTurn(turn, publishImage, threadId) {
+  const status = statuses.has(turn.status) ? turn.status : 'unknown';
+  const items = [];
+  const seen = new Set();
+  const lastMessage = lastVisibleAgentMessage(turn);
+  for (const item of turn.items) {
+    if (typeof item?.id !== 'string' || seen.has(item.id)) continue;
+    const entry = publicItem(item, status, lastMessage);
+    if (!entry) continue;
+    await showAttachments(entry, threadId);
+    const images = [];
+    for (const source of messageImageSources(item, entry)) {
+      const image = await publishImage(turn.id, item.id, source);
+      if (image) {
+        if (!images.some(existing => existing.url === image.url)) images.push(image);
+        if (item.type === 'imageGeneration') break;
+      }
+    }
+    if (images.length) entry.images = images;
+    if (item.type === 'imageGeneration' && !images.length) continue;
+    items.push(entry);
+    seen.add(item.id);
+  }
+  return { id: turn.id, status, items };
+}
+
+function hasSubmission(turns, clientId) {
+  return turns.some(turn => turn.items.some(item => item?.type === 'userMessage' && item.clientId === clientId));
+}
+
+export function createGateway({ socket, guard, wake, timeoutMs, transport: suppliedTransport,
+  uploadStore = createUploadStore() }) {
+  const transport = suppliedTransport ?? createTransport(socket, { timeoutMs });
+  // A catalog timeout must not disconnect pending conversation requests.
+  const modelTransport = suppliedTransport ?? createTransport(socket, { timeoutMs });
+  const historyTransport = suppliedTransport ?? createTransport(socket, { timeoutMs, historyOnly: true });
+  const replyHistoryTransport = suppliedTransport ?? createTransport(socket, { timeoutMs, historyOnly: true });
+  const sending = new Set();
+  const movingSections = new Set();
+  const historyReads = new Map();
+  const images = createImageRegistry();
+  const imageReads = new Map();
+  let modelsRead;
+
+  async function query(method, params, channel = transport) {
+    try {
+      return await channel.request(method, params);
+    } catch {
+      throw failure(503, unavailable);
+    }
+  }
+
+  async function loadModels() {
+    let cursor = null;
+    const seenCursors = new Set();
+    const models = new Map();
+    for (let index = 0; index < modelPageLimit; index += 1) {
+      const response = await query('model/list', { cursor, limit: modelLimit, includeHidden: false }, modelTransport);
+      const { data, nextCursor } = checkedPage({ nextCursor: null, ...response }, cursor, modelLimit);
+      for (const entry of data) {
+        if (entry?.hidden !== false) continue;
+        const id = settingValue(entry.model);
+        const displayName = settingValue(entry.displayName);
+        if (!id || !displayName || !Array.isArray(entry.supportedReasoningEfforts) || models.has(id)) continue;
+        const efforts = entry.supportedReasoningEfforts.map(option => settingValue(option?.reasoningEffort));
+        models.set(id, { id, displayName, efforts: [...new Set(efforts.filter(Boolean))] });
+      }
+      if (nextCursor === null) return { models: [...models.values()] };
+      if (seenCursors.has(nextCursor)) throw failure(502, unavailable);
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+    throw failure(502, unavailable);
+  }
+
+  async function threadPage({ cursor = null, limit = listLimit, includedThreadIds, useStateDbOnly, projectId, cwd } = {},
+    channel = transport) {
+    const response = await query('thread/list', {
+      cursor, limit, includedThreadIds, useStateDbOnly, projectId, cwd, sourceKinds, currentAccountOnly: true,
+      modelProviders: [], archived: false, sortKey: 'updated_at', sortDirection: 'desc'
+    }, channel);
+    return { ...checkedPage(response, cursor, limit), readStates: response.readStates };
+  }
+
+  async function loadProjects(channel = transport) {
+    let cursor = null;
+    const seenCursors = new Set();
+    const projects = new Map();
+    for (let index = 0; index < projectPageLimit; index += 1) {
+      const result = await query('project/list', { cursor, limit: projectLimit, sortKey: 'position' }, channel);
+      const { data, nextCursor } = checkedPage(result, cursor, projectLimit);
+      for (const project of data) {
+        if (typeof project?.id !== 'string' || !threadIdPattern.test(project.id) ||
+            typeof project.name !== 'string' || !project.name.trim()) throw failure(502, unavailable);
+        const key = hashProjectKey(`project:${project.id}`);
+        const previous = projects.get(key);
+        if (previous && previous.id !== project.id) throw failure(502, unavailable);
+        if (!previous) {
+          const paths = Array.isArray(project.roots) ? project.roots.map(root => root?.path) : [];
+          const validPaths = paths.filter(path => typeof path === 'string' && isAbsolute(path));
+          projects.set(key, {
+            id: project.id, name: project.name, roots: [...new Set(validPaths)],
+            rootsKnown: Array.isArray(project.roots) && paths.length === validPaths.length
+          });
+        }
+      }
+      if (nextCursor === null) return { projects, complete: true };
+      if (seenCursors.has(nextCursor)) throw failure(502, unavailable);
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+    return { projects, complete: false };
+  }
+
+  async function requireEligibleThread(id) {
+    // thread/read can load metadata for archived threads. Use the discovery filters for access.
+    const { data } = await threadPage({ limit: 1, includedThreadIds: [id] });
+    if (!data.some(thread => isOrdinary(thread) && thread.id === id)) {
+      throw failure(404, '找不到当前可访问的会话。');
+    }
+  }
+
+  async function imageProject(thread, channel = transport) {
+    const unknown = { root: null, cwd: null };
+    if (typeof thread?.cwd !== 'string' || !isAbsolute(thread.cwd)) return unknown;
+    const cwd = resolve(thread.cwd);
+    if (cwd === '/') return unknown;
+    const { projects, complete } = await loadProjects(channel);
+    if (typeof thread.projectId === 'string' && threadIdPattern.test(thread.projectId)) {
+      const project = projects.get(hashProjectKey(`project:${thread.projectId}`));
+      if (!project?.rootsKnown) return unknown;
+      const roots = project.roots.map(path => resolve(path)).filter(root => {
+        const path = relative(root, cwd);
+        return root !== '/' && path !== '..' && !path.startsWith('../') && !isAbsolute(path);
+      });
+      const [root] = roots.sort((a, b) => b.length - a.length);
+      return root ? { root, cwd } : unknown;
+    }
+    if (thread.projectId != null || !complete) return unknown;
+    const peers = [...projects.values()].filter(project => project.roots.includes(cwd));
+    if (peers.length && peers.every(project => project.rootsKnown &&
+        (peers.length === 1 || (project.roots.length === 1 && project.name === peers[0].name)))) {
+      return { root: cwd, cwd };
+    }
+    return unknown;
+  }
+
+  async function readPinThread(id) {
+    const { data, nextCursor } = await threadPage({ limit: 1, includedThreadIds: [id], useStateDbOnly: true });
+    if (nextCursor !== null) throw failure(502, unavailable);
+    const thread = data[0];
+    if (!isPinEligible(thread) || thread.id !== id) {
+      throw failure(404, '找不到当前可访问的会话。');
+    }
+    return thread;
+  }
+
+  async function readMovablePinState(id) {
+    const thread = await readPinThread(id);
+    const state = sectionPinState(thread.section);
+    if (state === undefined) throw failure(409, '无法确认会话分组，或会话已属于其他分组。');
+    if (thread.status?.type !== 'notLoaded') throw failure(409, '无法确认会话处于未加载状态。');
+    return state;
+  }
+
+  async function reconcilePin(id, pinned) {
+    const thread = await readPinThread(id).catch(() => null);
+    if (thread && sectionPinState(thread.section) === pinned) return { state: 'confirmed', pinned };
+    return { state: 'unknown', pinned, message: '暂未确认置顶结果，请刷新会话列表核对。' };
+  }
+
+  async function turnPage(id, cursor = null, limit = historyLimit, channel = historyTransport) {
+    let response;
+    try {
+      response = await channel.request('thread/turns/list', {
+        threadId: id, cursor, limit, sortDirection: 'desc', itemsView: 'full'
+      });
+    } catch (error) {
+      if (error?.responseTooLarge === true && limit > 1) return turnPage(id, cursor, Math.floor(limit / 2), channel);
+      throw failure(503, unavailable);
+    }
+    const page = checkedPage(response, cursor, limit);
+    if (!page.data.every(turn => typeof turn?.id === 'string' && Array.isArray(turn.items))) {
+      throw failure(502, unavailable);
+    }
+    return page;
+  }
+
+  async function listReplyThreads() {
+    const { data, readStates } = await threadPage({ useStateDbOnly: true }, modelTransport);
+    return data.filter(thread => isOrdinary(thread) && thread.attachedToThreadId == null)
+      .map(thread => ({
+        thread: threadSummary(thread),
+        revision: readStates?.[thread.id]?.revision,
+        imageContext: { cwd: thread.cwd, projectId: thread.projectId }
+      }));
+  }
+
+  async function readReply(id, earliest, imageContext) {
+    let cursor = null;
+    const seenCursors = new Set();
+    let projectRead;
+    const project = () => (projectRead ??= imageProject(imageContext, modelTransport)
+      .catch(() => ({ root: null, cwd: null })));
+    for (let index = 0; index < replyPageLimit; index += 1) {
+      const { data, nextCursor } = await turnPage(id, cursor, replyTurnLimit, replyHistoryTransport);
+      for (const turn of data) {
+        if (!turn.id || turn.status !== 'completed' || turn.error != null ||
+            (turn.itemsView != null && turn.itemsView !== 'full')) continue;
+        const completedAt = Number.isSafeInteger(turn.completedAt) && turn.completedAt > 0 ? turn.completedAt * 1000 : 0;
+        const lastMessage = lastVisibleAgentMessage(turn);
+        for (const item of turn.items.toReversed()) {
+          if (typeof item?.id !== 'string' || !item.id ||
+              (item.type !== 'agentMessage' && item.type !== 'imageGeneration')) continue;
+          const at = Math.max(completedAt, Number.isSafeInteger(item.completedAtMs) ? item.completedAtMs : 0);
+          if (at < earliest || at <= 0) continue;
+          const entry = publicItem(item, turn.status, lastMessage);
+          if (entry?.kind !== 'answer') continue;
+          if (item.type === 'imageGeneration') {
+            let visible = false;
+            for (const source of messageImageSources(item, entry)) {
+              if (await images.publish({ id, turnId: turn.id, itemId: item.id, source, project })) {
+                visible = true;
+                break;
+              }
+            }
+            if (!visible) continue;
+          } else if (!entry.text.trim() && !entry.questions?.length) {
+            continue;
+          }
+          return { turnId: turn.id, itemId: item.id, at };
+        }
+      }
+      if (nextCursor === null) break;
+      if (seenCursors.has(nextCursor)) throw failure(502, unavailable);
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+  }
+
+  const replies = createReplyFeed({ listThreads: listReplyThreads, readReply });
+
+  async function queuePage(id, limit = 1) {
+    const response = await query('thread/queue/list', { threadId: id, limit });
+    return checkedPage(response, null, limit);
+  }
+
+  async function verifyDesktop(id) {
+    try {
+      const result = await guard(id);
+      if (result?.ok === true) return;
+      return typeof result?.reason === 'string' && result.reason.trim() ? result.reason : unavailable;
+    } catch {
+      return unavailable;
+    }
+  }
+
+  async function readThread(id) {
+    const { thread } = (await query('thread/read', { threadId: id, includeTurns: false })) ?? {};
+    return isOrdinary(thread) && thread.id === id ? thread : null;
+  }
+
+  async function writeRestriction(id, latest, queue, read = readThread) {
+    if (latest?.status !== 'completed') return '须确认最近一轮已完成后才能发送。';
+    if (queue.data.length || queue.nextCursor !== null) return '该会话已有消息排队。';
+    const restriction = await verifyDesktop(id);
+    if (restriction) return restriction;
+    const thread = await read(id);
+    if (!thread) return '无法确认该会话允许写入。';
+    if (thread.status?.type !== 'notLoaded') return '官方共享进程正在使用该会话。';
+    return '';
+  }
+
+  async function checkSubmission(id, clientId) {
+    await requireEligibleThread(id);
+    const { data: turns } = await turnPage(id);
+    if (hasSubmission(turns, clientId)) return true;
+    if (turns[0]?.status !== 'completed') throw failure(409, '须确认最近一轮已完成后才能发送。');
+    const queue = await queuePage(id);
+    if (queue.data.some(item => item?.clientUserMessageId === clientId)) return true;
+    const reason = await writeRestriction(id, turns[0], queue);
+    if (reason) throw failure(409, reason);
+    return false;
+  }
+
+  async function loadHistory(id, cursor) {
+    await requireEligibleThread(id);
+    const { data, nextCursor } = await turnPage(id, cursor);
+    let metadataRead;
+    const readMetadata = () => (metadataRead ??= readThread(id));
+    let reason = '';
+    try {
+      if (sending.has(id)) {
+        reason = busy;
+      } else {
+        const latest = cursor ? (await turnPage(id, null, 1)).data[0] : data[0];
+        reason = latest?.status === 'completed'
+          ? await writeRestriction(id, latest, await queuePage(id), readMetadata)
+          : '须确认最近一轮已完成后才能发送。';
+      }
+    } catch {
+      reason = unavailable;
+    }
+    const thread = await readMetadata().catch(() => null);
+    const settings = { model: settingValue(thread?.model), reasoningEffort: settingValue(thread?.reasoningEffort) };
+    const unique = new Map(data.map(turn => [turn.id, turn]));
+    let projectRead;
+    const project = () => (projectRead ??= imageProject(thread).catch(() => ({ root: null, cwd: null })));
+    let candidates = 0;
+    const publishImage = (turnId, itemId, source) => {
+      if (candidates++ < imagePageLimit) return images.publish({ id, turnId, itemId, source, project });
+    };
+    const turns = [];
+    for (const turn of unique.values()) turns.unshift(await publicTurn(turn, publishImage, id));
+    return { turns, nextCursor, writable: !reason, reason, settings };
+  }
+
+  async function loadImage(id, reference) {
+    await requireEligibleThread(id);
+    const { turnId, itemId } = reference;
+    const response = await query('thread/items/read', { threadId: id, turnId, itemIds: [itemId] }, historyTransport);
+    const record = response?.data?.length === 1 ? response.data[0] : null;
+    if (record?.turnId !== turnId || record.item?.id !== itemId) throw failure(404, imageUnavailable);
+    const item = record.item;
+    const entry = publicItem(item);
+    if (!entry) throw failure(404, imageUnavailable);
+    const project = async () => {
+      const thread = await readThread(id).catch(() => null);
+      return imageProject(thread).catch(() => ({ root: null, cwd: null }));
+    };
+    const image = await images.read(reference, messageImageSources(item, entry), project);
+    if (!image) throw failure(404, imageUnavailable);
+    return image;
+  }
+
+  async function wakeAccepted(id) {
+    try {
+      await wake(id);
+      return { state: 'accepted' };
+    } catch {
+      return { state: 'accepted', message: '消息已受理。暂未唤醒 Desktop，消息可能稍后执行。' };
+    }
+  }
+
+  async function reconcile(id, clientId) {
+    // Read-only requests on a new connection are allowed after losing an acknowledgement.
+    const [queue, turns] = await Promise.allSettled([queuePage(id, historyLimit), turnPage(id)]);
+    if (turns.status === 'fulfilled' && hasSubmission(turns.value.data, clientId)) {
+      return { state: 'accepted' };
+    }
+    if (queue.status === 'fulfilled' && queue.value.data.some(item => item?.clientUserMessageId === clientId)) {
+      return wakeAccepted(id);
+    }
+    return { state: 'unknown', message: '暂未确认投递结果，请在会话历史中核对。' };
+  }
+
+  return {
+    replies,
+    async models() {
+      if (modelsRead) return modelsRead;
+      modelsRead = loadModels();
+      try {
+        return await modelsRead;
+      } finally {
+        modelsRead = undefined;
+      }
+    },
+    async projects() {
+      const { projects } = await loadProjects();
+      return { projects: [...projects].map(([key, { name }]) => ({ key, name: name.slice(0, 240) })) };
+    },
+    async projectThreads(key, value) {
+      if (typeof key !== 'string' || !projectKeyPattern.test(key)) throw failure(400, '项目标识无效。');
+      const { cursor, legacy } = projectThreadCursor(key, value);
+      const { projects, complete } = await loadProjects();
+      const project = projects.get(key);
+      if (!project) throw failure(404, '找不到该项目。');
+
+      const otherProjects = [...projects.values()].filter(other => other !== project);
+      const otherRoots = new Set(otherProjects.flatMap(other => other.roots));
+      const rootPeers = project.roots.length === 1
+        ? otherProjects.filter(other => other.roots.includes(project.roots[0])) : [];
+      // A shared root is only shown for same-name projects that all claim that single root.
+      const sharedRoot = complete && project.rootsKnown && rootPeers.length > 0 && rootPeers.every(other =>
+        other.rootsKnown && other.roots.length === 1 && other.name === project.name);
+      const roots = complete && project.rootsKnown ? project.roots.filter(path => sharedRoot || !otherRoots.has(path)) : [];
+      if (!legacy) {
+        const { data, nextCursor } = await threadPage({ cursor, projectId: project.id });
+        const unique = new Map(data.filter(thread => isOrdinary(thread) && thread.projectId === project.id)
+          .map(thread => [thread.id, thread]));
+        if (nextCursor !== null || unique.size > 0 || !roots.length) {
+          return {
+            threads: [...unique.values()].map(threadSummary),
+            nextCursor: nextCursor !== null ? `${key}:p:${nextCursor}` : roots.length ? `${key}:c:` : null
+          };
+        }
+      }
+      if (!roots.length) return { threads: [], nextCursor: null };
+      const { data, nextCursor } = await threadPage({ cursor: legacy ? cursor : null, projectId: null, cwd: roots });
+      const unique = new Map(data.filter(thread => isOrdinary(thread) && thread.projectId === null && roots.includes(thread.cwd))
+        .map(thread => [thread.id, thread]));
+      const threads = [...unique.values()].map(thread => ({
+        ...threadSummary(thread), project: project.name.slice(0, 240), projectKey: key
+      }));
+      return {
+        threads, nextCursor: nextCursor === null ? null : `${key}:c:${nextCursor}`,
+        ...(sharedRoot && threads.length ? { sharedRoot: true } : {})
+      };
+    },
+    async list(cursor) {
+      const page = await threadPage({ cursor: inputCursor(cursor) });
+      const unique = new Map(page.data.filter(isOrdinary).map(thread => [thread.id, thread]));
+      const result = { threads: [...unique.values()].map(threadSummary), nextCursor: page.nextCursor };
+      if (cursor) return result;
+      try {
+        const pins = checkedPage(await query('thread/list', {
+          limit: 100, currentAccountOnly: true, archived: false, sourceKinds,
+          sectionId: pinnedSection, sortKey: 'section_position', useStateDbOnly: true, modelProviders: []
+        }), null, 100);
+        const ordered = new Map();
+        for (const thread of pins.data) {
+          if (isOrdinary(thread) && sectionPinState(thread.section) === true) {
+            ordered.set(thread.id, threadSummary(thread));
+          }
+        }
+        result.threads = [...ordered.values(), ...result.threads.filter(t => !ordered.has(t.id))];
+        if (pins.nextCursor) result.pinNotice = '当前仅展示前 100 条置顶。';
+      } catch {
+        result.pinNotice = '置顶暂时无法同步，请刷新重试。';
+      }
+      return result;
+    },
+    async pin(value, pinned) {
+      const id = threadId(value);
+      if (typeof pinned !== 'boolean') throw failure(400, '置顶状态无效。');
+      if (movingSections.has(id)) throw failure(409, '该会话正在更新置顶状态。');
+      if (movingSections.size >= 16) throw failure(503, unavailable);
+      movingSections.add(id);
+      try {
+        if (await readMovablePinState(id) === pinned) return { state: 'confirmed', pinned };
+        const restriction = await verifyDesktop(id);
+        if (restriction) throw failure(409, restriction);
+        // Recheck after the guard. The server move does not accept an expected section.
+        if (await readMovablePinState(id) === pinned) return { state: 'confirmed', pinned };
+
+        try {
+          await transport.request('thread/section/move', { threadId: id, sectionId: pinned ? pinnedSection : null });
+        } catch (error) {
+          if (error?.dispatched === false || error?.rpcCode === -32601) throw failure(503, unavailable);
+          if (error?.rpcCode === -32600 || error?.rpcCode === -32602) {
+            throw failure(409, '官方服务拒绝更新置顶，请检查会话后再试。');
+          }
+        }
+        return await reconcilePin(id, pinned);
+      } finally {
+        movingSections.delete(id);
+      }
+    },
+    async history(value, cursor) {
+      const id = threadId(value);
+      const page = inputCursor(cursor);
+      const key = JSON.stringify([id, page]);
+      const pending = historyReads.get(key);
+      if (pending) return pending;
+      if (historyReads.size >= 32) throw failure(503, unavailable);
+      const reading = loadHistory(id, page);
+      historyReads.set(key, reading);
+      try {
+        return await reading;
+      } finally {
+        historyReads.delete(key);
+      }
+    },
+    async image(value, key) {
+      const id = threadId(value);
+      if (typeof key !== 'string' || !imageKeyPattern.test(key)) throw failure(404, imageUnavailable);
+      const reference = images.reference(id, key);
+      if (!reference) throw failure(404, imageUnavailable);
+      const pending = imageReads.get(key);
+      if (pending) return pending;
+      if (imageReads.size >= 16) throw failure(503, unavailable);
+      const reading = loadImage(id, reference);
+      imageReads.set(key, reading);
+      try {
+        return await reading;
+      } finally {
+        imageReads.delete(key);
+      }
+    },
+    async send(value, { clientId, text, files } = {}) {
+      const id = threadId(value);
+      if (files !== undefined) validateFiles(files);
+      if (typeof clientId !== 'string' || !clientIdPattern.test(clientId) ||
+          typeof text !== 'string' || (!files?.length && !text.trim()) || Buffer.byteLength(text) > 64 * 1024) {
+        throw failure(400, '消息 ID 或正文无效。');
+      }
+      if (sending.has(id)) throw failure(409, busy);
+      if (sending.size >= 16) throw failure(503, unavailable);
+      sending.add(id);
+      let upload;
+      let retainUpload = false;
+      try {
+        if (await checkSubmission(id, clientId)) return { state: 'accepted' };
+        if (files?.length) upload = await uploadStore.save(id, clientId, files);
+
+        const images = [];
+        const documents = [];
+        for (const { name, path, image } of upload?.attachments ?? []) {
+          if (image) images.push({ type: 'localImage', path });
+          else documents.push({ name, path });
+        }
+        const body = documents.length ? withFiles(text, documents) : text;
+        const input = body.trim() ? [{ type: 'text', text: body, text_elements: [] }, ...images] : images;
+        if (upload && await checkSubmission(id, clientId)) {
+          retainUpload = true;
+          return { state: 'accepted' };
+        }
+
+        let response;
+        retainUpload = true;
+        try {
+          response = await transport.request('thread/queue/add', {
+            threadId: id, clientUserMessageId: clientId, input
+          });
+        } catch (error) {
+          if (error?.dispatched === false || error?.rpcCode === -32601) {
+            retainUpload = false;
+            throw failure(503, unavailable);
+          }
+          if (error?.rpcCode === -32600 || error?.rpcCode === -32602) {
+            retainUpload = false;
+            throw failure(409, '官方服务拒绝入队，请检查会话后再试。');
+          }
+          return await reconcile(id, clientId);
+        }
+        if (response?.queuedSubmission?.clientUserMessageId !== clientId) return await reconcile(id, clientId);
+        return await wakeAccepted(id);
+      } catch (error) {
+        if (!retainUpload && error?.statusCode) error.notDispatched = true;
+        throw error;
+      } finally {
+        if (upload && !retainUpload) {
+          try { await upload.discard(); } catch { /* Preserve the submission outcome. */ }
+        }
+        sending.delete(id);
+      }
+    },
+    close() {
+      transport.close();
+      if (modelTransport !== transport) modelTransport.close();
+      if (historyTransport !== transport) historyTransport.close();
+      if (replyHistoryTransport !== transport) replyHistoryTransport.close();
+    }
+  };
+}

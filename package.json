@@ -1,0 +1,37 @@
+{
+  "name": "mobidesk-relay",
+  "version": "0.1.0-beta.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "doctor": "node src/cli.mjs doctor",
+    "test": "node --test test/*.test.mjs",
+    "test:live": "node test/live-probe.mjs",
+    "build": "vue-tsc --noEmit && vite build",
+    "start": "node src/main.mjs",
+    "test:mobile": "node test/mobile-smoke.mjs",
+    "test:replies": "node test/replies-smoke.mjs",
+    "test:media": "node test/media-smoke.mjs",
+    "test:upload": "node test/upload-smoke.mjs"
+  },
+  "dependencies": {
+    "dompurify": "3.5.2",
+    "lucide-vue-next": "1.0.0",
+    "markdown-it": "15.2.0",
+    "mermaid": "13.0.0",
+    "vue": "3.5.48",
+    "ws": "8.23.4"
+  },
+  "devDependencies": {
+    "@types/markdown-it": "14.2.0",
+    "@vitejs/plugin-vue": "5.2.4",
+    "playwright": "1.66.1",
+    "typescript": "5.9.3",
+    "vite": "6.4.6",
+    "vue-tsc": "3.4.4"
+  },
+  "license": "MIT"
+}

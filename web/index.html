@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#f5f5ee" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icon-180.png" />
+    <meta name="apple-mobile-web-app-title" content="MobiDesk Relay" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>MobiDesk Relay</title>
+    <link rel="icon" href="/mark.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <div id="startup" role="status" style="position:fixed;inset:0;display:grid;align-content:center;justify-items:center;padding:24px;text-align:center;background:#f5f5ee;color:#203c33;font:16px system-ui">
+      <img src="/mark.svg" alt="" width="50" height="50">
+      <h1 style="font-size:20px">正在打开 MobiDesk Relay</h1>
+      <p style="font-size:14px">若长时间没有响应，请检查 Tailscale 和 Mac 的连接。</p>
+      <a href="/?reload=1" style="padding:12px;color:inherit">重新加载</a>
+    </div>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

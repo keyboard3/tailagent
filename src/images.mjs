@@ -1,0 +1,175 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { extname, isAbsolute, resolve } from 'node:path';
+import MarkdownIt from 'markdown-it';
+import { readLocalImage } from './local-image.mjs';
+
+const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true });
+const inlineLimit = 8 * 1024 * 1024;
+const localLimit = 12 * 1024 * 1024;
+const inlineLength = 4 * Math.ceil(inlineLimit / 3);
+const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const extensions = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const imageLimit = 8;
+const registryLimit = 2048;
+export const imageKeyPattern = /^[A-Za-z0-9_-]{32}$/;
+
+function imageType(bytes) {
+  if (bytes.subarray(0, 8).equals(png)) return 'image/png';
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  const header = bytes.toString('latin1', 0, 6);
+  if (header === 'GIF87a' || header === 'GIF89a') return 'image/gif';
+  if (bytes.length >= 16 && bytes.toString('latin1', 0, 4) === 'RIFF' &&
+      /^WEBPVP8[ LX]$/.test(bytes.toString('latin1', 8, 16))) return 'image/webp';
+}
+
+function inlineSource(value, alt, allowRaw = false) {
+  if (typeof value !== 'string' || value.length > inlineLength + 64) return;
+  let mime;
+  if (value.startsWith('data:')) {
+    const comma = value.indexOf(',');
+    if (comma < 0 || comma > 64) return;
+    const type = /^data:(image\/[a-z]+);base64$/i.exec(value.slice(0, comma));
+    mime = type?.[1].toLowerCase();
+    if (!imageTypes.has(mime)) return;
+    value = value.slice(comma + 1);
+  } else if (!allowRaw) {
+    return;
+  }
+  if (value.length > inlineLength || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return;
+  return { kind: 'inline', value, mime, alt };
+}
+
+function localSource(value, alt) {
+  if (typeof value !== 'string' || !value || value.length > 4096 || !value.isWellFormed() ||
+      value.startsWith('//') || value.startsWith('~') || value.split('/').includes('..') ||
+      /^[a-z][a-z0-9+.-]*:/i.test(value) ||
+      /[\\\x00-\x1f\x7f]/.test(value)) return;
+  return { kind: 'local', value, alt };
+}
+
+function markdownImage(href, alt, requireExtension) {
+  if (!href || /[?#]/.test(href)) return;
+  try {
+    const path = decodeURIComponent(href);
+    if (requireExtension && !extensions.has(extname(path).toLowerCase())) return;
+    return localSource(path, alt.slice(0, 240));
+  } catch {
+    return undefined;
+  }
+}
+
+function markdownSources(text) {
+  if (!text || !text.includes(']') || text.length > 256 * 1024) return [];
+  const sources = [];
+  const seen = new Set();
+  for (const { children } of markdown.parse(text, {})) {
+    if (!children) continue;
+    for (const [index, token] of children.entries()) {
+      let source;
+      if (token.type === 'image') {
+        source = markdownImage(token.attrGet('src'), token.content, false);
+      } else if (token.type === 'link_open') {
+        const label = [];
+        for (let i = index + 1; i < children.length && children[i].type !== 'link_close'; i += 1) {
+          if (children[i].type === 'text' || children[i].type === 'code_inline') label.push(children[i].content);
+        }
+        source = markdownImage(token.attrGet('href'), label.join(''), true);
+      }
+      if (source && !seen.has(source.value)) {
+        sources.push(source);
+        seen.add(source.value);
+        if (sources.length === imageLimit) return sources;
+      }
+    }
+  }
+  return sources;
+}
+
+function userSources(content, clientId) {
+  const sources = [];
+  for (const part of content) {
+    const source = part?.type === 'image' ? inlineSource(part.url, '用户图片') :
+      part?.type === 'localImage' ? localSource(part.path, '用户图片') : undefined;
+    if (source?.kind === 'local') source.uploadClientId = clientId;
+    if (source) sources.push(source);
+    if (sources.length === imageLimit) break;
+  }
+  return sources;
+}
+
+export function messageImageSources(item, entry) {
+  if (item.type === 'userMessage') return userSources(item.content, item.clientId);
+  if (item.type === 'agentMessage') return markdownSources(entry.text);
+  if (item.type === 'imageGeneration') {
+    return [inlineSource(item.result, '生成的图片', true), localSource(item.savedPath, '生成的图片')].filter(Boolean);
+  }
+  return [];
+}
+
+async function readSource(source, threadId, projectSnapshot) {
+  let bytes;
+  if (source.kind === 'inline') {
+    bytes = Buffer.from(source.value, 'base64');
+    if (bytes.length > inlineLimit) return;
+    const canonical = bytes.toString('base64');
+    if (source.value !== canonical && source.value !== canonical.replace(/=+$/, '')) return;
+  } else {
+    const { root, cwd } = projectSnapshot;
+    if (!isAbsolute(source.value) && !root) return;
+    const path = isAbsolute(source.value) ? source.value : resolve(cwd, source.value);
+    try {
+      bytes = await readLocalImage({ path, threadId, projectRoot: root, uploadClientId: source.uploadClientId });
+    } catch {
+      return undefined;
+    }
+    if (!Buffer.isBuffer(bytes) || bytes.length > localLimit) return;
+  }
+  const mime = imageType(bytes);
+  if (mime && (!source.mime || mime === source.mime)) return { bytes, mime };
+}
+
+function fingerprint({ kind, value, mime, alt, uploadClientId }, projectSnapshot) {
+  const identity = [kind, mime, alt];
+  if (kind === 'local') identity.push(projectSnapshot.root, projectSnapshot.cwd, uploadClientId);
+  return createHash('sha256').update(JSON.stringify(identity)).update(value).digest('base64url');
+}
+
+export function createImageRegistry() {
+  const byKey = new Map();
+  const byIdentity = new Map();
+  const url = (id, key) => `/api/threads/${id}/images/${key}`;
+
+  return {
+    async publish({ id, turnId, itemId, source, project }) {
+      const projectSnapshot = source.kind === 'local' ? await project() : undefined;
+      const sourceHash = fingerprint(source, projectSnapshot);
+      const identity = JSON.stringify([id, turnId, itemId, sourceHash]);
+      let key = byIdentity.get(identity);
+      if (!key) {
+        if (!await readSource(source, id, projectSnapshot)) return;
+        // Another history page can publish the same image during validation.
+        key = byIdentity.get(identity) ?? randomBytes(24).toString('base64url');
+      }
+      byKey.delete(key);
+      byKey.set(key, { id, turnId, itemId, identity, sourceHash, kind: source.kind });
+      byIdentity.set(identity, key);
+      if (byKey.size > registryLimit) {
+        const [oldest, evicted] = byKey.entries().next().value;
+        byKey.delete(oldest);
+        byIdentity.delete(evicted.identity);
+      }
+      return { url: url(id, key), alt: source.alt };
+    },
+    reference(id, key) {
+      const reference = byKey.get(key);
+      return reference?.id === id ? reference : null;
+    },
+    async read(reference, sources, project) {
+      const projectSnapshot = reference.kind === 'local' ? await project() : undefined;
+      const source = sources.find(candidate => candidate.kind === reference.kind
+        && fingerprint(candidate, projectSnapshot) === reference.sourceHash);
+      return source && readSource(source, reference.id, projectSnapshot);
+    }
+  };
+}

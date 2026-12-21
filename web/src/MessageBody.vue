@@ -1,0 +1,123 @@
+<script setup lang="ts">
+import { computed, onScopeDispose, shallowReactive, watch } from 'vue'
+import { parseMessage, renderMessage, type DiagramResult } from './markdown'
+import { renderDiagram } from './diagram-renderer'
+
+const props = defineProps<{ text: string; compact?: boolean }>()
+const maxDiagrams = 6
+const parsed = computed(() => parseMessage(props.text, props.compact))
+const results = shallowReactive(new Map<string, DiagramResult>())
+const pending = new Map<string, symbol>()
+const html = computed(() => renderMessage(parsed.value.tokens, results))
+
+watch(() => parsed.value.diagrams, diagrams => {
+  const current = new Set(diagrams.map(diagram => diagram.key))
+  for (const key of pending.keys()) {
+    if (!current.has(key)) pending.delete(key)
+  }
+  for (const key of results.keys()) {
+    if (!current.has(key)) results.delete(key)
+  }
+
+  diagrams.forEach(({ key, source }, index) => {
+    if (pending.has(key) || results.has(key)) return
+    if (index >= maxDiagrams) {
+      results.set(key, { error: '这条消息的 Mermaid 图已达到显示上限。' })
+      return
+    }
+    const task = Symbol()
+    pending.set(key, task)
+    const isCurrent = () => pending.get(key) === task
+    void renderDiagram(source, isCurrent).then(result => {
+      if (!isCurrent()) return
+      results.set(key, result)
+      pending.delete(key)
+    })
+  })
+}, { immediate: true })
+
+onScopeDispose(() => pending.clear())
+
+async function handleLocalLink(event: MouseEvent) {
+  if (!(event.target instanceof Element)) return
+  const button = event.target.closest<HTMLButtonElement>('.markdown-local-toggle, .markdown-local-copy')
+  const path = button?.closest('.markdown-local-link')?.querySelector<HTMLElement>('.markdown-local-path')
+  if (!button || !path) return
+  if (button.classList.contains('markdown-local-toggle')) {
+    path.hidden = !path.hidden
+    button.setAttribute('aria-expanded', String(!path.hidden))
+    return
+  }
+  const code = path.querySelector('code')
+  if (!code?.textContent) return
+  try {
+    await navigator.clipboard.writeText(code.textContent)
+    button.textContent = '已复制'
+  } catch {
+    const range = document.createRange()
+    range.selectNodeContents(code)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    button.textContent = '已选中路径'
+  }
+}
+</script>
+
+<template>
+  <div class="markdown" v-html="html" @click="handleLocalLink"></div>
+</template>
+
+<style scoped>
+.markdown :deep(.markdown-local-toggle),
+.markdown :deep(.markdown-local-copy) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #326950;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.markdown :deep(.markdown-local-path) {
+  margin-inline-start: .35em;
+  overflow-wrap: anywhere;
+}
+
+.markdown :deep(.markdown-local-copy) {
+  margin-inline-start: .3em;
+}
+
+.markdown :deep(.mermaid-diagram) {
+  min-width: 0;
+  margin: .7em 0;
+}
+
+.markdown :deep(.mermaid-preview) {
+  max-width: 100%;
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.markdown :deep(.mermaid-preview > svg) {
+  display: block;
+  max-width: none;
+}
+
+.markdown :deep(.mermaid-source > summary) {
+  width: fit-content;
+  margin-block: .3em;
+  color: #326950;
+  cursor: pointer;
+}
+
+.markdown :deep(.mermaid-error),
+.markdown :deep(.mermaid-loading) {
+  color: #51675a;
+}
+</style>
