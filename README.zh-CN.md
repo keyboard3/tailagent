@@ -54,9 +54,35 @@ tailscale serve status
 
 - 只处理当前账号可见的普通、未归档会话。通过本地服务读取已保存的内容并将消息入队。更新速度取决于桌面端写入进度，不保证逐字同步。
 - 手机可查看最近保存的模型和思考强度。切换模型、审批、停止、原生答题及忙时追加请在桌面操作。
-- 前台约每 8 秒检查最近更新的 24 个会话，最多回看每个会话 12 轮，提醒近一天的最新完成回复。首次打开建立基线，已读状态保存在当前浏览器，不写回桌面端。没有锁屏推送。
+- 前台约每 8 秒检查最近更新的 24 个会话，最多回看每个会话 12 轮，提醒近一天的最新完成回复。首次打开建立基线，已读状态保存在当前浏览器，不写回桌面端。可按设备开启锁屏推送。
 - 草稿保存在浏览器本地。发送的附件可能保留在 Mac 的 `.local/uploads/`，提交去重记录保存在 `.local/submissions/`。请保护这些目录。投递状态不明时先在桌面核对，避免重复提交。
 - 每条最多 6 个附件，共 20 MiB。单张图片最多 8 MiB，普通文件最多 16 MiB。发送前请确认会话可访问这些文件。
+- 静默自动化结果（`DONT_NOTIFY`）不显示在会话里，也不会触发未读或推送。`NOTIFY` 结果以卡片展示。若首屏没有可见消息，会向前再查最多六页，之后可手动继续加载。
+
+## 可选的 macOS 登录自启
+
+完成构建，停止手动启动的网页进程。将[示例文件](docs/local.mobidesk-relay.plist.example)复制为 `~/Library/LaunchAgents/local.mobidesk-relay.plist`。用 `node -p process.execPath` 和项目目录下的 `pwd` 获取两个绝对路径，替换模板内的占位符。移除旧版 Node 后需更新路径。
+
+模板默认仅接受本机访问。需要手机访问时，先完成上面的 Tailscale 检查，再在 plist 中添加 `EnvironmentVariables` 字典，把手动启动时使用的 `MOBILE_TAILNET_HOST` 实际值填进去。plist 不会执行 shell 命令替换。
+
+```sh
+plutil -lint ~/Library/LaunchAgents/local.mobidesk-relay.plist
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/local.mobidesk-relay.plist
+launchctl print "gui/$(id -u)/local.mobidesk-relay"
+```
+
+服务会在用户登录后启动，进程退出后自动重启。维护时用 `launchctl bootout "gui/$(id -u)/local.mobidesk-relay"` 停止服务。如果后续登录也不再需要自启，请将该文件移出 LaunchAgents 目录。
+
+## 主屏幕角标与系统通知
+
+默认关闭。用 HTTPS 将网页安装到手机主屏幕，从图标启动，进入侧栏的「本地设置」，开启通知并允许系统权限。关闭开关可取消本设备的订阅。若已拒绝权限，请先检查系统通知设置。
+
+- iOS 16.4 及以上可显示未读会话数，需在系统设置中允许角标。Android 通常显示通知圆点，具体取决于启动器。划掉系统通知可能清掉圆点，网页内仍保留未读。
+- 有设备订阅时，Mac 约每 10 秒检查一次回复。即使网页已关闭，也可通过浏览器厂商的推送服务提醒。Mac 需保持运行并能联网，通知送达时间由系统决定。点击后仍需连接私网。
+- 系统通知只显示「有新回复」。加密载荷包含会话及回复标识、完成时间和未读会话数，不含标题、正文和附件。推送服务可见投递地址与时间。部署者可用 `MOBILE_PUSH_SUBJECT` 指定有效的 HTTPS 或 mailto 联系地址，默认使用公开项目的 Issues 地址。
+- Mac 在 `.local/push/` 保存签名密钥、订阅和各设备的回复状态，请勿公开。后台脚本不缓存会话，不提供离线阅读。
+
+推送仍属实验功能。推送服务会收到 VAPID 联系地址。退订时若 Mac 不可达，本地订阅记录可能保留到过期或后续投递返回 404、410。测试手机上的 Android Edge 注册未成功，应用内未读列表可独立使用。
 
 ## 本地验证
 
@@ -65,6 +91,7 @@ tailscale serve status
 ```sh
 npm run test:mobile
 npm run test:replies
+npm run test:push
 npm run test:media
 npm run test:upload
 ```

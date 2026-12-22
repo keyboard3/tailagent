@@ -164,3 +164,13 @@ test('isolates failed thread reads, bounds turn paging and allows a later list r
   assert.deepEqual((await gateway.replies()).replies.map(reply => reply.itemId), ['recovered', 'healthy']);
   assert.equal(readIds().filter(threadId => threadId === id(3)).length, 1);
 });
+
+test('quiet heartbeats never produce alerts or replace the last genuine reply', async t=>{
+  const {gateway,state}=fixture(t)
+  const quiet=answer('quiet',{text:'<heartbeat><automation_id>a</automation_id><decision>DONT_NOTIFY</decision><message>skip</message></heartbeat>'})
+  state.threads=page([thread(1),thread(2),thread(3)])
+  state.histories.set(id(1),page([turn('a',[quiet])]))
+  state.histories.set(id(2),page([turn('b',[quiet]),turn('c',[answer('real')])]))
+  state.histories.set(id(3),page([turn('d',[answer('notice',{text:quiet.text.replace('DONT_NOTIFY','NOTIFY')})])]))
+  assert.deepEqual((await gateway.replies()).replies.map(r=>r.itemId).sort(),['notice','real'])
+})

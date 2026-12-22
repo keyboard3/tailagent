@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
-  ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronUp, CircleHelp, FileText, Folder, FolderOpen, List,
+  ArrowDown, ArrowUp, Bell, ChevronDown, ChevronRight, ChevronUp, CircleHelp, FileText, Folder, FolderOpen, List,
   LoaderCircle, LockKeyhole, Menu, Pin, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, Settings,
   Trash2, WifiOff, X,
 } from 'lucide-vue-next'
@@ -15,12 +15,14 @@ import PinButton from './PinButton.vue'
 import QuestionCard, { type Question } from './QuestionCard.vue'
 import ThreadRow from './ThreadRow.vue'
 import { titleOf, type Thread } from './thread'
+import { pushThreadId, usePush } from './usePush'
 import { useReplies, type Reply } from './useReplies'
 
 type Item = {
   id: string
   kind: 'user' | 'progress' | 'answer'
   text: string
+  automation?: boolean
   clientId?: string
   questions?: Question[]
   images?: { url: string; alt: string }[]
@@ -219,7 +221,7 @@ const replyToast = ref<Reply>()
 let replyToastTimer: ReturnType<typeof setTimeout> | undefined
 let replyReadFrame: number | undefined
 const conversationVisible = computed(() => !!selected.value && (!narrowLayout.value || mobileView.value) && !drawerOpen.value)
-const { replies, unreadReplies, recordRendered, pollReplies } = useReplies(
+const { replies, unreadReplies, feedRevision, recordRendered, pollReplies, refreshAfterPush } = useReplies(
   signal => json('/api/replies', { signal }),
   arrivals => {
     const activeId = conversationVisible.value ? selected.value?.id : undefined
@@ -253,11 +255,44 @@ async function openReply(id: string) {
     await loadThreads(false, true)
     thread = resolveThread()
   }
-  if (!thread) return
+  if (!thread) return false
   const alreadySelected = selected.value?.id === id
   await openThread(thread)
   if (alreadySelected && selected.value?.id === id) await scrollToBottom()
+  return true
 }
+
+const notificationReply = ref<string>()
+let openingNotification = false
+
+function onReplyHash() {
+  const id = location.hash.match(/^#reply=(.+)$/)?.[1]
+  if (id && pushThreadId.test(id)) notificationReply.value = id
+}
+
+async function openNotificationReply() {
+  const id = notificationReply.value
+  if (!id || openingNotification || document.visibilityState !== 'visible') return
+  openingNotification = true
+  try {
+    if (await openReply(id)) {
+      if (notificationReply.value === id) notificationReply.value = undefined
+      if (location.hash === '#reply=' + id) history.replaceState(history.state, '', location.pathname + location.search)
+    }
+  } finally {
+    openingNotification = false
+    if (notificationReply.value && notificationReply.value !== id) void openNotificationReply()
+  }
+}
+
+watch([notificationReply, feedRevision], openNotificationReply, { flush: 'post' })
+const {
+  busy: pushBusy, message: pushMessage, preparation: pushPreparation,
+  showEnable: showPushEnable, showDisable: showPushDisable, enable: enablePush, disable: disablePush,
+} = usePush({
+  settingsOpen, replies, unreadReplies, feedRevision, pollReplies, refreshAfterPush,
+  openReply: id => { notificationReply.value = id },
+})
 
 function scheduleReplyRead() {
   if (replyReadFrame !== undefined || !conversationVisible.value) return
@@ -683,6 +718,7 @@ function mergeLatest(id: string, page: HistoryPage, initial = false) {
   if (page.settings) threadSettings.value = page.settings
   reconcile(id, page.turns)
   if (seed || follow) void scrollToBottom()
+  if (seed && !visibleTurns.value.length && page.nextCursor) void loadOlder()
 }
 
 async function refreshHistory(initial = false) {
@@ -792,6 +828,7 @@ function onPageShow(event: PageTransitionEvent) {
 
 function onVisibilityChange() {
   if (document.visibilityState !== 'visible') return
+  void openNotificationReply()
   scheduleReplyRead()
   if (selected.value) recover()
   void loadThreads(false, true)
@@ -805,23 +842,32 @@ function onOffline() {
 
 async function loadOlder() {
   const id = selected.value?.id
-  const cursor = historyCursor.value
-  if (!id || !cursor || olderLoading.value) return
+  if (!id || !historyCursor.value || olderLoading.value) return
   const epoch = selectionEpoch
   olderLoading.value = true
   olderError.value = ''
   try {
-    const page = await json<HistoryPage>(threadUrl(id) + cursorQuery(cursor))
-    if (epoch !== selectionEpoch) return
-    const el = timeline.value
-    const height = el?.scrollHeight ?? 0
-    const offset = el?.scrollTop ?? 0
-    const known = new Set(turns.value.map(turn => turn.id))
-    turns.value = [...page.turns.filter(turn => !known.has(turn.id)), ...turns.value]
-    historyCursor.value = page.nextCursor === cursor ? null : page.nextCursor
-    reconcile(id, page.turns)
-    await nextTick()
-    if (el && epoch === selectionEpoch) el.scrollTop = offset + el.scrollHeight - height
+    // A page can contain only quiet automation runs. Bound each search, including on slow links.
+    const visited = new Set<string>()
+    while (historyCursor.value && visited.size < 6) {
+      const cursor: string = historyCursor.value
+      visited.add(cursor)
+      const page = await json<HistoryPage>(threadUrl(id) + cursorQuery(cursor))
+      if (epoch !== selectionEpoch) return
+      const el = timeline.value
+      const height = el?.scrollHeight ?? 0
+      const offset = el?.scrollTop ?? 0
+      const known = new Set(turns.value.map(turn => turn.id))
+      const added = page.turns.filter(turn => !known.has(turn.id))
+      const empty = !visibleTurns.value.length
+      turns.value = [...added, ...turns.value]
+      historyCursor.value = page.nextCursor && visited.has(page.nextCursor) ? null : page.nextCursor
+      reconcile(id, page.turns)
+      if (!added.some(turn => turn.items.length)) continue
+      await nextTick()
+      if (el && epoch === selectionEpoch) el.scrollTop = empty ? el.scrollHeight : offset + el.scrollHeight - height
+      break
+    }
   } catch (error) {
     if (epoch === selectionEpoch) olderError.value = error instanceof Error ? error.message : '无法加载更早的消息。'
   } finally {
@@ -945,6 +991,7 @@ onMounted(() => {
   } catch { /* A new session begins with an empty receipt list. */ }
   window.addEventListener('online', onVisibilityChange)
   window.addEventListener('pageshow', onPageShow)
+  window.addEventListener('hashchange', onReplyHash)
   window.addEventListener('offline', onOffline)
   document.addEventListener('visibilitychange', onVisibilityChange)
   desktop.addEventListener('change', onLayoutChange)
@@ -957,6 +1004,7 @@ onMounted(() => {
   }, 30_000)
   void loadThreads()
   void loadProjects()
+  onReplyHash()
 })
 
 onBeforeUnmount(() => {
@@ -965,6 +1013,7 @@ onBeforeUnmount(() => {
   clearAttachmentDrafts()
   window.removeEventListener('online', onVisibilityChange)
   window.removeEventListener('pageshow', onPageShow)
+  window.removeEventListener('hashchange', onReplyHash)
   window.removeEventListener('offline', onOffline)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   document.removeEventListener('keydown', onDrawerKey)
@@ -1091,6 +1140,17 @@ onBeforeUnmount(() => {
 
       <footer class="sidebar-footer">
         <div v-if="settingsOpen" class="sidebar-options">
+          <div class="push-settings">
+            <p id="push-status" role="status">{{ pushMessage }}</p>
+            <div class="push-actions">
+              <button v-if="showPushEnable" class="text-button push-enable" type="button" aria-describedby="push-status"
+                :disabled="pushBusy || pushPreparation === 'loading'" @click="enablePush">
+                {{ pushPreparation === 'failed' ? '重试准备通知' : '开启系统通知' }}
+              </button>
+              <button v-if="showPushDisable" class="text-button push-disable" type="button" aria-describedby="push-status"
+                :disabled="pushBusy" @click="disablePush">关闭系统通知</button>
+            </div>
+          </div>
           <button class="text-button" type="button" @click="clearDrafts"><Trash2 :size="16" /> 清除此设备的全部草稿</button>
         </div>
         <button class="text-button sidebar-menu" type="button" :aria-expanded="settingsOpen" @click="settingsOpen = !settingsOpen">
@@ -1133,7 +1193,7 @@ onBeforeUnmount(() => {
               <p v-if="olderError" class="inline-feedback" role="status">{{ olderError }}</p>
             </div>
             <p v-if="historyError" class="inline-feedback" role="status">{{ historyError }} <button class="text-button" type="button" @click="recover">重新检查</button></p>
-            <div v-if="!visibleTurns.length && !historyError && activeStatus !== '进行中'" class="empty-transcript">
+            <div v-if="!visibleTurns.length && !olderLoading && !historyError && activeStatus !== '进行中'" class="empty-transcript">
               <LoaderCircle v-if="historyLoading" class="spinning" :size="23" />
               <List v-else :size="23" />
               <p>{{ historyLoading ? '正在读取会话…' : '这段会话还没有可见消息。' }}</p>
@@ -1158,6 +1218,11 @@ onBeforeUnmount(() => {
                     <li v-for="(name, index) in item.files" :key="index" class="sent-file"><FileText :size="15" aria-hidden="true" />{{ name }}</li>
                   </ul>
                 </article>
+                <article v-else-if="item.kind === 'answer' && item.automation === true" class="automation-message" :data-answer-id="item.id">
+                  <p class="message-byline"><Bell :size="15" aria-hidden="true" /> 自动化提醒</p>
+                  <MessageBody v-if="item.text" :text="item.text" />
+                  <ChatImages v-if="item.images?.length" :thread-id="selected.id" :images="item.images" />
+                </article>
                 <article v-else-if="item.questions?.length" class="answer-message" :data-answer-id="item.kind === 'answer' ? item.id : undefined">
                   <div class="answer-mark"><img src="/mark.svg" width="30" height="30" alt="" /></div>
                   <div class="answer-body">
@@ -1181,7 +1246,8 @@ onBeforeUnmount(() => {
                 </article>
               </template>
             </section>
-            <p v-if="activeStatus" class="turn-status" :class="{ running: activeStatus === '进行中' }" role="status">
+            <p v-if="activeStatus && (activeStatus !== '已完成' || visibleTurns.at(-1)?.id === latest?.id)"
+              class="turn-status" :class="{ running: activeStatus === '进行中' }" role="status">
               <LoaderCircle v-if="activeStatus === '进行中'" class="spinning" aria-hidden="true" :size="14" />
               <CircleHelp v-else-if="activeStatus === '状态待确认'" aria-hidden="true" :size="14" />
               {{ activeStatus === '进行中' ? '正在处理…' : activeStatus }}

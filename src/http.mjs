@@ -83,7 +83,7 @@ function streams(gateway, interval) {
 
 export function mobileServer(gateway, {
   dist=fileURLToPath(new URL('../dist/',import.meta.url)),
-  records=fileURLToPath(new URL('../.local/submissions/',import.meta.url)), interval=850, tailnetHost
+  records=fileURLToPath(new URL('../.local/submissions/',import.meta.url)), interval=850, tailnetHost, push
 }={}) {
   if (tailnetHost !== undefined && !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:10443$/.test(tailnetHost))
     throw new Error('无效的 Tailscale 主机名或端口');
@@ -113,10 +113,29 @@ export function mobileServer(gateway, {
       if (!launch && ((h.origin && h.origin !== origin) ||
           (h['sec-fetch-site'] && !['same-origin','none'].includes(h['sec-fetch-site']))))
         return fail(403,'仅限已配置的同源访问。');
+      if (path==='/api/push') {
+        if (!push) return fail(503,'通知服务暂不可用。');
+        if (req.method==='GET') return json(res,200,{publicKey:push.publicKey});
+        if (req.method!=='POST') return fail(405,'操作不可用。');
+        if (h.origin!==origin || h['x-mobile-request']!=='1' ||
+            h['content-type']?.split(';')[0]!=='application/json') return fail(403,'请求校验失败。');
+        const body=await readBody(req,32768);
+        if (!body) return fail(413,'通知请求过大。');
+        let input;
+        try { input=JSON.parse(body.toString()); }
+        catch { return fail(400,'通知请求无效。'); }
+        try {
+          const result=await push.handle(input);
+          return json(res,200,{subscribed:result.subscribed===true});
+        } catch (error) {
+          if (error.reason==='provider') return json(res,400,{reason:'provider',message:'暂不支持该推送服务。'});
+          return fail([400,403,409,429].includes(error.statusCode)?error.statusCode:503,'通知设置未能保存。');
+        }
+      }
       const cursor=searchParams.get('cursor') || undefined;
       if (cursor?.length > 4096) return fail(400,'无效分页参数。');
       if (req.method === 'GET') {
-        if (path==='/' || path==='/mark.svg' || path==='/manifest.webmanifest' ||
+        if (path==='/' || path==='/sw.js' || path==='/mark.svg' || path==='/manifest.webmanifest' ||
             /^\/icon-(180|192|512)\.png$/.test(path) || /^\/assets\/[\w.-]+\.(js|css|svg)$/.test(path)) {
           const file=path==='/'?'index.html':path;
           let data;

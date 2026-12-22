@@ -4,6 +4,7 @@ import { withFiles, showAttachments } from './attachment-text.mjs';
 import { createImageRegistry, imageKeyPattern, messageImageSources } from './images.mjs';
 import { createReplyFeed } from './replies.mjs';
 import { createTransport } from './transport.mjs';
+import { heartbeat, heartbeatInput } from './heartbeat.mjs';
 import { turnQuestions } from './turn-questions.mjs';
 import { createUploadStore, validateFiles } from './uploads.mjs';
 
@@ -206,6 +207,13 @@ function validAsyncQuestion(question) {
 
 function publicAgentMessage(item, kind, allowTurnQuestions = false) {
   const entry = { id: item.id, kind, text: item.text };
+  if (kind === 'answer') {
+    const plan = /^<proposed_plan>([\s\S]+)<\/proposed_plan>$/.exec(item.text.trim());
+    if (plan && !plan[1].includes('<proposed_plan>') && plan[1].trim()) entry.text = plan[1].trim();
+  } else {
+    const complete = /^::browser-complete\{title="([^"\n]+)"\}$/.exec(item.text.trim());
+    if (complete) entry.text = complete[1];
+  }
   if (!item.id || !item.id.isWellFormed()) return entry;
   const isAsync = item.delivery === 'async';
   const source = isAsync ? item.questions : allowTurnQuestions ? turnQuestions(item.text) : undefined;
@@ -220,9 +228,15 @@ function publicAgentMessage(item, kind, allowTurnQuestions = false) {
   return { ...entry, text: item.text === summary ? '' : item.text, questions };
 }
 
-function publicItem(item, status, lastMessage) {
+function turnHeartbeat(last, status) {
+  if (last && (last.phase === 'final_answer' || (last.phase == null && status === 'completed')) &&
+      typeof last.text === 'string') return heartbeat(last.text);
+}
+
+function publicItem(item, status, lastMessage, automation) {
   if (!visibleMessage(item)) return;
   if (item.type === 'userMessage' && Array.isArray(item.content)) {
+    if (heartbeatInput(item, automation)) return;
     const texts = item.content.filter(part => part?.type === 'text' && typeof part.text === 'string');
     if (!texts.length && !item.content.some(part => part?.type === 'image' || part?.type === 'localImage')) return;
     const entry = { id: item.id, kind: 'user', text: texts.map(part => part.text).join('\n') };
@@ -239,6 +253,9 @@ function publicItem(item, status, lastMessage) {
   }
   if (item.type === 'agentMessage' && typeof item.text === 'string') {
     if (item.phase === 'final_answer' || (item.phase == null && status === 'completed' && item === lastMessage)) {
+      const result = item === lastMessage ? automation : heartbeat(item.text);
+      if (result?.silent) return;
+      if (result) return { id: item.id, kind: 'answer', automation: true, text: result.message };
       return publicAgentMessage(item, 'answer', status === 'completed' && item === lastMessage);
     }
     if (item.phase === 'commentary' || item.phase == null) return publicAgentMessage(item, 'progress');
@@ -253,9 +270,10 @@ async function publicTurn(turn, publishImage, threadId) {
   const items = [];
   const seen = new Set();
   const lastMessage = lastVisibleAgentMessage(turn);
+  const automation = turnHeartbeat(lastMessage, status);
   for (const item of turn.items) {
     if (typeof item?.id !== 'string' || seen.has(item.id)) continue;
-    const entry = publicItem(item, status, lastMessage);
+    const entry = publicItem(item, status, lastMessage, automation);
     if (!entry) continue;
     await showAttachments(entry, threadId);
     const images = [];
@@ -459,12 +477,14 @@ export function createGateway({ socket, guard, wake, timeoutMs, transport: suppl
             (turn.itemsView != null && turn.itemsView !== 'full')) continue;
         const completedAt = Number.isSafeInteger(turn.completedAt) && turn.completedAt > 0 ? turn.completedAt * 1000 : 0;
         const lastMessage = lastVisibleAgentMessage(turn);
+        const automation = turnHeartbeat(lastMessage, turn.status);
+        if (automation?.silent) continue;
         for (const item of turn.items.toReversed()) {
           if (typeof item?.id !== 'string' || !item.id ||
               (item.type !== 'agentMessage' && item.type !== 'imageGeneration')) continue;
           const at = Math.max(completedAt, Number.isSafeInteger(item.completedAtMs) ? item.completedAtMs : 0);
           if (at < earliest || at <= 0) continue;
-          const entry = publicItem(item, turn.status, lastMessage);
+          const entry = publicItem(item, turn.status, lastMessage, automation);
           if (entry?.kind !== 'answer') continue;
           if (item.type === 'imageGeneration') {
             let visible = false;

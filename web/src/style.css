@@ -89,6 +89,9 @@ svg { flex-shrink: 0; }
 .list-more { display: flex; margin: 12px auto; }
 .sidebar-footer { padding: 11px 18px max(11px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
 .sidebar-options { padding-bottom: 8px; }
+.push-settings { margin-bottom: 6px; }
+.push-settings p { margin: 0; padding: 0 9px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.push-actions { display: flex; flex-wrap: wrap; }
 .sidebar-menu { width: 100%; justify-content: flex-start; }
 .sidebar-menu svg:last-child { margin-left: auto; }
 .conversation { grid-template-columns: minmax(0, 1fr); background: var(--base); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; min-width: 0; }
@@ -142,6 +145,9 @@ svg { flex-shrink: 0; }
 .answer-message { display: grid; grid-template-columns: min-content minmax(0, 1fr); gap: 11px; align-items: start; }
 .answer-mark img { display: block; border-radius: 9px; }
 .answer-body { padding-top: 3px; }
+.automation-message { min-width: 0; max-width: 580px; padding: 10px 12px; border: 1px solid #dce4d9; border-radius: 11px; background: #f1f4ed; }
+.automation-message .message-byline { color: var(--green); }
+.automation-message .markdown { font-size: 14px; }
 .progress-message { margin-left: 41px; }
 .progress-message { color: #405b4c; padding: 2px 0 2px 13px; border-left: 2px solid #a0bbab; }
 .progress-message .markdown { font-size: 14px; }

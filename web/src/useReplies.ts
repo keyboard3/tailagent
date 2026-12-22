@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import type { Thread } from './thread'
 
 export type Reply = {
@@ -42,11 +42,12 @@ export function useReplies(
 ) {
   const state = shallowRef(loadState())
   const replies = shallowRef<Reply[]>([])
+  const feedRevision = ref(0)
   const announced = new Map<string, number>()
   const rendered = new Map<string, Map<string, number>>()
   let serverNow: number | undefined
   let controller: AbortController | undefined
-  let pending: Promise<void> | undefined
+  let pending: Promise<boolean> | undefined
   let timer: ReturnType<typeof setInterval> | undefined
 
   const unreadReplies = computed(() => {
@@ -117,7 +118,7 @@ export function useReplies(
     pending = (async () => {
       try {
         const page = await load(current.signal)
-        if (current.signal.aborted || document.visibilityState !== 'visible') return
+        if (current.signal.aborted || document.visibilityState !== 'visible') return false
         if (!state.value.baseline) {
           const saved = loadState()
           const baseline = saved.baseline ?? {
@@ -136,7 +137,9 @@ export function useReplies(
         const arrivals = unreadReplies.value.filter(reply => !announced.has(replyKey(reply)))
         for (const reply of arrivals) announced.set(replyKey(reply), reply.at)
         if (arrivals.length) announce(arrivals)
-      } catch { /* Wait for the next foreground poll. */ }
+        feedRevision.value++
+        return true
+      } catch { return false }
       finally {
         if (controller === current) {
           controller = undefined
@@ -145,6 +148,12 @@ export function useReplies(
       }
     })()
     return pending
+  }
+
+  async function refreshAfterPush() {
+    // A response already in flight may have been generated before the push.
+    await pending
+    return pollReplies()
   }
 
   function onVisibility() {
@@ -178,5 +187,5 @@ export function useReplies(
     window.removeEventListener('storage', onStorage)
   })
 
-  return { replies, unreadReplies, recordRendered, pollReplies }
+  return { replies, unreadReplies, feedRevision, recordRendered, pollReplies, refreshAfterPush }
 }

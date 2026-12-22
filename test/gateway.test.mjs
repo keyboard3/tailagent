@@ -1113,3 +1113,30 @@ test('reports definitive RPC refusal and sanitizes server details', async t => {
   assert.equal(moves(calls).length, 2);
   assert.equal(calls.at(-1).method, 'thread/section/move');
 });
+
+test('heartbeat projection hides quiet records and preserves ordinary XML and quoted samples', async t => {
+  const {gateway,modes}=await fixture(t)
+  const quiet='<heartbeat>\n<automation_id>a</automation_id>\n<decision>DONT_NOTIFY</decision>\n<message>检查完成</message>\n</heartbeat>'
+  const notify=quiet.replace('DONT_NOTIFY','NOTIFY')
+  const prompt='<heartbeat><automation_id>a</automation_id><current_time_iso>2026-01-01T12:00:00Z</current_time_iso><instructions>检查</instructions></heartbeat>'
+  const user={id:'u',type:'userMessage',content:[{type:'text',text:prompt}]}
+  const answer=text=>({id:'a',type:'agentMessage',text,phase:'final_answer'})
+  const examples=['示例 '+quiet,'```xml\n'+quiet+'\n```',quiet+notify,quiet.replace('DONT_NOTIFY','OTHER'),'<message>hello</message>']
+  modes.turns=[{...latest,items:[user,answer(quiet)]},{...older,items:[user,answer(notify)]},
+    ...examples.map((text,i)=>({...older,id:String(i),items:[answer(text)]})),
+    {...older,id:'manual',items:[{...user,clientId:'manual'},answer('ok')]}]
+  const {turns}=await gateway.history(id)
+  assert.deepEqual(turns.at(-1).items,[])
+  assert.deepEqual(turns.at(-2).items,[{id:'a',kind:'answer',automation:true,text:'检查完成'}])
+  assert.equal(turns[0].items[0].text,prompt)
+  assert.deepEqual(turns.slice(1,-2).reverse().map(t=>t.items[0].text),examples)
+})
+
+test('renders standalone planning and browser titles without stripping examples', async t=>{
+  const {gateway,modes}=await fixture(t)
+  modes.turns=[{...latest,items:[
+    {type:'agentMessage',phase:'commentary',id:'progress',text:'::browser-complete{title="已检查页面"}'},
+    {type:'agentMessage',phase:'final_answer',id:'plan',text:'<proposed_plan>\n## 修改建议\n</proposed_plan>'}
+  ]}]
+  assert.deepEqual((await gateway.history(id)).turns[0].items.map(item=>item.text),['已检查页面','## 修改建议'])
+})

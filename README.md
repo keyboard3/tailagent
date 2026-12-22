@@ -57,9 +57,35 @@ To remove only this route, run `tailscale serve --https=10443 off`. Stop the web
 - Browse ordinary, unarchived threads for the active account. Pin changes use the desktop grouping. Avoid changing the same pin on both devices at once.
 - Read Markdown, Mermaid diagrams and images. Scroll to hide navigation and the composer. Tap ordinary text to bring them back.
 - The app polls saved history and queues messages. The desktop app controls execution. Updates can lag. Token-by-token streaming is not guaranteed.
-- Foreground alerts check every eight seconds for the latest completed answer in each of the 24 most recently updated threads, looking back up to 12 turns and 24 hours. First use establishes a baseline. Read markers stay in this browser. There is no background push.
+- Foreground alerts check every eight seconds for the latest completed answer in each of the 24 most recently updated threads, looking back up to 12 turns and 24 hours. First use establishes a baseline. Read markers are specific to this browser. Optional notifications sync reply identifiers and read status with your Mac.
 - Send up to six attachments totaling 20 MiB per message. Each image is limited to 8 MiB and each other file to 16 MiB. Uploaded files may remain under `.local/uploads/`. Request IDs are retained under `.local/submissions/` to prevent duplicates. Drafts stay in the browser. Protect these locations. Check the desktop conversation before retrying an uncertain submission.
 - Use the desktop app for approvals, native question responses, stopping a run, steering an active turn and changing models. The model and reasoning effort shown on the phone are read-only.
+- Quiet automation results (`DONT_NOTIFY`) are hidden from the timeline and reply alerts. `NOTIFY` results appear as cards. If the first page is empty, the app checks up to six earlier pages. You can keep loading older history manually.
+
+## Optional macOS LaunchAgent
+
+After building, stop the manually started server. Copy the [example](docs/local.mobidesk-relay.plist.example) to `~/Library/LaunchAgents/local.mobidesk-relay.plist`. Replace the two placeholders with the absolute Node executable path (`node -p process.execPath`) and the project directory (`pwd`). Update the Node path if you remove that runtime.
+
+The example is loopback-only. For private phone access, first complete the Tailscale checks above. Add an `EnvironmentVariables` dictionary with the same literal `MOBILE_TAILNET_HOST` value used for manual startup. Shell substitutions do not run inside a plist.
+
+```sh
+plutil -lint ~/Library/LaunchAgents/local.mobidesk-relay.plist
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/local.mobidesk-relay.plist
+launchctl print "gui/$(id -u)/local.mobidesk-relay"
+```
+
+This starts the service at login and restarts it after exit. To stop it for maintenance, run `launchctl bootout "gui/$(id -u)/local.mobidesk-relay"`. Move the plist out of LaunchAgents to disable automatic startup at future logins.
+
+## Home screen badges and Web Push
+
+Notifications are off by default. Install the app on your phone over HTTPS. In the sidebar open **本地设置** (local settings), turn on notifications and allow the OS prompt. Disable them here to unsubscribe this device. Permission denied? Check the OS notification settings for the installed app.
+
+- On iOS 16.4 or later, use the installed Home Screen app and enable badges. Android launchers generally show a notification dot rather than a number. Dismissing the system notification may remove that dot independently of the in-app unread list.
+- While subscribed, your Mac checks the reply feed about every ten seconds. Keep the server running with internet access. Delivery depends on the browser push service. Opening a thread still requires access to the private network.
+- Notifications say “有新回复” (new reply). The encrypted payload includes identifiers, a completion timestamp and the unread thread count. No title, message body or attachment is sent. The browser provider handles delivery and can see routing and timing information. Set `MOBILE_PUSH_SUBJECT` to a valid HTTPS or mailto contact for your own deployment. The default VAPID contact is the public project issues URL.
+- Protect `.local/push/` on the Mac. It contains private signing keys, subscriptions and per-device reply state. Do not publish this directory. The worker does not cache conversation data or add offline access.
+
+Push is experimental. The provider receives the VAPID contact address. If the Mac is unreachable when you unsubscribe, it may retain the subscription record until expiry or a later delivery returns 404 or 410. Android Edge registration failed on the tested phone. The in-app unread list works independently.
 
 ## Development
 
@@ -68,6 +94,7 @@ Run `npm test` for fixture-based tests. After building, install Google Chrome an
 ```sh
 npm run test:mobile
 npm run test:replies
+npm run test:push
 npm run test:media
 npm run test:upload
 ```

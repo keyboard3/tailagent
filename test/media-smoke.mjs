@@ -25,6 +25,7 @@ const items = [
   { id:'2', kind:'answer', text:body },
   { id:'3', kind:'answer', text:'', images:[{url,alt:'生成的图片'}, {url:'https://outside.invalid/evil',alt:'拒绝'}] }
 ]
+items.push({kind:'answer',automation:true,id:'notice',text:'**待确认** · 有一条反馈需要处理'})
 const server = mobileServer({
   projects:async()=>({projects:[]}),
   replies:async()=>({now:Date.now(),replies:[]}),
@@ -34,7 +35,8 @@ const server = mobileServer({
     assert.equal(token,key)
     return {mime:'image/png',bytes:await readFile('web/public/icon-180.png')}
   },
-  history:async()=>({turns:[{id:'turn',status:'completed',items}],writable:false,reason:'',nextCursor:null})
+  history:async(_,cursor)=>({turns:[{id:cursor?'turn':'quiet',status:'completed',items:cursor?items:[]}],
+    writable:false,reason:'',nextCursor:cursor?null:'older'})
 })
 server.listen(0,'127.0.0.1')
 await once(server,'listening')
@@ -54,6 +56,10 @@ try {
   page.setDefaultTimeout(9000)
   await page.goto(origin)
   await page.locator('.thread-button').click()
+  const notice=page.locator('.automation-message[data-answer-id="notice"]')
+  await notice.locator('strong').waitFor({state:'attached'})
+  assert.match(await notice.innerText(),/自动化提醒/)
+  assert.doesNotMatch(await notice.innerText(),/最终回复|heartbeat/)
   await page.locator('.mermaid-preview svg').nth(1).waitFor({state:'attached'})
   assert.equal(await page.locator('.mermaid-preview svg').count(),2)
   assert.equal(await page.locator('.mermaid-preview a,.mermaid-preview foreignObject,.mermaid-preview script,.markdown img,.markdown a[href^="javascript:"]').count(),0)
