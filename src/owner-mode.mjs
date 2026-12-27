@@ -81,7 +81,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
     const auto=mode==='waiting'&&!!job
     const shared=workspace(ctx)
     return {mode,generation,local,paired:mine,claimed:mine&&(localClaim||!!principalKey),platformOverview:true,
-      workspace:shared,trusted,...(shared&&threadDesktop&&{threadDesktop:true}),
+      workspace:shared,trusted,canChooseAccess:shared,...(shared&&threadDesktop&&{threadDesktop:true}),
       ...(restoring&&{restoring:true}),
       platforms:!restoring&&!!(local||trusted)&&(mode==='desktop'||shared),host:host.platform==='darwin'?'Mac':'Windows',
       automatic:auto,phase:auto&&visible?job.phase:undefined,message:auto&&visible?job.message:undefined,
@@ -408,6 +408,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
       }
       // Reserve the writer before awaiting identity checks, including for a second browser.
       if(data!==undefined&&path==='/threads'){
+        if(data.accessMode!==undefined)check(workspace(ctx)&&data.accessMode==='full','请从本机或已验证的直连页面选择权限。',403)
         if(creating)throw Object.assign(problem('上一项新建会话操作仍在确认，请勿重复提交。'),{uncertain:true})
         creating=true
         try{
@@ -416,6 +417,8 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
         }finally{creating=false}
       }
       if(data!==undefined&&id){
+        if(data.forSession!==undefined||session.fullAccess?.has(id))
+          check(workspace(ctx),'此权限仅限直连主控页面。',403)
         if(['desktop','reclaim'].includes(data.action)||data.desktop!==undefined){
           check(threadDesktop&&workspace(ctx)&&!delegates.has(ctx),'仅限直连 Windows 的主控页面。',403)
         }
@@ -531,7 +534,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
       const allowed=control&&(data===undefined
         ? /^\/(?:threads(?:\/[a-f0-9-]{36}(?:\/live)?)?|models|projects|account|creations\/[a-f0-9-]{36})$/.test(path)||browserToolsRoute.test(path)
         : path==='/threads'||path==='/projects'||readReceipt.test(path)||
-          thread&&['send','steer','interrupt','answer','pin','settings'].includes(data.action)||
+          thread&&['send','steer','interrupt','answer','pin','rename','settings'].includes(data.action)||
           path==='/take'&&data.automatic===true||path==='/release'||path==='/cancel')
       const platformPoll=data===undefined&&/^[/]platforms[/](hermes|deepseek)[/]activity$/.test(path)
       const external=control&&!Object.hasOwn(data??{},'files')&&(platformPoll||/^\/platforms(?:\/(?:hermes|deepseek)(?:\/[\w-]{43}(?:\/\d{1,12})?)?)?$/.test(path))

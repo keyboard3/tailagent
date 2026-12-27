@@ -214,7 +214,7 @@
   font-size: 16px;
   resize: vertical;
 }
-.phone-request-actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 10px; }
+.phone-request-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; margin-top: 10px; }
 .phone-primary, .phone-send { color: var(--on-accent); background: var(--accent); font-weight: 650; }
 .phone-primary:hover:not(:disabled), .phone-send:hover:not(:disabled) { filter: brightness(.91); }
 

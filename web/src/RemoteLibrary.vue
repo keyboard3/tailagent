@@ -53,20 +53,22 @@ async function load(id='',quiet=false){
   }catch(e){if(n===seq){turns.value=[];rows.value=[];error.value=e instanceof Error?e.message:'请重新连接副端。'}}
   finally{if(n===seq){loading.value=false;refreshing=false}}
 }
+const initialThread = props.initialThread||resumed?.id
+const openingInitial = ref(!!initialThread)
 async function loadInitial() {
-  const initialThread = props.initialThread||resumed?.id
-  const initial = load()
-  const request = seq
-  await initial
-  if (request === seq && initialThread && rows.value.some(row => row.id === initialThread)) {
+  try {
+    const initial = load()
+    const request = seq
+    await initial
+    if (request !== seq || !initialThread || !rows.value.some(row => row.id === initialThread)) return
     await load(initialThread)
-    await nextTick()
-    if(library.value&&selected.value===resumed?.id&&Number.isFinite(resumed?.offset))library.value.scrollTop=resumed!.offset!
-  }
+  } finally { openingInitial.value = false }
+  await nextTick()
+  if(library.value&&selected.value===resumed?.id&&Number.isFinite(resumed?.offset))library.value.scrollTop=resumed!.offset!
 }
-beforeWebUpdate(()=>loading.value?'正在读取会话，稍后自动更新':
+beforeWebUpdate(()=>openingInitial.value||loading.value?'正在读取会话，稍后自动更新':
   {view:'read',scope:props.scope,id:selected.value||undefined,offset:library.value?.scrollTop})
-onMounted(()=>{void loadInitial();timer=window.setInterval(()=>{if(!document.hidden&&!loading.value)void load(selected.value,true)},5000)})
+onMounted(()=>{void loadInitial();timer=window.setInterval(()=>{if(!document.hidden&&!openingInitial.value&&!loading.value)void load(selected.value,true)},5000)})
 onBeforeUnmount(()=>{++seq;clearInterval(timer)})
 </script>
 <template>
@@ -85,7 +87,7 @@ onBeforeUnmount(()=>{++seq;clearInterval(timer)})
     </div>
     <div ref="library" class="library">
       <p v-if="error" role="alert">{{error}}</p>
-      <p v-else-if="loading">正在同步…</p>
+      <p v-else-if="openingInitial || loading" role="status">正在同步…</p>
       <template v-else-if="selected">
         <section v-for="t of turns" :key="t.id">
           <article v-for="item of t.items" :key="item.id" :class="item.kind"><MessageBody :text="item.text"/></article>
@@ -121,7 +123,7 @@ onBeforeUnmount(()=>{++seq;clearInterval(timer)})
       </template>
     </div>
     <footer class="remote-tools">
-      <QuickSwitch :current="selected" :items="rows" storage="" :ready="!loading&&!error" @select="load"/>
+      <QuickSwitch :current="selected" :items="rows" storage="" :ready="!openingInitial&&!loading&&!error" @select="load"/>
     </footer>
   </main>
 </template>

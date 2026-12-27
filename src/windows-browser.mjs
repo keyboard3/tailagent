@@ -169,8 +169,8 @@ export function createWindowsBrowser(connection,{
       if (paused!==pauseToken) throw changed();
     }
     checkAccess();
-    const target=['pin','history','image','send','wake','control','controls','writer'].includes(action)?args[0]:null;
-    const write=action==='send' || action==='pin' || action==='control';
+    const target=['rename','pin','history','image','send','wake','control','controls','writer'].includes(action)?args[0]:null;
+    const write=['send','pin','rename','control'].includes(action);
     if (write && writing.has(target)) {
       if (action==='send' && writing.get(target)===args[1].clientId) return unknown();
       throw conflict('正在处理该会话，请稍后核对。');
@@ -315,12 +315,19 @@ export function createWindowsBrowser(connection,{
             if (method==='thread/list') return selectThreads(rows,params);
             if (method==='project/list' || method==='model/list') return client.request(method,params);
             const row=checkRow(params.threadId);
-            if (method==='thread/queue/add' || method==='thread/section/move') {
+            if (method==='thread/queue/add' || method==='thread/section/move' || method==='thread/name/set') {
+              const rename=method==='thread/name/set';
               const send=method==='thread/queue/add';
               try {
-                if (attempted || action!==(send?'send':'pin') || row.id!==target) throw denied();
+                if (attempted || action!==(send?'send':rename?'rename':'pin') || row.id!==target) throw denied();
                 attempted=true;
-                await preflight();
+                if (rename) {
+                  if ((await lock()).loaded!==false) throw conflict('请关闭桌面端打开的会话再修改名称。');
+                  await confirm();
+                  rows=await gather();
+                  if (checkRow(target).status?.type!=='notLoaded') throw conflict('该会话正在使用，请稍后再修改名称。');
+                  checkAccess();
+                } else await preflight();
                 if (send) {
                   if (!await ledger.reserve(target,args[1].clientId)) {
                     throw Object.assign(conflict(waiting),{duplicate:true});
@@ -345,8 +352,8 @@ export function createWindowsBrowser(connection,{
                     await ledger.clear(target,args[1].clientId);
                     throw error;
                   }
-                } else if (!threadSummary(rows[0]).canPin ||
-                    threadSummary(rows[0]).pinned!==threadSummary(row).pinned) throw conflict('会话分组已变化，请刷新。');
+                } else if (!rename && (!threadSummary(rows[0]).canPin ||
+                    threadSummary(rows[0]).pinned!==threadSummary(row).pinned)) throw conflict('会话分组已变化，请刷新。');
               } catch (error) {
                 throw Object.assign(error.statusCode?error:unavailable(),{dispatched:false});
               }
@@ -363,6 +370,7 @@ export function createWindowsBrowser(connection,{
                 }
                 throw error;
               }
+              if (rename) await confirm();
               if (!send) rows=await gather();
               return result;
             }
@@ -521,6 +529,7 @@ export function createWindowsBrowser(connection,{
         return {...result,scope};
       },write ? undefined : options);
     } catch (error) {
+      if (dispatched && action==='rename') return {state:'unknown',name:args[1]};
       if (dispatched || error.duplicate) return action==='pin'?{state:'unknown',pinned:args[1]}:unknown();
       if (action==='send') error.notDispatched=true;
       throw error;
@@ -531,7 +540,7 @@ export function createWindowsBrowser(connection,{
 
   function forScope(scope,options) {
     if (!valid(scope)) throw changed();
-    return Object.fromEntries(['projects','projectThreads','list','history','image','tasks','replies','models','pin','send','control','controls']
+    return Object.fromEntries(['projects','projectThreads','list','history','image','tasks','replies','models','pin','rename','send','control','controls']
       .map(action=>[action,(...args)=>run(scope,action,args,options)]));
   }
   function checkHandoff(){

@@ -149,6 +149,11 @@ test('a delegated browser cannot use direct workspace access after revocation',a
   const peer={principal,generation,stream:{}}
   const status=await handle('/status',undefined,peer)
   assert.equal(status.delegated,true)
+  assert.equal(status.canChooseAccess,false)
+  assert.equal((await f.status()).canChooseAccess,true)
+  await assert.rejects(handle('/threads',{accessMode:'full'},peer),{statusCode:403})
+  await assert.rejects(handle('/threads/00000000-0000-4000-8000-000000000000',
+    {action:'answer',accept:true,forSession:true},peer),{statusCode:403})
   assert.equal(status.workspace,false)
   assert.equal(status.paired,false)
   let revalidate

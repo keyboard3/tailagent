@@ -24,6 +24,7 @@ const props = defineProps<{name:External;scope:string;remote?:boolean;resume?:Wo
 const base = '/platforms/' + props.name
 const resumed=props.resume?.scope===props.scope&&props.resume.view===props.name?props.resume:undefined
 let requested = activate(props.name, props.scope)||resumed?.id||''
+const openingInitial = ref(!!requested)
 const prefix = 'mobidesk:external:' + props.scope + ':' + props.name + ':'
 const drawer = ref(true)
 const list = ref<Row[]>([])
@@ -626,6 +627,7 @@ onMounted(()=>{
   window.addEventListener('pagehide',remember)
   document.addEventListener('visibilitychange',visibleAgain)
   void connect(false,false,true).then(()=>{if(!gone&&resumed?.drawer&&small.value)drawer.value=true})
+    .finally(()=>{openingInitial.value=false})
   window.addEventListener('online',resume)
 })
 onBeforeUnmount(()=>{
@@ -642,7 +644,7 @@ onBeforeUnmount(()=>{
   <div class="external" :style="height ? {height:height+'px'} : undefined" :class="{ reading: immersive, sending }" @pointerdown.capture="chrome.onPointerDown"
     @focusin="chrome.onFocus" @focusout="chrome.onBlur" @compositionstart="chrome.onCompositionStart"
     @compositionend="chrome.onCompositionEnd">
-    <aside v-show="!small || drawer" class="external-side">
+    <aside v-show="!small || (drawer && !openingInitial)" :inert="openingInitial" class="external-side">
       <div class="external-bar"><PlatformMenu :disabled="acting" />
         <button v-if="small && current" type="button" aria-label="返回会话" @click="back"><X :size="19"/></button>
       </div>
@@ -698,9 +700,9 @@ onBeforeUnmount(()=>{
     <PlatformPanels v-if="epoch" :key="epoch" :panel="panel" :platform="names[name]" :source="source"
       :account="capabilities?.account" :session="current" :disabled="unavailable" :request="projectRequest"
       @close="closePanel" @start="key=>enter(undefined,false,false,key)" />
-    <main v-show="!small || !drawer" class="external-main" :aria-label="names[name]">
+    <main v-show="openingInitial || !small || !drawer" class="external-main" :aria-label="names[name]">
       <header ref="header" :inert="immersive" class="external-bar">
-        <button v-if="small" aria-label="会话列表" @click="openList"><Menu :size="20"/></button>
+        <button v-if="small" :disabled="openingInitial" aria-label="会话列表" @click="openList"><Menu :size="20"/></button>
         <strong v-if="!history.reset">{{ names[name] }}</strong>
         <div v-else class="ext-reset" role="status">
           历史已更新
@@ -716,7 +718,8 @@ onBeforeUnmount(()=>{
         @touchend.passive="chrome.onTouchEnd" @touchcancel.passive="chrome.onTouchCancel"
         @wheel.passive="chrome.onWheel" @click="chrome.onTimelineClick">
         <div class="ext-transcript">
-          <p v-if="!current">请选择或新建会话。</p>
+          <p v-if="openingInitial && !current" role="status"><LoaderCircle class="spinning" :size="18"/> 正在打开会话…</p>
+          <p v-else-if="!current">请选择或新建会话。</p>
           <template v-else>
             <p v-if="current.partial || history.partial" class="ext-help">部分历史消息缺失或已截断。</p>
             <div v-if="name==='hermes' && history.cursor" class="ext-history">

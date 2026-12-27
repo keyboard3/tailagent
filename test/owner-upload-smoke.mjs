@@ -11,7 +11,7 @@ const dist = fileURLToPath(new URL('../dist/', import.meta.url))
 const asset = createWebAssets({ dist, windows: true })
 const status = {
   host: 'Windows', mode: 'phone', generation: randomUUID(), scope: 'm'.repeat(43),
-  paired: true, trusted: true, local: false, changing: false, platforms: false,
+  canChooseAccess: true, paired: true, trusted: true, local: false, changing: false, platforms: false,
 }
 const project = { key: 'p'.repeat(22), name: '模拟项目', parent: '工作区', source: 'fixture' }
 const row = { id: randomUUID(), title: '已有会话', project: project.name, updatedAt: Date.now() / 1000 }
@@ -123,6 +123,8 @@ try {
   await page.goto(origin)
   await button('新建会话').tap()
   await page.locator('.new-project').getByText(project.name).waitFor()
+  await page.getByLabel('执行权限').selectOption({ label:'完整访问' })
+  await page.getByText(/仅对可信任务开启/).waitFor()
   await pick('从相册选择', [image, { ...image, name: '移除.png' }])
   await button('移除 移除.png').tap()
   await button('预览 ' + image.name).tap()
@@ -131,7 +133,7 @@ try {
   await button('关闭附件图片预览').tap()
   await button('创建并发送').tap()
   await draft.waitFor()
-  await checkSubmission(0, '/threads', { projectKey: project.key, text: '' }, [image])
+  await checkSubmission(0, '/threads', { projectKey: project.key, text: '', accessMode: 'full' }, [image])
   assert.equal(await chips.count(), 0)
 
   await button('最近会话').tap()

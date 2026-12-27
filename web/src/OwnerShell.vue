@@ -31,7 +31,7 @@ const split=computed(()=>splitCodex&&!device&&!state.value?.platformOverview)
 const namespace=(scope:string)=>device?device.id+':'+scope:scope
 type Status = {
   delegated?:boolean; role?:'read'|'control';platformOverview?:boolean
-  platforms?:boolean; threadDesktop?:boolean; host:string; mode:'desktop'|'waiting'|'phone'|'blocked'; generation:string
+  platforms?:boolean; canChooseAccess?:boolean; threadDesktop?:boolean; host:string; mode:'desktop'|'waiting'|'phone'|'blocked'; generation:string
   local:boolean; paired:boolean; claimed?:boolean; workspace?:boolean; trusted:boolean; changing:boolean; scope?:string; activeCount?:number; activityRevision?:number
   phase?:'checking'|'busy'|'starting'|'failed'
   message?:string; automatic?:boolean; cancellable?:boolean; restoring?:boolean
@@ -60,6 +60,9 @@ const desktopReturn=ref<{ threadId?:string; scope?:string }>()
 const releasing=ref(false)
 let interval:number|undefined, read=0, checking=false, destroyed=false
 const platform = ref<Platform>('codex')
+const initialScanPending = ref(!!props.initialPlatform && props.initialPlatform !== 'codex')
+const openingJump = computed(() => !!props.initialPlatform && !disconnected.value &&
+  (!state.value || (initialScanPending.value && state.value.platforms)))
 const installed = ref<External[]>([])
 const platformScope = ref('')
 const discoveryError = ref('')
@@ -136,7 +139,12 @@ async function scan() {
     if (id === scanId) discoveryError.value = '暂时无法读取本机平台，请重新检测。'
   }
 }
-watch(() => [state.value?.generation, state.value?.platforms, canEnterWorkspace(state.value), state.value?.mode].join(':'), () => { void scan() })
+watch(() => [state.value?.generation, state.value?.platforms, canEnterWorkspace(state.value), state.value?.mode].join(':'), async () => {
+  const scanning = scan()
+  const id = scanId
+  await scanning
+  if (id === scanId) initialScanPending.value = false
+})
 const remoteThread=ref('')
 watch(()=>[state.value?.generation,state.value?.role,state.value?.mode],()=>{
   const s=state.value
@@ -360,7 +368,11 @@ onMounted(async()=>{
 onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updatedTimer);document.removeEventListener('visibilitychange',visibility)})
 </script>
 <template>
-  <main v-if="device&&!state" class="control-landing">
+  <main v-if="openingJump" class="control-landing" role="status">
+    <LoaderCircle class="spinning" :size="24" />
+    <h1>正在打开会话</h1>
+  </main>
+  <main v-else-if="device&&!state" class="control-landing">
     <Monitor :size="27"/><h1>{{device.name}}</h1>
     <p>{{disconnected?'副端离线、执行端尚未更新或授权已失效。不会自动重发消息。':'正在核对副端连接…'}}</p>
     <button class="mode-alt" @click="emit('home')">返回 Windows</button><button class="mode-alt" @click="emit('devices')">设备管理</button>
@@ -377,7 +389,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
     :scope="namespace(state.scope||state.generation)" @take="open" @home="emit('home')"
     @selection="id=>{initialId=id||undefined;emit('selection',id)}" @control="emit('control')"/>
   <PhoneWorkspace v-else-if="state?.scope && canEnterWorkspace(state)" :key="state.generation+':'+state.scope" :generation="state.generation" :host="label" :scope="namespace(state.scope)" :base="base"
-    :thread-desktop="windows && state.threadDesktop===true"
+    :can-choose-access="direct && state.canChooseAccess===true" :thread-desktop="windows && state.threadDesktop===true"
     :activity-revision="state.activityRevision" :initial-id="initialNew ? undefined : initialId" :initial-new="initialNew" :busy="busy||disconnected||state.changing" :api="api" :resume="resume"
     @refresh="refresh()" @selected="id => phoneSelected = id || undefined" @release="openRelease" />
   <main v-else-if="automaticWaiting" class="control-landing automatic-landing">

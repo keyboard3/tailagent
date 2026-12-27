@@ -1,3 +1,4 @@
+import { normalizeThreadName } from './thread-name.mjs';
 import { spawn } from 'node:child_process';
 
 const environment = new Set([
@@ -224,7 +225,9 @@ export function createWindowsStdio({
         uuid.test(value.clientUserMessageId) && Array.isArray(value.input) && value.input.length &&
         value.input.every(item => item?.type === 'text' ? typeof item.text === 'string' :
           item?.type === 'localImage' && typeof item.path === 'string');
-      if (!uuid.test(value.threadId) || !(pin || add) || !ready || terminal) {
+      const rename = method === 'thread/name/set' && keys === 'name,threadId' &&
+        typeof value.name === 'string' && normalizeThreadName(value.name) === value.name;
+      if (typeof value.threadId !== 'string' || !uuid.test(value.threadId) || !(pin || add || rename) || !ready || terminal) {
         throw Object.assign(failure('forbidden'), {dispatched:false});
       }
       return send(method, value);

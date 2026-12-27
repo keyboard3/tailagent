@@ -1,3 +1,4 @@
+import {setThreadName,threadName} from './thread-name.mjs'
 import {randomUUID,createHash,randomBytes,createHmac} from 'node:crypto'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
@@ -55,6 +56,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
   readEvent=readWindowsEvent,remember,
   directory=localPath('owner-submissions'),legacy=localPath('submissions')}){
   const active=new OwnerTurns(), requests=new Map(), loaded=new Set(), ambiguous=new Set()
+  const fullAccess=new Set()
   const {ended}=active
   const newerTurns=new Map()
   const live=createOwnerLive()
@@ -276,7 +278,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     const ownership=desktop.has(id)?await desktop.describe(id,s):undefined
     if(ownership)await authorize()
     const unreadReply=shared&&active.unread(id)
-    return {turns,...(ownership&&{desktop:ownership}),...(shared?{activityRevision:active.revision}:{}),...(unreadReply?{unreadReply}:{}),
+    return {turns,...(fullAccess.has(id)&&{fullAccess:true}),...(ownership&&{desktop:ownership}),...(shared?{activityRevision:active.revision}:{}),...(unreadReply?{unreadReply}:{}),
       settings:{model:s.info.model??null,reasoningEffort:s.info.reasoningEffort??null},
       activeId:active.get(id)??null,requests:[...requests.values()].filter(v=>v.threadId===id).map(v=>v.view),
       blocked:s.blocked||undefined,uncertain:s.unresolved}
@@ -308,7 +310,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       }
       for(const [k,r] of requests)if(r.threadId===id&&r.turnId===turn.id){requests.delete(k);r.reject(problem('任务已结束。'))}
     }
-    if(method==='thread/closed'&&!active.has(id))loaded.delete(id)
+    if(method==='thread/closed'&&!active.has(id)){loaded.delete(id);fullAccess.delete(id)}
   }
   function onRequest(method,p){
     const threadId=p?.threadId,turnId=p?.turnId
@@ -318,7 +320,14 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     if(method==='item/commandExecution/requestApproval'){
       requireOk(!p.additionalPermissions&&!p.networkApprovalContext&&typeof p.cwd==='string'&&p.cwd.length,'此授权需要在电脑上核对。')
       requireOk(typeof p.command==='string'&&p.command.length>0&&p.command.length<=16000,'无法展示完整命令。')
-      view.title='允许这次命令执行？'
+      const choices=p.availableDecisions
+      if(choices!=null){
+        requireOk(Array.isArray(choices)&&(choices.includes('decline')||choices.includes('cancel')),'请在电脑上处理该审批。')
+        view.canAccept=choices.includes('accept')
+        view.canAcceptForSession=choices.includes('acceptForSession')
+        view.cancelOnly=!choices.includes('decline')
+      }
+      view.title='允许执行这条命令？'
       view.detail=[p.cwd,p.command,p.reason].filter(Boolean).join('\n')
     }else if(method==='item/fileChange/requestApproval'){
       // A path alone cannot establish what would be changed.
@@ -338,9 +347,11 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     const q=requests.get(data.requestId)
     requireOk(q&&q.threadId===id&&q.turnId===data.turnId&&active.get(id)===data.turnId,'请求已失效。')
     let result
+    if(data.forSession!==undefined)requireOk(data.forSession===true&&data.accept===true&&q.view.canAcceptForSession===true,'本次请求不支持会话授权。')
     if(q.view.kind==='approval'){
       requireOk(typeof data.accept==='boolean','请选择同意或拒绝。')
-      result={decision:data.accept?'accept':'decline'}
+      if(data.accept&&!data.forSession)requireOk(q.view.canAccept!==false,'本次请求不支持单次批准。')
+      result={decision:data.forSession?'acceptForSession':data.accept?'accept':q.view.cancelOnly?'cancel':'decline'}
     }else{
       const answers=Object.create(null)
       for(const item of q.view.questions){
@@ -361,6 +372,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       if(s.info.model)params.model=s.info.model
       if(s.info.reasoningEffort)params.config={model_reasoning_effort:s.info.reasoningEffort}
       if(row.cwd)params.cwd=row.cwd
+      fullAccess.delete(id)
       const result=await rpc('thread/resume',params)
       requireOk(result.thread?.id===id,'未恢复原会话。')
       loaded.add(id)
@@ -373,6 +385,30 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     requireOk(!creating.has(id),'新会话仍在创建，请稍候。')
     validateOwnerFiles(data.files)
     if(data.files!==undefined)requireOk(['send','steer'].includes(data.action),'此操作不支持附件。')
+    if(data.action==='rename'){
+      if(Object.keys(data).length!==2 || !Object.hasOwn(data,'name'))throw problem('请输入会话名称。',400)
+      const name=threadName(data.name)
+      const row=await rowFor(id)
+      if(row.attachedToThreadId!=null)throw problem('当前账号无法访问该会话。',404)
+      if(row.name===name)return {state:'confirmed',name}
+      requireOk(!desktop.has(id)&&!active.has(id),'请在 Web 主控下结束当前执行后再修改名称。')
+      requireOk(await desktop.webAllowed(),'无法确认桌面状态，请核对控制权。')
+      const ownedByWeb=loaded.has(id)
+      const writers=await host.owners(id)
+      requireOk(Array.isArray(writers)&&(ownedByWeb
+        ? ['idle','notLoaded'].includes(row.status?.type)&&Number.isSafeInteger(client.pid)&&writers.length===1&&writers[0]===client.pid
+        : row.status?.type==='notLoaded'&&writers.length===0),'无法确认当前会话可修改名称。')
+      await authorize()
+      requireOk(!desktop.has(id)&&!active.has(id)&&loaded.has(id)===ownedByWeb,'会话控制权已变化，请刷新。')
+      return setThreadName(name,
+        ()=>rpc('thread/name/set',{threadId:id,name}),
+        async()=>{
+          await authorize()
+          const updated=await rowFor(id)
+          await authorize()
+          return updated.attachedToThreadId==null ? updated.name : null
+        })
+    }
     if(data.action==='pin'){
       requireOk(!desktop.has(id),'请先接回会话再调整置顶。')
       return setOwnerPin({client,id,pinned:data.pinned,authorize,rowFor,host,loaded,active,webAllowed:desktop.webAllowed})
@@ -381,7 +417,11 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     const kind=data.action
     if(kind==='desktop'||kind==='reclaim'||data.desktop!==undefined||desktop.has(id)){
       requireOk(data.files===undefined,'桌面模式不支持附件。')
-      try{return await desktop.action(id,data,recheck)}
+      try{
+        const result=await desktop.action(id,data,recheck)
+        if(!loaded.has(id))fullAccess.delete(id)
+        return result
+      }
       catch(error){
         if(kind==='send'&&data.desktop===true&&!error.uncertain&&(error.publicMessage||error.notDispatched))
           return {state:'rejected',message:error.publicMessage||'桌面暂时无法接收消息，已保留草稿。'}
@@ -491,12 +531,12 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
   }
   const accountInfo=()=>ownerAccount({client,account,authorize})
   const {create,creation,projects,creating,manageProject,isScratch}=ownerCreation({client,host,authorize,lookup,account,directory,models,projectOptions,
-    loaded,active,ended,ambiguous,rowFor,reserveFirst:reserve,uploadStore,webAllowed:desktop.webAllowed,
+    loaded,active,ended,ambiguous,fullAccess,rowFor,reserveFirst:reserve,uploadStore,webAllowed:desktop.webAllowed,
     async clearFirst(id,key){
       const value=await readFile(pendingFile(id),'utf8').catch(()=>null)
       if(value===key)await unlink(pendingFile(id)).catch(()=>{})
     }})
-  return {create,creation,projects,manageProject,list,detail,image,markRead,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active,
+  return {fullAccess,create,creation,projects,manageProject,list,detail,image,markRead,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active,
     restoreDesktop:desktop.restore,desktopIds:desktop.ids,browserTools:createBrowserTools(client,loaded,authorize),
     get activityRevision(){return active.revision}}
 }

@@ -68,6 +68,16 @@ test('request cards check ownership, current turn, answers and allowed free text
   assert.equal(res.frames.length,0)
   await session.listen(id,res,async()=>{})
   session.event('turn/started',{threadId:id,turn:{id:turnId}})
+  for(const [choices,decision] of [[['accept','cancel'],'cancel'],[undefined,'accept'],[['acceptForSession','decline'],'acceptForSession']]){
+    const approval=session.onRequest('item/commandExecution/requestApproval',{threadId:id,turnId,cwd:'project',command:'node -v',availableDecisions:choices})
+    const [card]=(await session.detail(id)).requests
+    const payload={action:'answer',turnId,requestId:card.id,accept:true}
+    if(decision!=='acceptForSession')await assert.rejects(session.action(id,{...payload,forSession:true}))
+    else await assert.rejects(session.action(id,payload))
+    await session.action(id,{...payload,accept:decision!=='cancel',...(decision==='acceptForSession'?{forSession:true}:{})})
+    assert.deepEqual(await approval,{decision})
+    await assert.rejects(session.action(id,payload))
+  }
   const method='item/tool/requestUserInput'
   const choice={id:'first',question:'第一题',options:[{label:'A'}]}
   const params={threadId:id,turnId,questions:[choice,{...choice,id:'second',isOther:true}]}
