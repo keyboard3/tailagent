@@ -81,9 +81,9 @@ To remove only this route, run `tailscale serve --https=10443 off`. Stop the web
 
 ## Codex handoff
 
-1. In the sidebar, select **接管电脑** from the host's loopback page or a verified Tailscale browser on the same account. TailAgent waits for active tasks to finish and requests a normal desktop exit. If the handoff stalls, check **查看交接** and leave the write locks intact.
+1. In the sidebar, select **接管电脑** from the host's loopback page or a verified Tailscale browser on the same account. TailAgent waits for active tasks to finish and verifies the session is idle before starting Web control. The desktop app stays open, and sessions still owned by Desktop are not transferred automatically. If the handoff stalls, check **查看交接** and leave the write locks intact.
 2. In **Web 主控** (Web control), direct browsers share the workspace and read status. Running threads appear above unread replies, then pinned threads. A reply is marked read when it comes into view. Drafts stay in each browser.
-3. Wait for work to finish, then select **交还电脑** and confirm. This ends Web control for all browsers. Handback or restart clears shared read status.
+3. Wait for work to finish, then select **交还电脑** and confirm. This ends Web control for all browsers. The desktop app stays open if running and stays closed otherwise. Handback or restart clears shared read status.
 
 Suggestions send immediately, including suggestions to commit, push or deploy. For multiple questions, the last choice submits all answers. Use **提交回答** for typed answers. These actions preserve your draft. Tool approvals are separate.
 

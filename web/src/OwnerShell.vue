@@ -33,7 +33,7 @@ type Status = {
   delegated?:boolean; role?:'read'|'control';platformOverview?:boolean
   platforms?:boolean; threadDesktop?:boolean; host:string; mode:'desktop'|'waiting'|'phone'|'blocked'; generation:string
   local:boolean; paired:boolean; claimed?:boolean; workspace?:boolean; trusted:boolean; changing:boolean; scope?:string; activeCount?:number; activityRevision?:number
-  phase?:'checking'|'busy'|'quitting'|'starting'|'failed'
+  phase?:'checking'|'busy'|'starting'|'failed'
   message?:string; automatic?:boolean; cancellable?:boolean; restoring?:boolean
 }
 type Action = 'take'|'cancel'|'release'
@@ -157,13 +157,12 @@ const label=computed(()=>device?.name ?? state.value?.host ?? (windows?'Windows'
 const canRelease=computed(()=>state.value?.local||state.value?.paired||state.value?.trusted)
 const canRetry=computed(()=>!!(failed.value&&(direct.value||state.value?.trusted)&&(state.value?.paired||state.value?.delegated)))
 const canCancel=computed(()=>canRelease.value&&state.value?.cancellable===true)
-const progressSteps=['等待当前任务结束','正常退出桌面 Codex','启动 Web 工作区']
-const progressStep=computed(()=>state.value?.phase==='starting'?2:state.value?.phase==='quitting'?1:0)
+const progressSteps=['等待当前任务结束','启动 Web 工作区']
+const progressStep=computed(()=>state.value?.phase==='starting'?1:0)
 const progressMessage=computed(()=>{
   if(state.value?.message)return state.value.message
   switch(state.value?.phase){
     case 'busy': return state.value.activeCount? `电脑上还有 ${state.value.activeCount} 个任务在运行，完成后会自动继续。` : '正在等电脑任务完成。'
-    case 'quitting': return '正在正常退出电脑上的 Codex。'
     case 'starting': return '正在启动 Web 工作区。'
     case 'failed': return '这次接管未完成，请重试或取消等待。'
     default: return '正在检查电脑上是否有任务运行。'
@@ -307,7 +306,7 @@ async function change(action:Action){
   releasing.value=action==='release'
   try{
     let target=current
-    // Older manual tickets cannot authorize an automatic Desktop exit.
+    // Older manual tickets cannot authorize an automatic handoff.
     if(automatic&&!current.delegated&&(!current.paired||current.claimed===false)){
       if(current.mode!=='desktop')throw new Error('请先取消等待，再重新接管。')
       await api('/claim',{generation:current.generation})
@@ -318,7 +317,6 @@ async function change(action:Action){
       target=claimed
     }
     const result=await api('/'+action,{generation:target.generation,
-      ...(action==='release'?{reopen:true}:{}),
       ...(automatic?{automatic:true}:{})}) as ActionResult
     if(action==='release'){
       const recoveryScope=windows&&result.desktopScope&&/^[\w-]{43}$/.test(result.desktopScope)
@@ -402,7 +400,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
           {{step}}
         </li>
       </ol>
-      <p v-if="!failed" class="progress-detail">电脑任务完成后会自动交接，最多等待 10 分钟。你可以稍后回来查看。</p>
+      <p v-if="!failed" class="progress-detail">电脑任务完成并确认会话空闲后会启动 Web 工作区，最多等待 10 分钟。桌面占用的会话不会自动转移。你可以稍后回来查看。</p>
       <p v-else-if="direct&&!state?.paired" class="progress-detail">这次交接已失效。请取消等待，再重新接管。</p>
       <p v-if="busy" class="progress-detail" role="status">正在提交，请稍候…</p>
       <p v-if="error" class="mode-error" role="alert">{{error}}</p>
@@ -414,7 +412,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
   <main v-else-if="held || waiting" class="control-landing">
     <Globe v-if="isPhone" :size="29"/><ArrowLeftRight v-else :size="29"/>
     <h1>{{waiting?'等待电脑释放':isPhone?'Web 主控中':'控制连接已断开'}}</h1>
-    <p>{{waiting?'请等当前任务结束，正常退出电脑上的 Codex，然后继续交接。':isPhone?'当前浏览器无法加入工作区。请使用本机地址或已验证的同账号 Tailscale 地址。':'请核对后台状态，确认释放后再由电脑接手。'}}</p>
+    <p>{{waiting?'请等当前任务结束并确认会话空闲，然后继续接管。桌面占用的会话不会自动转移。':isPhone?'当前浏览器无法加入工作区。请使用本机地址或已验证的同账号 Tailscale 地址。':'请核对后台状态，确认释放后再由电脑接手。'}}</p>
     <PlatformMenu />
     <button v-if="canRelease" class="mode-action" @click="openDialog">{{waiting?'继续交接':'交还电脑'}}</button>
   </main>
@@ -442,22 +440,22 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
     </div>
     <template v-if="held">
       <p v-if="state?.activeCount">还有 {{state.activeCount}} 个任务在运行。请等待完成，或先在会话中停止任务。</p>
-      <p v-else>交还后，所有浏览器都会退出 Web 工作区。确认写锁已解除后，打开电脑上的 Codex。不会自动发送草稿。</p>
+      <p v-else>交还后，所有浏览器都会退出 Web 工作区。桌面 Codex 会保持当前运行状态，草稿不会自动发送。</p>
       <button v-if="canRelease" class="mode-action" :disabled="busy||!!state?.activeCount" @click="change('release')">确认交还电脑</button>
     </template>
     <template v-else-if="waiting">
-      <p>{{notice||'请先正常退出电脑上的 Codex。关闭窗口后如果仍在托盘运行，请从托盘退出。'}}</p>
+      <p>{{notice||'请先结束正在运行的任务并确认会话空闲，再继续接管。桌面占用的会话不会自动转移。'}}</p>
       <p>交接期间不会强制停止任务，也不会自动重发消息。</p>
       <button v-if="state?.paired||state?.delegated" class="mode-action" :disabled="busy" @click="change('take')">{{initialNew?'接管并打开新建草稿':'自动完成交接'}}</button>
       <button v-if="canRelease" class="mode-alt" :disabled="busy" @click="change('cancel')">取消交接，保留电脑主控</button>
     </template>
     <template v-else-if="device&&state?.delegated&&state.role==='control'">
       <div class="mode-verified"><ShieldCheck :size="17"/><span>已获得设备控制授权</span></div>
-      <p>接管会等待任务结束，正常退出这台 Mac 上的 Codex 并开启 Web 工作区。</p>
+      <p>接管会检查任务状态，等待任务结束并确认会话空闲后开启 Web 工作区。桌面占用的会话不会自动转移，桌面应用会继续运行。</p>
       <button class="mode-action" :disabled="pendingControl" @click="change('take')">接管电脑</button>
     </template>
     <p v-else>无法验证当前浏览器。请直接使用本机地址，或通过同一账号的 Tailscale 私网地址打开。</p>
-    <p v-if="busy" role="status"><LoaderCircle class="spinning" :size="14"/> {{releasing?'正在关闭 Web 工作区并等待电脑启动…':'正在核对，请稍候…'}}</p>
+    <p v-if="busy" role="status"><LoaderCircle class="spinning" :size="14"/> {{releasing?'正在关闭 Web 工作区并等待写锁解除…':'正在核对，请稍候…'}}</p>
     <p v-if="error" class="mode-error" role="alert">{{error}}</p>
   </dialog>
 </template>

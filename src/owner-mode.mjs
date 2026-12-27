@@ -10,6 +10,7 @@ import {identity} from './windows-browser.mjs'
 import {accountKey,createOwnerSession,problem,uuid} from './owner-session.mjs'
 import {createPlatforms} from './platforms.mjs'
 import {peerText} from './attachment-text.mjs'
+import {checkDesktopIdle} from './owner-idle.mjs'
 import {startHandoff} from './owner-handoff.mjs'
 
 const eq=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length>0&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b))
@@ -102,17 +103,34 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
     }
   }
   const endStreams=()=>{for(const res of listeners)res.end();listeners.clear()}
+  async function releasedToDesktop(id){
+    const holders=await host.owners(id)
+    if(!holders.length)return true
+    if(holders.length!==1||!Number.isSafeInteger(holders[0])||holders[0]<=1)return false
+    // Desktop can acquire the thread immediately after the Web client exits.
+    if(threadDesktop){
+      const link=await gateway.ownerThreadDesktop(other=>accountKey(other)===scope,id)
+      return ['desktop','free'].includes(await link.writer())
+    }
+    if(host.platform!=='darwin')return false
+    const info=await host.inspect()
+    if(!info.running||!info.instance)return false
+    const writer=await host.writerScope({home:homedir(),instance:info.instance})
+    if(holders[0]!==writer.serverPid&&holders[0]!==writer.daemonPid)return false
+    const after=await host.owners(id)
+    return !after.length||after.length===1&&after[0]===holders[0]
+  }
   async function stopOwner(){
     const previous=session
     if(client?.alive)await client.close()
     check(!client?.alive,'后台进程还没有退出，请稍后重新核对。')
     for(const id of previous?.loaded??[]){
-      check((await host.owners(id)).length===0,'会话仍被占用，请核对后再交还。')
+      check(await releasedToDesktop(id),'会话仍被占用，请核对后再交还。')
     }
     previous?.dispose();session=undefined;client=undefined;scope=''
     gateway?.resumeDesktop?.()
   }
-  async function waitForDesktop(expected,reopen){
+  async function waitForDesktop(expected){
     const {timeoutMs=20000,intervalMs=500}=releaseReadiness
     const abort=new AbortController()
     const {signal}=abort
@@ -122,7 +140,6 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
     const macList=host.platform==='darwin'&&typeof gateway?.list==='function'
     const canVerify=typeof gateway?.ownerDesktopReady==='function'||macList
     const sameAccount=account=>typeof expected==='string'&&accountKey(account)===expected
-    let launchRequested=false
     let timer
     const timeout=new Promise(resolve=>{
       timer=setTimeout(()=>{resolve(timedOut);abort.abort()},timeoutMs)
@@ -158,14 +175,8 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
         try{
           const info=await host.inspect()
           signal.throwIfAborted()
-          if(!info.running){
-            if(!reopen)return unavailable('已交还控制权。请在电脑上打开 Codex。')
-            if(!launchRequested){
-              launchRequested=true
-              await host.reopen()
-              signal.throwIfAborted()
-            }
-          }else if(canVerify&&expected){
+          if(!info.running)return unavailable('已交还控制权。桌面 Codex 当前未运行。')
+          if(canVerify&&expected){
             const result=gateway.ownerDesktopReady
               ? await gateway.ownerDesktopReady(sameAccount,{signal})
               : await checkMac(info)
@@ -211,13 +222,26 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
       scope=accountKey(account)
       check(!expected||expected===scope,'电脑登录账号已改变，请取消交接并重新申请接管。')
       bound=scope
-      session=makeSession({client,account,host,verify,desktopGateway:threadDesktop?gateway:undefined,remember})
+      if(info.running&&!saved){
+        check(info.instance&&['darwin','win32'].includes(host.platform),'无法核对桌面实例。')
+        if(host.platform==='win32'){
+          check(threadDesktop&&await gateway.ownerDesktopCompanion?.(other=>accountKey(other)===scope)===true,
+            '无法确认桌面账号，未接管。')
+        }
+      }
+      session=makeSession({client,account,host,verify,desktopGateway:threadDesktop?gateway:undefined,
+        desktopInstance:info.running?info.instance:undefined,remember})
       if(saved)await session.restoreDesktop(saved.threads,info.running)
       await session.list()
+      if(info.running&&!saved&&host.platform==='win32'){
+        const idle=handoff.idle??checkDesktopIdle
+        const result=await idle({client,account,host,instance:info.instance})
+        check(result?.idle===true&&await receipts(client),'桌面任务状态已变化，请重新接管。')
+      }
       const after=await host.inspect()
-      const together=saved&&info.running&&info.instance&&after.running&&info.instance===after.instance
+      const together=info.running&&info.instance&&after.running&&info.instance===after.instance
       check(client.alive&&(together||!info.running&&!after.running)&&info.executable===after.executable,
-        '电脑端已经重新打开或安装发生变化，未接管。')
+        '桌面实例或安装发生变化，未接管。')
       remember(session.desktopIds?.()??[])
       job=undefined;change('phone')
       return {mode:'phone'}
@@ -267,7 +291,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
     check(authorized(ctx)||((local||principal?.key)&&['/release','/cancel'].includes(path)),'请先通过本机或已验证的 Tailscale 账号申请接管。',403)
     if(path==='/cancel'){
       check(mode==='waiting','没有等待中的交接。')
-      check(!job||job.cancellable,'已经请求桌面退出，请等待交接结果。')
+      check(!job||job.cancellable,'正在启动 Web 工作区，请等待交接结果。')
       job?.cancel();job=undefined
       change('desktop');return {}
     }
@@ -301,7 +325,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
             bound=key
           }
           if(mode!=='waiting')change('waiting')
-          return {waiting:true,message:'请正常退出桌面应用，再继续接管。'}
+          return {waiting:true,message:'请从本机或已验证的同账号浏览器发起自动接管。'}
         }
         return await activate(info,bound)
       }
@@ -312,7 +336,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
         if(threadDesktop)recovery?.clear()
         try{await stopOwner()}catch(err){change('blocked');throw err}
         change('desktop')
-        return await waitForDesktop(expected,body.reopen===true)
+        return await waitForDesktop(expected)
       }
       throw problem('未知操作。',404)
     }finally{transitioning=false}

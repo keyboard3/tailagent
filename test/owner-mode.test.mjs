@@ -65,7 +65,7 @@ for(const platform of ['win32','darwin'])test(platform+' handoff blocks old writ
   assert.equal(f.client.alive,true)
   f.active=false
   await f.post('/release',{reopen:true})
-  assert.equal(f.reopened,1)
+  assert.equal(f.reopened,0)
   assert.equal(f.client.alive,false)
   assert.equal(f.owner.mode,'desktop')
   f.account={...f.account,userId:'other'}
@@ -75,7 +75,7 @@ for(const platform of ['win32','darwin'])test(platform+' handoff blocks old writ
   await f.post('/take')
   assert.equal(f.owner.mode,'phone')
   await f.post('/release',{},f.desktop)
-  assert.equal(f.reopened,1)
+  assert.equal(f.reopened,0)
 })
 
 test('direct browsers share a phone workspace and a single writer, without acquiring a ticket',async()=>{

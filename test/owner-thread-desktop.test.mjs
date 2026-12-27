@@ -7,15 +7,17 @@ import {join} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {createOwnerSession} from '../src/owner-session.mjs'
 
-async function fixture(t){
+async function fixture(t,platform){
   const id=randomUUID(),other=randomUUID(),head=randomUUID()
   const directory=await mkdtemp(join(tmpdir(),'owner-handoff-'))
   const account={userId:'u',accountId:'a',sessionId:'s'}
   const f={id,other,head,directory,account,writer:'web',running:false,opens:0,queues:[],calls:[],
     login:account,queue:[],last:head,status:'completed',goal:null}
+  if(platform)Object.assign(f,{running:true,instance:'original'})
   const client={alive:true,pid:7,async request(method,p){
     const a=p.threadId===id
     f.calls.push([method,p.threadId])
+    if(method==='model/list')return {data:[{model:'m',supportedReasoningEfforts:[{reasoningEffort:'low'}]}]}
     if(method==='thread/read')return {thread:{id:p.threadId,status:{type:!a||f.writer==='web'?'idle':'notLoaded'}}}
     if(method==='thread/turns/list')return {data:[{id:a?f.last:head,status:a?f.status:f.otherStatus??'completed',items:f.items??[]}]}
     if(method==='turn/steer')return {turnId:p.expectedTurnId}
@@ -34,7 +36,7 @@ async function fixture(t){
     if(method==='turn/start')return {turn:{id:randomUUID()}}
     throw Error(method)
   }}
-  const host={platform:'win32',inspect:async()=>({running:f.running}),running:async()=>f.running,
+  const host={platform:platform??'win32',inspect:async()=>({running:f.running,instance:f.instance}),running:async()=>f.running,
     async reopen(){f.running=true;f.onLaunch?.()},
     owners:async target=>target===other||f.writer==='web'?[7]:f.writer==='free'?[]:[8]}
   const desktopGateway={async ownerDesktopCompanion(confirm){return confirm(f.login)},async ownerThreadDesktop(confirm,target){
@@ -60,7 +62,8 @@ async function fixture(t){
       }
     }
   }}
-  const session=createOwnerSession({client,host,account,desktopGateway,directory,legacy:join(directory,'legacy'),
+  const session=createOwnerSession({client,host,account,desktopInstance:f.instance,
+    desktopGateway:platform==='darwin'?undefined:desktopGateway,directory,legacy:join(directory,'legacy'),
     remember:ids=>{f.saved=ids},
     readEvent:async args=>{assert.equal(args.id,id);assert.equal(args.requireRecentStart,true);return f.event},
     verify:async()=>account,lookup:async()=>[{id},{id:other}]})
@@ -68,6 +71,29 @@ async function fixture(t){
   t.after(async()=>{session.dispose();await rm(directory,{force:true,recursive:true})})
   const action=(action,extra={},target=id)=>session.action(target,{action,expectedTurnId:head,...extra})
   return Object.assign(f,{session,action,detail:()=>session.detail(id),send:()=>action('send',{text:'next',desktop:true,clientId:randomUUID()})})
+}
+
+for(const platform of ['darwin','win32']){
+  test(`${platform} first takeover allows only the verified desktop and Web writer`,async t=>{
+    const f=await fixture(t,platform)
+    const send=()=>f.action('send',{text:'next',clientId:randomUUID()})
+    if(platform==='win32'){
+      f.login={...f.account,userId:'other'}
+      await assert.rejects(send())
+      f.login=f.account
+    }
+    for(const instance of [null,'replacement']){
+      f.instance=instance
+      await assert.rejects(send())
+    }
+    f.instance='original'
+    await assert.rejects(f.session.action(f.id,{action:'settings',model:'m',effort:'low',expectedTurnId:f.head},
+      async()=>{f.writer='desktop'}))
+    assert.ok(!f.calls.some(([method])=>['thread/settings/update','turn/start'].includes(method)))
+    f.writer='web'
+    await send()
+    assert.equal(f.calls.filter(([method])=>method==='turn/start').length,1)
+  })
 }
 
 test('handoff opens exactly the selected idle thread, Web can send to a sibling and cannot commandeer desktop',async t=>{

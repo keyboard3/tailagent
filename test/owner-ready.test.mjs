@@ -34,6 +34,7 @@ async function fixture({platform='win32',hostReopen,gateway={},session={},timeou
   const request=async(path,data)=>owner.request(path,data,{...ctx,generation:(await status()).generation})
   await transition('/claim')
   await transition('/take')
+  state.running=true
   return {owner,state,status,transition,request,ctx}
 }
 
@@ -50,7 +51,7 @@ test('release waits for the same desktop account and list, then returns the new 
     mode:'desktop',ready:true,sameAccount:true,desktopScope:'scope'
   })
   assert.notEqual((await f.status()).generation,before)
-  assert.equal(f.state.opened,1)
+  assert.equal(f.state.opened,0)
   assert.equal(reads,2)
 })
 
@@ -75,16 +76,17 @@ test('release keeps desktop ownership on timeout or verified account change',asy
   assert.equal(changed.desktopScope,undefined)
 })
 
-test('failed launch leaves ownership with the desktop and is never submitted twice',async()=>{
+test('release leaves a stopped desktop closed even for older browsers',async()=>{
   const f=await fixture({
     timeoutMs:30,
     async hostReopen(){throw new Error('launch unavailable')},
     gateway:{async ownerDesktopReady(){assert.fail('A stopped desktop cannot be ready')}}
   })
+  f.state.running=false
   const result=await f.transition('/release',{reopen:true})
   assert.equal(result.mode,'desktop')
   assert.equal(result.ready,false)
-  assert.equal(f.state.opened,1)
+  assert.equal(f.state.opened,0)
   assert.equal(f.owner.mode,'desktop')
   assert.doesNotThrow(()=>f.owner.legacy({method:'GET',url:'/api/scope'}))
 })

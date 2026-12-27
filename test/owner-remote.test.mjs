@@ -128,17 +128,19 @@ for(const hostname of ['localhost','127.0.0.1'])test('direct HTTP claim on '+hos
   assert.equal((await claim()).statusCode,409)
 })
 function create(t,platform='win32'){
-  const f={running:true,ready:true,valid:true,receipts:true,accepted:true,remove:true,launches:0,quits:0,opened:0,clock:0,instance:'one',user:'user'}
+  const f={running:true,ready:true,valid:true,receipts:true,launches:0,quits:0,opened:0,clock:0,instance:'one',user:'user'}
   const principal={key:'trusted',recheck:async()=>f.valid}
   const ctx={local:false,principal,setTicket(value){ctx.token=value}}
+  const gateway={ownerDesktopCompanion:async confirm=>await confirm({userId:f.desktopUser??f.user,accountId:'account',sessionId:'session'}),
+    ownerThreadDesktop:async()=>({writer:async()=>f.holder===42?'desktop':'unknown'})}
   const host={platform,inspect:async()=>({running:f.running,instance:f.instance,executable:'official'}),
-    async requestQuit(info){assert.equal(info.instance,f.instance);f.quits++;if(f.accepted&&f.remove)f.running=false;return {requested:f.accepted}},
-    async reopen(){f.opened++;f.running=true},owners:async()=>[]}
-  const owner=createOwnerMode({host,now:()=>f.clock,receipts:async()=>f.receipts,
+    async requestQuit(info){assert.equal(info.instance,f.instance);f.quits++;f.running=false;return {requested:true}},
+    async reopen(){f.opened++;f.running=true},owners:async()=>f.holder?[f.holder]:[],writerScope:async()=>({serverPid:42})}
+  const owner=createOwnerMode({host,gateway,now:()=>f.clock,receipts:async()=>f.receipts,
     verify:async()=>({userId:f.user,accountId:'account',sessionId:'session'}),
-    handoff:{idle:async()=>({idle:f.ready,reason:'busy'}),retry:10,exitChecks:1,wait:async(ms,_,opts)=>delay(8,undefined,opts)},
+    handoff:{idle:async()=>({idle:f.ready,reason:'busy'}),retry:10,wait:async(ms,_,opts)=>delay(8,undefined,opts)},
     makeClient:()=>({start:async()=>{},alive:true,async close(){this.alive=false}}),
-    makeSession:()=>({active:new Map(),loaded:new Set(),async list(){f.launches++;if(f.broken)throw Error('private detail')},
+    makeSession:()=>({active:new Map(),loaded:new Set(f.loaded),async list(){f.launches++;if(f.newTask)f.ready=false;if(f.restart)f.instance='replacement';if(f.broken)throw Error('private detail')},
       dispose(){},canRelease:async()=>{}})})
   t.after(async()=>{await owner.close()})
   const status=(c=ctx)=>owner.request('/status',undefined,c)
@@ -154,7 +156,7 @@ for(const platform of ['win32','darwin'])test(platform+' waits and takes over wi
   await f.begin();assert.equal((await f.until('busy')).cancellable,true)
   await assert.rejects(f.take(),{statusCode:409})
   assert.equal(f.quits,0);f.ready=true
-  const s=await f.until('phone');assert.equal(f.quits,1);assert.equal(f.launches,1);assert.ok(s.scope)
+  const s=await f.until('phone');assert.equal(f.quits,0);assert.equal(f.launches,1);assert.ok(s.scope)
   const other={principal:f.ctx.principal}
   const shared=await f.status(other)
   assert.equal(shared.paired,false)
@@ -166,7 +168,7 @@ for(const platform of ['win32','darwin'])test(platform+' waits and takes over wi
   assert.equal((await f.status(foreign)).scope,undefined)
   await assert.rejects(f.owner.request('/threads',undefined,{...foreign,generation:s.generation}),{statusCode:403})
   await f.post('/release',{reopen:true},other)
-  assert.equal(f.opened,1);assert.equal(f.owner.mode,'desktop')
+  assert.equal(f.opened,0);assert.equal(f.owner.mode,'desktop')
 })
 test('cancellation and outstanding receipts cannot result in delayed quit',async t=>{
   const f=create(t)
@@ -184,12 +186,12 @@ test('a direct claim permits automatic takeover and retry only from the local br
   const remote={token:f.ctx.token,principal}
   assert.equal((await f.status(remote)).paired,false)
   await assert.rejects(f.post('/take',{automatic:true},remote),{statusCode:403})
-  f.remove=false
+  f.desktopUser='changed'
   await f.take();await f.until('failed')
-  assert.equal(f.quits,1);assert.equal(f.launches,0)
-  f.running=false
+  assert.equal(f.quits,0);assert.equal(f.launches,0)
+  f.desktopUser=f.user
   await f.take();await f.until('phone')
-  assert.equal(f.quits,1);assert.equal(f.launches,1)
+  assert.equal(f.quits,0);assert.equal(f.launches,1)
 })
 test('an unverified browser cannot take over manually or automatically',async t=>{
   const f=create(t)
@@ -209,16 +211,20 @@ for(const [field,value] of [['valid',false],['instance','new'],['user','other'],
    await f.post('/cancel')
  })
 }
-test('tray remains after window close, no takeover until retry confirms exit',async t=>{
-  const f=create(t);f.remove=false;await f.begin()
+for(const platform of ['darwin','win32'])test(platform+' rejects a restart during activation without changing desktop state',async t=>{
+  const f=create(t,platform)
+  f.restart=true
+  await f.begin()
   const failure=await f.until('failed')
-  assert.equal(failure.cancellable,true);assert.equal(f.launches,0)
-  f.running=false;await f.take();await f.until('phone')
-  assert.equal(f.quits,1);assert.equal(f.launches,1)
+  assert.equal(failure.cancellable,true)
+  assert.match(failure.message,/桌面实例/)
+  assert.equal(f.quits,0);assert.equal(f.opened,0)
 })
-test('failed activation restores computer without disclosing raw errors',async t=>{
+test('failed activation leaves Desktop running without disclosing raw errors',async t=>{
   const f=create(t);f.broken=true;await f.begin()
-  const s=await f.until('failed');assert.equal(f.opened,1);assert.doesNotMatch(s.message,/private detail/)
+  const s=await f.until('failed')
+  assert.equal(f.opened,0);assert.equal(f.quits,0);assert.equal(f.running,true)
+  assert.doesNotMatch(s.message,/private detail/)
 })
 test('Mac waiting for an unverified task continues after verified manual exit without sending Quit',async t=>{
   const f=create(t,'darwin')
@@ -230,4 +236,26 @@ test('Mac waiting for an unverified task continues after verified manual exit wi
   await f.until('phone')
   assert.equal(f.quits,0)
   assert.equal(f.launches,1)
+})
+
+test('Windows checks for new desktop activity before publishing Web control',async t=>{
+  const f=create(t)
+  f.newTask=true
+  await f.begin()
+  assert.match((await f.until('failed')).message,/任务状态已变化/)
+  assert.equal(f.quits,0)
+  assert.equal(f.opened,0)
+})
+for(const platform of ['darwin','win32'])test(platform+' release accepts only a verified successor writer',async t=>{
+  const f=create(t,platform)
+  f.loaded=['thread']
+  await f.begin()
+  await f.until('phone')
+  f.holder=43
+  await assert.rejects(f.post('/release'),/仍被占用/)
+  assert.equal(f.owner.mode,'blocked')
+  f.holder=42
+  await f.post('/release')
+  assert.equal(f.owner.mode,'desktop')
+  assert.equal(f.opened,0)
 })

@@ -173,7 +173,7 @@ test('blocks unknown or different account ownership and checks the login again',
     const result = await f.check();
     assert.equal(result.idle, false);
     assert.match(result.reason, /归属无法确认/);
-    assert.doesNotMatch(result.reason, /synthetic|11111111/);
+    assert.doesNotMatch(result.reason, /synthetic|11111111|⌘Q|退出/);
   }
 });
 
@@ -207,11 +207,11 @@ test('blocks unavailable writer probes, unsupported lock entries and missing que
   assert.equal((await missing.check()).idle, false);
 });
 
-test('Mac explains an unindexed writer without allowing an automatic quit', async t => {
+test('Mac explains an unindexed writer without suggesting an exit', async t => {
   const f = await fixture(t, { indexed: false });
   f.stateStub.platform = 'darwin';
   const result = await f.check();
   assert.equal(result.idle, false);
-  assert.match(result.reason, /缺少索引.*⌘Q/);
-  assert.doesNotMatch(result.reason, /synthetic|11111111/);
+  assert.match(result.reason, /缺少索引/);
+  assert.doesNotMatch(result.reason, /synthetic|11111111|⌘Q|退出/);
 });

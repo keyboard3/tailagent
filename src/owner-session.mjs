@@ -51,7 +51,7 @@ export async function ownedRows(client,account,id,home=homedir()) {
   return accepted
 }
 
-export function createOwnerSession({client,account,host,desktopGateway,lookup=ownedRows,verify=identity,projectOptions,uploadStore=createUploadStore(),
+export function createOwnerSession({client,account,host,desktopGateway,desktopInstance,lookup=ownedRows,verify=identity,projectOptions,uploadStore=createUploadStore(),
   readEvent=readWindowsEvent,remember,
   directory=localPath('owner-submissions'),legacy=localPath('submissions')}){
   const active=new OwnerTurns(), requests=new Map(), loaded=new Set(), ambiguous=new Set()
@@ -60,7 +60,7 @@ export function createOwnerSession({client,account,host,desktopGateway,lookup=ow
   const live=createOwnerLive()
   let choices
   const rpc=(method,params)=>client.request(method,params)
-  const desktop=createThreadDesktop({client,host,gateway:desktopGateway,confirmAccount:other=>same(other,account),
+  const desktop=createThreadDesktop({client,host,desktopInstance,gateway:desktopGateway,confirmAccount:other=>same(other,account),
     authorize,rowFor,snapshot,loaded,active,requests,problem,uuid,ensureWriter,remember})
   async function authorize(){
     requireOk(client.alive && same(await verify(client),account),'账号或工作区已变化，请先交还电脑。')
@@ -417,6 +417,11 @@ export function createOwnerSession({client,account,host,desktopGateway,lookup=ow
       requireOk(loaded.has(id)&&!now.blocked&&!active.has(id)&&now.info.status?.type==='idle'&&(now.head?.id??null)===data.expectedTurnId,'会话状态变化，请重新核对。')
     }
     if(kind==='settings'){
+      await recheck?.()
+      requireOk(await desktop.webAllowed(),'无法确认桌面身份，请先核对电脑主控状态。')
+      await authorize()
+      const writer=await host.owners(id)
+      requireOk(loaded.has(id)&&!active.has(id)&&writer.length===1&&writer[0]===client.pid,'当前会话的控制权已变化。')
       await rpc('thread/settings/update',{threadId:id,model:data.model,effort:data.effort})
       for(let n=0;n<20;n++){
         const next=await meta(id)

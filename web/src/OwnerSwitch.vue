@@ -11,7 +11,7 @@ defineProps<{ thread?:string; action?:'new'|'continue' }>()
   <button v-else-if="control?.ready && action === 'continue'" type="button" :disabled="control.pendingControl" class="text-button" @click="control.open(thread)">
     接管后继续
   </button>
-  <button v-else-if="control?.ready" type="button" :disabled="control.pendingControl" class="owner-switch" :title="control.direct ? '等待任务完成后自动退出桌面 Codex，切换到 Web 工作区' : undefined" @click="control.open(thread)">
+  <button v-else-if="control?.ready" type="button" :disabled="control.pendingControl" class="owner-switch" :title="control.direct ? '等待任务完成并确认会话空闲后，切换到 Web 工作区；桌面占用的会话不会自动转移' : undefined" @click="control.open(thread)">
     <Monitor :size="17" /><span class="owner-host">{{control.host}} · {{control.waiting ? '等待交接' : '电脑主控'}}</span>
     <span class="owner-action">{{control.waiting ? '查看交接' : control.pendingControl ? '正在核对' : control.direct ? '接管电脑' : '查看连接'}} <ArrowLeftRight :size="15" /></span>
   </button>
