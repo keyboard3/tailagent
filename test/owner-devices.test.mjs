@@ -4,6 +4,8 @@ import {withFiles} from '../src/attachment-text.mjs'
 import {once} from 'node:events'
 import {tailnetDirectory} from '../src/device-link.mjs'
 import {createDevices} from '../src/devices.mjs'
+import {createOwnerMode} from '../src/owner-mode.mjs'
+import {OwnerTurns} from '../src/owner-replies.mjs'
 import {fixture,thread,other} from './device-fixture.mjs'
 
 async function setup(t){
@@ -70,13 +72,84 @@ test('two relays: no manual challenge, browser binding, read-only projection and
   const detail=await via('/threads/'+thread)
   assert.match(JSON.stringify(detail.data),/MacBook 正文/)
   assert.doesNotMatch(JSON.stringify(detail.data),/private/)
-  for(const path of ['/take','/release','/threads/'+thread,'/claim','/unpair']){
+  for(const path of ['/take','/release','/threads/'+thread,'/threads/'+thread+'/read','/projects','/claim','/unpair']){
     assert.equal((await via(path,{action:'send',automatic:true,generation:mac.generation})).code,403)
   }
-  for(const path of ['/account','/platforms','/models'])assert.equal((await via(path)).code,403)
+  for(const path of ['/account','/platforms','/models','/projects'])assert.equal((await via(path)).code,403)
   assert.deepEqual(mac.actions,[])
   advance(12*3600_000)
   assert.equal((await via('/status')).code,403)
+})
+
+test('device lists share scoped activity and only a control grant can clear a reply',async t=>{
+  const active=new OwnerTurns()
+  const second='00000000-0000-4000-8000-000000000002'
+  const reply={turnId:'turn',itemId:'item'}
+  const projectKey='p'.repeat(22)
+  const rows=[{id:thread,title:'owned',project:'demo',projectKey,pinned:true,canPin:true,cwd:'/private/demo'},
+    {id:second,projectKey:'/private/unsafe'}, {id:other,title:'private',sharedPin:true}]
+  const owner=createOwnerMode({
+    host:{platform:'darwin',inspect:async()=>({running:false,executable:'test'})},
+    gateway:{list:async()=>({threads:rows}),tasks:async()=>({tasks:[
+      {thread:{id:second},status:'waitingApproval'},{thread:{id:other},status:'running'}]})},
+    verify:async()=>({userId:'test',accountId:'test',sessionId:'test'}),
+    makeClient:()=>({alive:true,start:async()=>{},async close(){this.alive=false}}),
+    platforms:{busy:()=>false,close:async()=>{}},
+    makeSession:()=>({active,dispose(){active.dispose()},canRelease:async()=>{},
+      get activityRevision(){return active.revision},
+      async list(shared){return {activityRevision:shared?active.revision:undefined,threads:rows.map(row=>({...row,
+        running:shared&&active.has(row.id)||undefined,unreadReply:shared?active.unread(row.id):undefined}))}},
+      async detail(id,shared){return {unreadReply:shared?active.unread(id):undefined}},
+      async markRead(id,receipt){return active.markRead(id,receipt)}
+    })
+  })
+  t.after(()=>owner.close())
+  const principal={key:'test',recheck:async()=>true}
+  const peer={principal}
+  const sync=async()=>{peer.generation=(await owner.request('/status',undefined,peer)).generation}
+  await sync()
+  const read=owner.grantDevice(peer,'read',()=>true)
+  const verifyRows=({threads})=>{
+    assert.deepEqual(threads.map(row=>row.id),[thread,second])
+    assert.equal(threads[0].projectKey,projectKey)
+    assert.equal(threads[0].pinned,true)
+    assert.equal(threads[1].projectKey,undefined)
+    assert.equal(threads[1].running,true)
+    assert.doesNotMatch(JSON.stringify(threads),/private/)
+    return threads
+  }
+  verifyRows(await read('/threads',undefined,peer))
+  const direct={principal,setTicket(token){this.token=token}}
+  await owner.request('/claim',{generation:peer.generation},direct)
+  await sync()
+  await owner.request('/take',{generation:peer.generation},direct)
+  await sync()
+  const grant={...direct,generation:peer.generation}
+  const phoneRead=owner.grantDevice(grant,'read',()=>true)
+  const control=owner.grantDevice(grant,'control',()=>true)
+  active.set(thread,reply.turnId)
+  active.complete(thread,{id:reply.turnId,status:'completed',items:[
+    {id:reply.itemId,type:'agentMessage',phase:'final_answer',text:'reply'}]})
+  active.set(second,'active')
+  for(const handle of [phoneRead,control]){
+    const list=await handle('/threads',undefined,peer)
+    assert.equal(list.activityRevision,active.revision)
+    const [row]=verifyRows(list)
+    assert.deepEqual(row.unreadReply,reply)
+    assert.equal(row.canPin,handle===control?true:undefined)
+    const status=await handle('/status',undefined,peer)
+    assert.equal(status.workspace,false)
+    assert.equal(status.activityRevision,active.revision)
+  }
+  const path='/threads/'+thread
+  await assert.rejects(phoneRead(path+'/read',reply,peer),{statusCode:403})
+  await assert.rejects(phoneRead(path+'/live',undefined,peer),{statusCode:403})
+  assert.deepEqual((await control(path,undefined,peer)).unreadReply,reply)
+  assert.deepEqual(await control(path+'/read',{...reply,itemId:'wrong'},peer),{cleared:false})
+  assert.deepEqual(await control(path+'/read',reply,peer),{cleared:true})
+  assert.deepEqual(await control(path+'/read',reply,peer),{cleared:false})
+  assert.equal((await phoneRead('/threads',undefined,peer)).threads[0].unreadReply,undefined)
+  assert.equal((await control(path,undefined,peer)).unreadReply,undefined)
 })
 
 test('a revoked connection loses its grant at both ends, renewed access is read-only',async t=>{
@@ -127,6 +200,7 @@ test('two relays: independent control, model, actions, live events and revocatio
   assert.equal((await via('/threads')).data.threads[0].title,'MacBook 会话')
   assert.equal((await win.call('/threads')).data.threads[0].title,'Windows 会话')
   assert.deepEqual((await via('/platforms')).data.installed,['hermes'])
+  assert.deepEqual((await via('/platforms/hermes')).data,{unchanged:true})
   assert.equal((await via('/platforms/hermes',{action:'connect'})).data.rows[0].title,'MacBook Hermes')
   for(const op of ['claim','unpair','code','pair','devices/start'])assert.equal((await via('/'+op,{})).code,403)
   const path='/threads/'+thread

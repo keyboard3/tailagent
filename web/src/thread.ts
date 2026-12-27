@@ -36,7 +36,19 @@ export type Activity = {
   total: number; running: number; failed: number; thinking: boolean; waiting: boolean
   groups: { kind: string; total: number; running: number; failed: number }[]
 }
-export type Edits = { limited:boolean; files:{ path:string; to?:string; kind:'add'|'delete'|'update'; text:string; truncated:boolean }[] }
+export type Edits = { limited:boolean; files:{ afterItemId?:string|null; path:string; to?:string; kind:'add'|'delete'|'update'; text:string; truncated:boolean }[] }
+export function editsAt(turn:Turn, after:string|null):Edits|undefined{
+  if(!turn.edits)return
+  // Older peers didn't send anchors. Keep those previews with the original request.
+  const legacy=turn.items.find(i=>i.kind==='user')?.id??null
+  const files=turn.edits.files.filter(f=>{
+    const anchor=f.afterItemId
+    if(anchor===undefined)return after===legacy
+    if(after===legacy&&anchor!==null&&!turn.items.some(i=>i.id===anchor))return true
+    return after===anchor
+  })
+  if(files.length)return {files,limited:turn.edits.limited&&files.includes(turn.edits.files.at(-1)!)}
+}
 export type Turn = { id: string; status: string; items: Item[]; activity?: Activity; edits?: Edits }
 export type ThreadSettings = { model: string | null; reasoningEffort: string | null }
 export type SettingsChange = {

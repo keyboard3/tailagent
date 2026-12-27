@@ -1,0 +1,163 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdtemp,rm} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {createPlatforms as createRelayPlatforms} from '../src/platforms.mjs'
+import {createPlatforms as createCompanionPlatforms} from '../platform-companion/src/platforms.mjs'
+import {createCompanion} from '../platform-companion/src/server.mjs'
+
+test('companion routes authenticated platform overview GETs without an HTTP body',async()=>{
+  const host='desktop.example.ts.net:10444'
+  const calls=[]
+  const {server}=createCompanion({host,identify:async()=>({key:'owner'}),platforms:{
+    async request(...args){calls.push(args);return {connected:false,scope:'scope',rows:[]}}
+  }})
+  const [handle]=server.listeners('request')
+  const url='/api/platforms/hermes'
+  const response={
+    setHeader(){},
+    writeHead(status){this.status=status},
+    end(body){this.body=JSON.parse(body)}
+  }
+  await handle({method:'GET',url,headers:{host},headersDistinct:{host:[host]}},response)
+  assert.equal(response.status,403)
+  assert.deepEqual(calls,[])
+  await handle({method:'GET',url,headers:{host,'x-mobile-request':'1'},headersDistinct:{host:[host]}},response)
+  assert.equal(response.status,200)
+  assert.deepEqual(response.body,{connected:false,scope:'scope',rows:[]})
+  assert.deepEqual(calls,[['/platforms/hermes',undefined,'owner']])
+})
+
+for(const [label,createPlatforms] of [['relay',createRelayPlatforms],['companion',createCompanionPlatforms]]){
+  test(`${label} reports cached DeepSeek list and live ACP progress within the connected scope`,async t=>{
+    const workspace=await mkdtemp(join(tmpdir(),'platform-overview-'))
+    t.after(()=>rm(workspace,{recursive:true,force:true}))
+    const cwd=join(workspace,'project')
+    const calls=[]
+    let exit,complete
+    const platforms=createPlatforms({workspace,
+      async discover(){calls.push('discover');return {deepseek:{env:{DSH_HOME:workspace}}}},
+      makeHistory(){return {
+        async metadata(rows){
+          calls.push('metadata')
+          return new Map(rows.map(row=>[row.sessionId,{title:'Historical session',updatedAt:42}]))
+        },
+        async read(){calls.push('history read');return {messages:[{role:'user',text:'private history'}]}}
+      }},
+      makeClient({onEvent,onExit}){
+        exit=onExit
+        return {
+          async start(){calls.push('start');return {protocolVersion:1,agentCapabilities:{sessionCapabilities:{list:{},resume:{}}}}},
+          async request(method,params){
+            calls.push([method,params.cursor])
+            if(method==='session/list')return params.cursor
+              ? {sessions:[{sessionId:'second-native-id',cwd,title:'Second page'}]}
+              : {sessions:[{sessionId:'native-id',cwd,title:'First page'}],nextCursor:'cursor-two'}
+            if(method==='session/resume')return {}
+            assert.equal(method,'session/prompt')
+            onEvent('session/update',{sessionId:'native-id',update:{sessionUpdate:'tool_call',toolCallId:'private-tool-id',rawInput:'private arguments'}})
+            return new Promise(resolve=>{complete=resolve})
+          },
+          async close(){}
+        }
+      }
+    })
+    const path='/platforms/deepseek'
+    const request=(data)=>platforms.request(path,data,'owner')
+    const disconnected=await request()
+    assert.deepEqual(disconnected,{connected:false,scope:disconnected.scope,rows:[]})
+    assert.deepEqual(calls,[])
+
+    const {epoch,rows}=await request({action:'connect'})
+    const [{id}]=rows
+    const ownerActivity=JSON.parse(JSON.stringify(await request()))
+    assert.deepEqual(ownerActivity,{connected:true,scope:disconnected.scope,rows:[{
+      id,title:'Historical session',project:'project',updatedAt:42,running:false
+    }]})
+    const foreign=await platforms.request(path,undefined,'someone else')
+    assert.deepEqual(foreign,{connected:false,scope:foreign.scope,rows:[]})
+    assert.notEqual(foreign.scope,disconnected.scope)
+    assert.deepEqual(calls,['discover','start',['session/list',undefined],'metadata'])
+
+    const paged=await request({action:'more',epoch})
+    assert.equal(paged.rows.length,2)
+    assert.deepEqual(calls.at(-2),['session/list','cursor-two'])
+    if(label==='relay'){
+      const jump=await request({action:'connect',target:paged.rows[1].id})
+      assert.deepEqual(jump.rows,paged.rows)
+      assert.deepEqual(calls.at(-2),['session/list','cursor-two'])
+    }
+    const sessionPath=`${path}/${id}`
+    const opened=await platforms.request(sessionPath,{action:'open',epoch},'owner')
+    await platforms.request(sessionPath,{action:'send',epoch,revision:opened.revision,text:'private request'},'owner')
+    const count=calls.length
+    const running=JSON.parse(JSON.stringify(await request()))
+    assert.equal(running.rows.length,2)
+    const {updatedAt,...activity}=running.rows.find(row=>row.id===id)
+    assert.ok(Number.isFinite(updatedAt)&&updatedAt>42)
+    assert.deepEqual(activity,{
+      id,title:'Historical session',project:'project',running:true,phase:'正在使用工具',tools:1
+    })
+    assert.doesNotMatch(JSON.stringify(running),/private|native-id|workspace|sessionId|messages|runId/)
+    complete({stopReason:'end_turn'})
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal((await request()).rows.find(row=>row.id===id).running,false)
+    exit()
+    assert.deepEqual(await request(),disconnected)
+    assert.equal(calls.length,count)
+    await platforms.close()
+  })
+
+  test(`${label} reports only public cached Hermes Desktop activity`,async t=>{
+    const workspace=await mkdtemp(join(tmpdir(),'platform-overview-'))
+    t.after(()=>rm(workspace,{recursive:true,force:true}))
+    const calls=[]
+    let emit
+    const platforms=createPlatforms({workspace,
+      async discover(){return {hermes:{desktop:{}}}},
+      makeClient({onEvent}){
+        emit=onEvent
+        return {
+          async start(){return {protocolVersion:1}},
+          async request(method,params){
+            calls.push([method,params.cursor])
+            if(method==='catalog')return {rows:[{sessionId:'native-hermes-id',title:'Pinned Hermes session',
+              project:'Hermes project',pinned:true,ts:123,running:true}],cursor:params.cursor?undefined:'next'}
+            if(method==='open'||method==='read')return {sessionId:'native-hermes-id',running:true,owned:false,
+              revision:1,phase:'private phase with absolute path',tools:2,messages:[{role:'answer',text:'private answer'}]}
+            assert.fail(`Unexpected gateway call ${method}`)
+          },
+          async close(){}
+        }
+      }
+    })
+    const path='/platforms/hermes'
+    const request=(data)=>platforms.request(path,data,'owner')
+    const {epoch,rows}=await request({action:'connect'})
+    const [{id}]=rows
+    assert.deepEqual(JSON.parse(JSON.stringify((await request()).rows)),[{
+      id,title:'Pinned Hermes session',project:'Hermes project',updatedAt:123,running:true,pinned:true,phase:'正在处理'
+    }])
+    const sessionPath=`${path}/${id}`
+    await platforms.request(sessionPath,{action:'open',epoch},'owner')
+    assert.deepEqual(calls,[['catalog',undefined],['open',undefined]])
+    assert.equal((await request()).rows[0].phase,'正在处理')
+    const phase='正在读取文件'
+    emit('session/activity',{sessionId:'native-hermes-id',revision:2,running:true,phase,tools:2})
+    const activity=(await request()).rows[0]
+    assert.equal(activity.phase,phase)
+    assert.equal(activity.tools,2)
+    assert.doesNotMatch(JSON.stringify(activity),/private|native-hermes-id|messages/)
+    emit('session/activity',{sessionId:'native-hermes-id',revision:3,running:false,phase:'',tools:2})
+    assert.equal((await request()).rows[0].running,false)
+    assert.deepEqual(calls,[['catalog',undefined],['open',undefined]])
+    await platforms.request(sessionPath,undefined,'owner')
+    assert.equal((await request()).rows[0].running,false)
+    await request({action:'more',epoch})
+    assert.deepEqual(calls,[['catalog',undefined],['open',undefined],['read',undefined],['catalog','next']])
+    await request({action:'disconnect',epoch})
+    assert.equal((await request()).connected,false)
+    await platforms.close()
+  })
+}

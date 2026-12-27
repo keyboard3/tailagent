@@ -260,7 +260,7 @@ async function connect(next=false,quiet=false){
   try{
     await reading?.catch(()=>{})
     if(gone||n!==serial)return
-    const result=await read(base,{action:next?'more':'connect',epoch:epoch.value})
+    const result=await read(base,{action:next?'more':'connect',epoch:epoch.value,...(!next&&requested?{target:requested}:{})})
     if(gone||n!==serial)return
     list.value=result.rows;more.value=result.more
     desktop.value=!!result.desktop;fallback.value=!!result.fallback
@@ -380,7 +380,11 @@ onBeforeUnmount(()=>{
         </section>
         <button v-if="more && epoch" :disabled="unavailable" @click="connect(true)">更多会话</button>
       </nav>
-      <button v-if="epoch" class="ext-disconnect" :disabled="unavailable || (!desktop&&list.some(row=>row.running))" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
+      <div class="external-bar">
+        <QuickSwitch v-if="!small || drawer" :items="list" :current="current?.id||''" :storage="prefix+'quick'"
+          :ready="!!epoch" :disabled="acting" @select="enter" />
+        <button v-if="epoch" class="ext-disconnect" :disabled="unavailable || (!desktop&&list.some(row=>row.running))" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
+      </div>
     </aside>
     <main v-show="!small || !drawer" class="external-main" :aria-label="names[name]">
       <header ref="header" :inert="immersive" class="external-bar">
@@ -439,7 +443,7 @@ onBeforeUnmount(()=>{
         <p v-if="error" role="alert">{{ error }}<button v-if="current" type="button" :disabled="unavailable" @click="enter(current.id)">重新核对</button><button v-else @click="openList"><ChevronLeft :size="16"/>返回列表</button></p>
         <p v-else-if="current?.stop==='unknown'" role="status">发送结果待核对，草稿已保留。<button type="button" :disabled="unavailable" @click="enter(current.id)">重新核对</button></p>
         <form v-if="current" @submit.prevent="act('send')">
-          <QuickSwitch v-if="small" :items="list" :current="current.id" :storage="prefix+'quick'"
+          <QuickSwitch v-if="small && !drawer" :items="list" :current="current.id" :storage="prefix+'quick'"
             :ready="!!epoch" :disabled="unavailable" @select="enter" />
           <textarea :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
             :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="2" maxlength="60000"></textarea>

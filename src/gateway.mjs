@@ -702,7 +702,7 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
     const turns = [];
     for (const turn of unique.values()) {
       const view = await publicTurn(turn, publishImage, id);
-      const edits = scope === 'current' && changePreview(turn);
+      const edits = scope === 'current' && changePreview(turn, view.items);
       if (edits) view.edits = edits;
       turns.unshift(view);
     }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { editsAt } from './thread'
 import PlatformMenu from './PlatformMenu.vue'
 import { useProjectPreview } from './projectPreview'
 import { composerKeys, useSlowSend } from './composer'
@@ -1965,6 +1966,7 @@ onBeforeUnmount(() => {
             </div>
             <section v-for="turn in visibleTurns" :key="turn.id" class="turn" :data-turn-id="turn.id"
               :data-completed-turn="turn.status.toLowerCase() === 'completed' ? '' : undefined">
+              <ChangePreview v-if="editsAt(turn,null)" :edits="editsAt(turn,null)!" />
               <template v-for="item in turn.items" :key="item.id">
                 <article v-if="item.kind === 'user'" class="user-message" :data-reading-item="JSON.stringify([turn.id, item.id])">
                   <span class="sr-only">你</span>
@@ -2017,8 +2019,8 @@ onBeforeUnmount(() => {
                   <MessageBody v-if="item.text" :text="item.text" />
                   <ChatImages :scope="scope" v-if="item.images?.length" :thread-id="selected.id" :images="item.images" />
                 </article>
+                <ChangePreview v-if="editsAt(turn,item.id)" :edits="editsAt(turn,item.id)!" />
               </template>
-              <ChangePreview v-if="turn.edits" :edits="turn.edits" />
             </section>
             <article v-if="pending?.preview" class="user-message pending-message" aria-label="你的消息" :key="pending.clientId">
               <div class="user-bubble">{{ pending.preview }}</div>

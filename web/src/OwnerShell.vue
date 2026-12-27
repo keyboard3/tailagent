@@ -14,10 +14,10 @@ const props=defineProps<{device?:Device;initialPlatform?:Platform}>()
 const emit=defineEmits<{devices:[];home:[];restricted:[value:boolean]}>()
 const device=props.device
 const base=device?'/api/owner/via/'+device.id:'/api/owner'
-const split=splitCodex&&!device
+const split=computed(()=>splitCodex&&!device&&!state.value?.platformOverview)
 const namespace=(scope:string)=>device?device.id+':'+scope:scope
 type Status = {
-  delegated?:boolean; role?:'read'|'control'
+  delegated?:boolean; role?:'read'|'control';platformOverview?:boolean
   platforms?:boolean; host:string; mode:'desktop'|'waiting'|'phone'|'blocked'; generation:string
   local:boolean; paired:boolean; claimed?:boolean; workspace?:boolean; trusted:boolean; changing:boolean; scope?:string; activeCount?:number; activityRevision?:number
   phase?:'checking'|'busy'|'quitting'|'starting'|'failed'
@@ -55,7 +55,7 @@ let scanId = 0
 let restored = false
 function choose(name: Platform, alias = '') {
   if (name !== 'codex' && !installed.value.includes(name)) return
-  if (name !== 'codex' && split) { void navigate(name, alias); return }
+  if (name !== 'codex' && split.value) { void navigate(name, alias); return }
   aim(alias)
   if (name !== 'codex' && platform.value === 'codex') {
     // Handoff targets are one-shot. Let PhoneWorkspace restore its latest selection.
@@ -70,7 +70,7 @@ async function scan() {
   const current = state.value
   discovered.value = false
   discoveryError.value = ''
-  if (split && current && (current.mode === 'desktop' || canEnterWorkspace(current))) {
+  if (split.value && current && (current.mode === 'desktop' || canEnterWorkspace(current))) {
     installed.value = ['hermes', 'deepseek']
     discovered.value = true
     return
@@ -92,7 +92,7 @@ async function scan() {
     activate('deepseek', platformScope.value, false)
     installed.value = result.installed.filter((p: string) => p === 'hermes' || p === 'deepseek')
     discovered.value = true
-    if (!restored && !location.hash && !desktopReturn.value && !dialogOpen.value) {
+    if (!restored && (props.initialPlatform || !location.hash) && !desktopReturn.value && !dialogOpen.value) {
       const last = (props.initialPlatform || localGet('mobidesk:active:' + platformScope.value)) as External
       if (installed.value.includes(last)) platform.value = last
     }
@@ -103,8 +103,14 @@ async function scan() {
   }
 }
 watch(() => [state.value?.generation, state.value?.platforms, canEnterWorkspace(state.value), state.value?.mode].join(':'), () => { void scan() })
-const companion = split ? () => { void navigate('platforms') } : undefined
-provide(platformKey, { current: platform, installed, ready: discovered, error: discoveryError, choose, rescan: companion || scan, companion })
+const remoteThread=ref('')
+watch(()=>[state.value?.generation,state.value?.role,state.value?.mode],()=>{
+  const s=state.value
+  if(device&&s&&(s.mode==='desktop'||s.role==='read'))remoteThread.value=activate('codex',namespace(s.scope||s.generation))
+})
+function companion(){void navigate('platforms')}
+provide(platformKey, { current: platform, installed, ready: discovered, error: discoveryError, choose,
+  rescan:()=>split.value?companion():scan(), get companion(){return split.value?companion:undefined} })
 
 const waiting=computed(()=>state.value?.mode==='waiting')
 const automaticWaiting=computed(()=>waiting.value&&!!state.value?.automatic)
@@ -318,7 +324,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEvent
   <PlatformWorkspace v-else-if="platform !== 'codex' && platformScope && state?.platforms" :key="platform + platformScope"
     :name="platform" :scope="platformScope" :api="api" />
   <RemoteLibrary v-else-if="device&&state&&(state.mode==='desktop'||state.role==='read')" :key="state.generation" :name="device.name"
-    :api="api" :control="state.role==='control'" @take="openDialog" @home="emit('home')"/>
+    :api="api" :initial-thread="remoteThread" :control="state.role==='control'" @take="openDialog" @home="emit('home')"/>
   <PhoneWorkspace v-else-if="state?.scope && canEnterWorkspace(state)" :key="state.generation" :generation="state.generation" :host="label" :scope="namespace(state.scope)" :base="base"
     :activity-revision="state.activityRevision" :initial-id="initialNew ? undefined : initialId" :initial-new="initialNew" :busy="busy||disconnected||state.changing" :api="api"
     @refresh="refresh()" @selected="id => phoneSelected = id || undefined" @release="openRelease" />

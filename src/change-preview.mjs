@@ -5,11 +5,14 @@ const safePath = value => {
   if (!parts.length || parts.some(p => /^(?:\.env(?:\..*)?|\.ssh|\.aws|\.gnupg|\.npmrc|\.git|auth\.json|credentials(?:\..*)?|id_(?:ed25519|rsa)|.*\.(?:pem|p12|key))$/i.test(p))) return ''
   return parts.slice(-3).join('/').slice(-200)
 }
-export function changePreview(turn) {
+export function changePreview(turn, visible = []) {
   const files = []
+  const messages = new Set(visible.map(item => item.id))
+  let afterItemId = null
   let left = 48000, limited = false
   const seen = new Set()
   for (const item of turn.items || []) {
+    if (item?.type !== 'fileChange' && messages.has(item?.id)) afterItemId = item.id
     if (item?.type !== 'fileChange' || item.status !== 'completed' || typeof item.id !== 'string' ||
         seen.has(item.id) || !Array.isArray(item.changes) ||
         (item.moderation?.display ? item.moderation.display.mode !== 'show' : item.moderation?.moderated)) continue
@@ -23,7 +26,7 @@ export function changePreview(turn) {
       const raw = change.diff.slice(0, Math.min(16000,left))
       const text = raw.split(/\r?\n/,401).slice(0,400).join('\n')
       left -= raw.length
-      files.push({path,kind,text,...(moved ? {to:safePath(moved)} : {}),
+      files.push({path,kind,text,afterItemId,...(moved ? {to:safePath(moved)} : {}),
         truncated:raw.length < change.diff.length || raw.split('\n',401).length > 400})
     }
   }

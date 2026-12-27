@@ -77,6 +77,12 @@ test('reject browser paths, reserved names, stale handles, links and changed acc
   await assert.rejects(s.manageProject({action:'create',key:folder.key,name:'another'}))
   assert.equal(projects.length,0)
 })
+test('changes stay after the preceding public message when the same turn continues',()=>{
+  const edit=id=>({id,type:'fileChange',status:'completed',changes:[{path:'demo.js',kind:{type:'add'},diff:'demo'}]})
+  const visible=[{id:'user'},{id:'note'},{id:'followup'},{id:'answer'}]
+  const items=[edit('a'),visible[0],edit('b'),{id:'hidden'},edit('c'),visible[1],edit('d'),...visible.slice(2)]
+  assert.deepEqual(changePreview({items},visible).files.map(f=>f.afterItemId),[null,'user','user','note'])
+})
 test('only completed visible file edits, no commands, secret paths, or duplicate items; cap long diffs',()=>{
   const edit={type:'fileChange',id:'x',status:'completed',changes:[{path:'src/test.js',kind:{type:'update'},diff:'@@ -1 +1 @@\n-old\n+new'}]}
   for(const other of [{type:'commandExecution'},{status:'declined'},{status:'failed'},{status:'inProgress'},{moderation:{moderated:true}}])

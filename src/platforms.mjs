@@ -14,6 +14,25 @@ const valid=value=>typeof value==='string'&&value.length>0&&value.length<=1024&&
 const root=localPath('workspaces')
 const summary=s=>({id:s.id,title:s.title,project:basename(s.cwd),projectKey:key('project',s.cwd),
   updatedAt:s.updatedAt,running:!!s.run})
+const publicPhases=new Set(['正在处理','正在思考','正在回答','正在使用工具','正在停止','等待在 Hermes 中确认',
+  '正在运行命令','正在搜索网页','正在读取文件','正在编辑文件','正在搜索文件','正在委派任务','正在查看图片','正在调用工具'])
+function rememberDesktopActivity(p,id,{revision,running,phase,tools}){
+  if(typeof running!=='boolean'||!Number.isSafeInteger(revision)||revision<(p.activity.get(id)?.revision??0))return
+  p.activity.set(id,{revision,running,phase,tools})
+}
+function overviewRow(p,row){
+  const session=p.sessions.get(row.sessionId)
+  const current=!p.desktop&&session?.id===row.id?session:row
+  const activity=p.activity.get(row.id)
+  const running=!!(p.desktop?(activity?.running??row.running):current.run)
+  const phase=p.desktop?activity?.phase:current.phase
+  const tools=p.desktop?activity?.tools:current.tools?.size
+  return {id:row.id,title:current.title,project:p.desktop?row.project:basename(current.cwd),running,
+    updatedAt:Number.isFinite(current.updatedAt)?current.updatedAt:undefined,
+    pinned:typeof row.pinned==='boolean'?row.pinned:undefined,
+    phase:running?(publicPhases.has(phase)?phase:'正在处理'):undefined,
+    tools:running&&Number.isInteger(tools)&&tools>=0&&tools<=4096?tools:undefined}
+}
 function enrich(row,metadata){
   if(valid(metadata?.title))row.title=metadata.title.slice(0,120)
   if(Number.isFinite(metadata?.updatedAt))row.updatedAt=metadata.updatedAt
@@ -66,9 +85,16 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
   async function connect(name,entry){
     const cwd=join(workspace,name)
     await mkdir(cwd,{recursive:true,mode:0o700})
-    const p={cwd,name,rows:new Map(),sessions:new Map(),previews:new Map(),revision:0,epoch:randomUUID()}
+    const p={cwd,name,rows:new Map(),sessions:new Map(),previews:new Map(),activity:new Map(),revision:0,epoch:randomUUID()}
     if(name==='hermes'&&entry.desktop){
-      const bridge=makeClient({...entry.desktop,cwd,onExit(){if(p.client===bridge)p.dead=true}})
+      const bridge=makeClient({...entry.desktop,cwd,
+        onEvent(method,state){
+          if(p.client!==bridge||method!=='session/activity'||!valid(state?.sessionId))return
+          const id=key(name,'gateway',state.sessionId)
+          if(p.rows.has(id)||p.sessions.has(id))rememberDesktopActivity(p,id,state)
+        },
+        onExit(){if(p.client===bridge)p.dead=true}
+      })
       try{
         const hello=await bridge.start()
         if(hello?.protocolVersion!==1)fail('Hermes 网关协议版本不兼容。')
@@ -140,6 +166,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
           const state=await p.client.request('read',{sid:s.row.sessionId})
           trackAdmission(s,state)
           s.row.running=state.running
+          rememberDesktopActivity(p,id,state)
           if(rows.has(id))rows.get(id).running=state.running
         }
         if(!rows.has(id)&&(s.created||s.run||page.cursor))rows.set(id,s.row)
@@ -227,6 +254,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     if(unconfirmed)s.unknown=true
     s.revision=view.revision
     s.row.running=view.running
+    rememberDesktopActivity(p,id,view)
     if(what==='send'&&s.created&&s.row.title==='新会话')s.row.title=data.text.trim().slice(0,55)
     return {id,title:s.row.title,project:s.row.project,projectKey:s.row.projectKey,updatedAt:s.row.updatedAt,
       pinned:s.row.pinned,...view,desktop:true,runId:s.runId,
@@ -297,10 +325,16 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
   }
   async function request(path,data,principal){
     if(closed)fail('平台连接正在关闭。')
-    const found=await installed(path==='/platforms')
     const scope=key('platforms',home,principal)
-    if(path==='/platforms'&&data===undefined)return {scope,installed:names.filter(n=>found[n])}
     const match=/^[/]platforms[/](hermes|deepseek)(?:[/]([A-Za-z0-9_-]{43})(?:[/](\d+))?)?$/.exec(path)
+    if(data===undefined&&match&&!match[2]){
+      const slot=instances.get(match[1])
+      const p=slot?.scope===scope?slot.p:undefined
+      if(!p||p.dead)return {connected:false,scope,rows:[]}
+      return {connected:true,scope,rows:[...p.rows.values()].map(row=>overviewRow(p,row))}
+    }
+    const found=await installed(path==='/platforms')
+    if(path==='/platforms'&&data===undefined)return {scope,installed:names.filter(n=>found[n])}
     if(!match||!found[match[1]])fail('未发现该平台。',404)
     const [,name,id,version]=match
     const action=data?.action
@@ -320,6 +354,12 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       const p=slot.p
       if(!p||p.dead)fail('平台连接已断开，请重新连接。',503)
       if(action==='connect'){
+        // A jump from the live overview can target a later page. Keep its membership and cursor.
+        if(typeof data.target==='string'&&p.rows.has(data.target)){
+          const rows=[...p.rows.values()].map(row=>p.desktop?
+            (({sessionId,...visible})=>visible)(row):summary(row))
+          return {epoch:p.epoch,replay:p.desktop||p.replay,desktop:!!p.desktop,more:!!p.cursor,rows,fallback:p.fallback}
+        }
         try{return await list(p,false)}catch(error){
           if(!p.sessions.size){
             instances.delete(name)

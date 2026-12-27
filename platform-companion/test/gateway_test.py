@@ -2,6 +2,7 @@ import asyncio
 import sys
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from hermes_gateway import Gateway
 
@@ -25,6 +26,26 @@ class Client:
         raise AssertionError(name)
 
 class TestGateway(unittest.IsolatedAsyncioTestCase):
+    async def test_activity_notification_without_gateway_requests(self):
+        c = HistoryClient()
+        g = Gateway(c)
+        await g.handle('catalog', {})
+        await g.handle('open', {'sid':'d'})
+        g.views['alias'] = g.views['d']
+        c.calls.clear()
+        for kind in ('message.delta', 'message.delta', 'message.complete'):
+            c.events.put_nowait(dict(params=dict(session_id='d', type=kind,
+                admission_id='private-admission', payload=dict(text='private message'))))
+        c.events.put_nowait(RuntimeError('disconnected'))
+        notifications = []
+        with patch('hermes_gateway.emit', notifications.append):
+            await g.pump()
+        self.assertEqual(c.calls, [])
+        self.assertEqual([n['method'] for n in notifications], ['session/activity'] * 4)
+        self.assertEqual([(n['params']['sessionId'], n['params']['running'], n['params']['phase']) for n in notifications],
+                         [('d', True, '正在回答'), ('alias', True, '正在回答'), ('d', False, ''), ('alias', False, '')])
+        self.assertNotIn('private', str(notifications))
+
     async def test_desktop(self):
         c=Client()
         g=Gateway(c)

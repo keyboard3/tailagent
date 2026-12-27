@@ -37,7 +37,10 @@ try {
    if(path.endsWith('/threads'))return reply({threads})
    if(path.endsWith('/models'))return reply({models:[]})
    if(path.endsWith('/live'))return r.fulfill({status:404})
-   if(path.endsWith(id))return reply({turns:[{id:'change',status:'completed',edits,items:[]}],requests:[],settings:{}})
+   if(path.endsWith(id))return reply({turns:[{id:'change',status:'completed',
+     edits:{...edits,files:edits.files.map(f=>({...f,afterItemId:'note'}))},
+     items:[{kind:'user',id:'question',text:'修改'},{kind:'progress',id:'note',text:'正在修改'},
+       {kind:'user',id:'more',text:'追加说明'},{kind:'answer',id:'result',text:'修复完成'}]}],requests:[],settings:{}})
    return reply({})
  })
  const button=name=>page.getByRole('button',{name,exact:true})
@@ -50,9 +53,16 @@ try {
  }
  await page.goto(origin)
  await page.locator('.phone-thread').first().tap()
- await page.locator('.changes button').tap()
+ const changes=page.locator('.changes')
+ await changes.locator('summary').waitFor()
+ assert.equal(await changes.locator('button').isVisible(),false)
+ await changes.locator('summary').tap()
+ await changes.locator('button').tap()
+ assert.equal(await page.locator('[data-message="note"] + .changes + [data-message="more"]').count(),1)
  assert.equal(await page.locator('code.plus').innerText(),'+<img src=x onerror=alert(1)>')
  assert.equal(await page.locator('.patch img').count(),0)
+ await changes.locator('summary').tap()
+ assert.equal(await changes.locator('.patch').isVisible(),false)
  await button('最近会话').tap()
  await menu('Hermes')
  await page.locator('.ext-row').first().tap()
@@ -62,7 +72,7 @@ try {
  await page.locator('.ext-row').nth(1).tap()
  await page.getByLabel('平台消息').fill('草稿 B')
  await quick('codex','编辑器主题')
- await page.locator('.changes button').waitFor()
+ await page.locator('.changes summary').waitFor()
  await quick('hermes','hermes 会议 1')
  await page.getByLabel('平台消息').waitFor()
  assert.equal(await page.getByLabel('平台消息').inputValue(),'草稿 A')

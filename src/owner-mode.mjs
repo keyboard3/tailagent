@@ -15,6 +15,21 @@ import {startHandoff} from './owner-handoff.mjs'
 const eq=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length>0&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b))
 const check=(ok,message,status=409)=>{if(!ok)throw problem(message,status)}
 const opaque=()=>randomBytes(32).toString('base64url')
+const readReceipt=/^\/threads\/([0-9a-f-]{36})\/read$/
+const browserToolsRoute=/^\/threads\/([0-9a-f-]{36})\/browser-tools$/
+const activeDesktopTasks=new Set(['running','waitingAnswer','waitingApproval','waitingBoth'])
+
+function deviceThreads({threads,activityRevision},canPin=false,active=new Set()){
+  return {activityRevision,threads:threads.filter(row=>!row.sharedPin).map(row=>{
+    const {id,title,project,projectKey,updatedAt,pinned,running,unreadReply}=row
+    return {id,title,project,updatedAt,pinned,
+      projectKey:typeof projectKey==='string'&&/^[\w-]{22}$/.test(projectKey)?projectKey:undefined,
+      running:active.has(id)?true:running,
+      unreadReply:unreadReply&&{turnId:unreadReply.turnId,itemId:unreadReply.itemId},
+      canPin:canPin?row.canPin:undefined}
+  })}
+}
+
 // A durable submission can outlive a page, a reconnection, or the old Relay.
 // Only matching acknowledgements count. Do not remove or replay the old record.
 export async function checkReceipts(reader,dir=localPath('submissions'),ledger=createWindowsLedger(dir)){
@@ -47,8 +62,8 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
   const change=next=>{mode=next;generation=randomUUID()}
   const paired=ctx=>eq(ctx.token,ticket)&&(!localClaim||ctx.local===true)&&(!principalKey||eq(principalKey,ctx.principal?.key))
   // A device grant is independent of the browser's owner ticket.
-  const delegates=new WeakSet()
-  const delegated=ctx=>delegates.has(ctx)&&ctx.valid()
+  const delegates=new WeakMap()
+  const delegated=ctx=>delegates.get(ctx)==='control'&&ctx.valid()
   const authorized=ctx=>paired(ctx)||delegated(ctx)
   // A revoked grant is still a delegated request, even when its peer has a valid identity.
   const workspace=ctx=>mode==='phone'&&!delegates.has(ctx)&&(ctx.local===true||
@@ -63,7 +78,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
     const visible=mine||local||trusted
     const auto=mode==='waiting'&&!!job
     const shared=workspace(ctx)
-    return {mode,generation,local,paired:mine,claimed:mine&&(localClaim||!!principalKey),
+    return {mode,generation,local,paired:mine,claimed:mine&&(localClaim||!!principalKey),platformOverview:true,
       workspace:shared,trusted,platforms:!!(local||trusted)&&(mode==='desktop'||shared),host:host.platform==='darwin'?'Mac':'Windows',
       automatic:auto,phase:auto&&visible?job.phase:undefined,message:auto&&visible?job.message:undefined,
       cancellable:mode==='waiting'&&visible&&(!job||job.cancellable),
@@ -313,9 +328,9 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
     }
     activeCalls++
     try{
-      const readId=data!==undefined&&/^\/threads\/([0-9a-f-]{36})\/read$/.exec(path)?.[1]
+      const readId=data!==undefined&&readReceipt.exec(path)?.[1]
       if(readId){
-        check(workspace(ctx),'请在本机或同账号的 Web 工作区中确认已读。',403)
+        check(workspace(ctx)||delegated(ctx),'此设备没有确认已读的权限。',403)
         await recheckSession()
         return await session.markRead(readId,data)
       }
@@ -338,7 +353,15 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
       }
       if(ctx.principal?.key)await recheckSession()
       if(data===undefined){
-        if(path==='/threads')return await session.list(workspace(ctx))
+        const browserThread=browserToolsRoute.exec(path)?.[1]
+        if(browserThread&&uuid.test(browserThread)){
+          const current=session
+          const result=await current.browserTools(browserThread)
+          await recheckSession()
+          check(current===session,'已交还控制权。')
+          return result
+        }
+        if(path==='/threads')return await session.list(workspace(ctx)||delegated(ctx))
         if(path==='/projects')return await session.projects()
         const creation=path.startsWith('/creations/')?path.slice('/creations/'.length):''
         if(uuid.test(creation))return await session.creation(creation)
@@ -352,7 +375,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
             check(session===current,'已交还控制权。')
           })
         }
-        if(id)return await session.detail(id,workspace(ctx))
+        if(id)return await session.detail(id,workspace(ctx)||delegated(ctx))
       }else if(path==='/projects'){
         return await session.manageProject(data)
       }
@@ -394,21 +417,26 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
       const target={generation:peer.generation,stream:peer.stream,valid:permitted,principal:{
         key:peer.principal.key,recheck:async()=>permitted()&&await peer.principal.recheck()
       }}
-      delegates.add(target)
+      delegates.set(target,role)
       if(path==='/status'&&data===undefined)return {...status(target),paired:false,delegated:true,role,
-        platforms:control&&['phone','desktop'].includes(mode),scope:mode==='phone'?scope:undefined}
+        platforms:control&&['phone','desktop'].includes(mode),scope:mode==='phone'?scope:undefined,
+        activityRevision:mode==='phone'?session?.activityRevision:undefined}
       check(target.generation===generation,'副端控制状态已变化，请刷新。')
       const thread=/^\/threads\/([0-9a-f-]{36})$/.exec(path)?.[1]
-      if(!data&&(path==='/threads'||thread)&&(mode==='desktop'||!control)){
+      if(data===undefined&&(path==='/threads'||thread)&&(mode==='desktop'||!control)){
         check(!transitioning&&['desktop','phone'].includes(mode),'请等待副端交接完成。')
         activeCalls++
         try{
           const desktop=mode==='desktop'
-          const rows=desktop?(await gateway.list(null)).threads:(await session.list(false)).threads
-          const owned=rows.filter(row=>!row.sharedPin)
+          const snapshot=desktop?await gateway.list(null):await session.list(true)
+          if(!thread){
+            const tasks=desktop&&gateway.tasks?await gateway.tasks().catch(()=>undefined):undefined
+            const active=new Set(tasks?.tasks.filter(task=>activeDesktopTasks.has(task.status)).map(task=>task.thread.id))
+            check(permitted()&&generation===target.generation,'设备授权已变化。',403)
+            return deviceThreads(snapshot,false,active)
+          }
           check(permitted()&&generation===target.generation,'设备授权已变化。',403)
-          if(!thread)return {threads:owned.map(({id,title,project,updatedAt,pinned})=>({id,title,project,updatedAt,pinned}))}
-          check(owned.some(row=>row.id===thread),'该会话不在当前设备列表内。',404)
+          check(snapshot.threads.some(row=>row.id===thread&&!row.sharedPin),'该会话不在当前设备列表内。',404)
           const view=desktop?await gateway.history(thread,null,{currentOnly:true}):await session.detail(thread,false)
           check(permitted()&&generation===target.generation,'设备授权已变化。',403)
           return {turns:view.turns.map(({id,status,items})=>({id,status,
@@ -417,14 +445,15 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
         }finally{activeCalls--}
       }
       const allowed=control&&(data===undefined
-        ? /^\/(?:threads(?:\/[a-f0-9-]{36}(?:\/live)?)?|models|projects|account|creations\/[a-f0-9-]{36})$/.test(path)
-        : path==='/threads'||path==='/projects'||thread&&['send','steer','interrupt','answer','pin','settings'].includes(data.action)||
+        ? /^\/(?:threads(?:\/[a-f0-9-]{36}(?:\/live)?)?|models|projects|account|creations\/[a-f0-9-]{36})$/.test(path)||browserToolsRoute.test(path)
+        : path==='/threads'||path==='/projects'||readReceipt.test(path)||
+          thread&&['send','steer','interrupt','answer','pin','settings'].includes(data.action)||
           path==='/take'&&data.automatic===true||path==='/release'||path==='/cancel')
       const external=control&&/^\/platforms(?:\/(?:hermes|deepseek)(?:\/[\w-]{43}(?:\/\d{1,12})?)?)?$/.test(path)
       check(allowed||external,'此操作超出副端授权范围。',403)
       const result=await request(path,data,target)
       check(permitted(),'授权已变化，请在副端核对操作结果。',403)
-      return result
+      return path==='/threads'&&data===undefined?deviceThreads(result,true):result
     }
     return Object.assign(handle,{permitted})
   }

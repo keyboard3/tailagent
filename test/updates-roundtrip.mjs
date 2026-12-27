@@ -203,7 +203,7 @@ try {
     id: peerId, os: 'Mac', name: '测试 Mac', role: 'read', online: true,
   })
   await page.reload()
-  await page.getByText('只读授权 · 仅显示会话文字', { exact: true }).waitFor()
+  await page.getByText('只读授权 · 可查看 Codex 会话文字', { exact: true }).waitFor()
   await button('切换平台').tap()
   await button('设备管理').waitFor()
   assert.equal(await button('系统更新').count(), 0)

@@ -7,6 +7,7 @@ import {identity,candidates} from './windows-browser.mjs'
 import {readWindowsIndex} from './windows-index.mjs'
 import {readWindowsHeader} from './windows-rollout.mjs'
 import {publicTurn,threadSummary} from './gateway.mjs'
+import {createBrowserTools} from './browser-tools.mjs'
 import {orderedRows,setOwnerPin} from './owner-pins.mjs'
 import {completedActivity} from './owner-activity.mjs'
 import {createOwnerLive} from './owner-live.mjs'
@@ -191,7 +192,7 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
       const view=await publicTurn(t,()=>undefined,id)
       ownerItems(view,t,id)
       const activity=completedActivity(t)
-      const edits=changePreview(t)
+      const edits=changePreview(t,view.items)
       if(edits)view.edits=edits
       if(activity)view.activity=activity
       return view
@@ -401,5 +402,6 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
       if(value===key)await unlink(pendingFile(id)).catch(()=>{})
     }})
   return {create,creation,projects,manageProject,list,detail,markRead,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active,
+    browserTools:createBrowserTools(client,loaded,authorize),
     get activityRevision(){return active.revision}}
 }

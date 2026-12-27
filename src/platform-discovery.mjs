@@ -19,6 +19,11 @@ export async function discoverPlatforms({platform=process.platform,home=homedir(
     const local=env.LOCALAPPDATA||join(home,'AppData','Local')
     const hermes=join(local,'Microsoft','WindowsApps','hermes.exe')
     if(await available(hermes,true))found.hermes={executable:hermes,acpArgs:['acp'],env:runtime}
+    const python=join(local,'Programs','Python','Python313','python.exe')
+    if(found.hermes&&await available(python))found.hermes.desktop={
+      executable:python,acpArgs:['-I','-B','-X','utf8',fileURLToPath(new URL('./hermes_gateway.py',import.meta.url))],
+      env:{...runtime,HERMES_HOME:env.HERMES_HOME||join(local,'hermes')}
+    }
     const dir=join(local,'Programs','DeepSeek Harness')
     const exe=join(dir,'DeepSeek Harness.exe')
     const cli=join(dir,'resources','app.asar','dsh','node_modules','@deepseek-ai','dsh-desktop-host','lib','cli.js')

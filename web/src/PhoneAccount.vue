@@ -18,6 +18,8 @@ type Account = {
 const props = defineProps<{
   api: (path: string, body?: Record<string, unknown>) => Promise<unknown>
   visible: boolean
+  thread?: string
+  host?: string
   lastSend?: { total: number; relay?: number; first?: number }
 }>()
 
@@ -27,6 +29,20 @@ const failed = ref(false)
 const dialog = ref<HTMLDialogElement>()
 const opener = ref<HTMLButtonElement>()
 const open = ref(false)
+const tools = ref('')
+let probe=0
+watch(()=>props.thread,()=>{probe++;tools.value=''})
+async function inspectTools(){
+  if(!props.thread)return
+  const id=++probe
+  tools.value='正在检查…'
+  try{
+    const result=await props.api('/threads/'+encodeURIComponent(props.thread)+'/browser-tools') as {state:string;count:number}
+    if(id!==probe)return
+    tools.value=result.state==='available'?'发现 '+result.count+' 个浏览器工具。尚未验证登录状态和页面访问权限。':
+      result.state==='missing'?'当前会话没有报告可操作浏览器的 MCP 工具。':'当前执行端尚无法确认该会话的工具。'
+  }catch{if(id===probe)tools.value='无法检查，请确认目标电脑已更新并已加载此会话。'}
+}
 let request = 0
 
 const displayPlans: Record<string, string> = {
@@ -102,6 +118,7 @@ onBeforeUnmount(() => { ++request })
 
 <template>
   <footer v-if="visible" class="account-footer">
+    <slot />
     <button ref="opener" class="account-trigger" type="button" aria-haspopup="dialog"
       :aria-expanded="open" @click="show">
       <span class="account-icon"><CircleUserRound :size="19" aria-hidden="true" /></span>
@@ -129,6 +146,12 @@ onBeforeUnmount(() => { ++request })
           <div><dt>工作区</dt><dd>{{ account?.workspace || '不可用' }}</dd></div>
         </dl>
 
+        <section aria-label="浏览器工具">
+          <div class="usage-header"><h3>{{ host }} · 浏览器工具</h3>
+            <button v-if="thread" type="button" class="account-refresh" :disabled="tools==='正在检查…'" @click="inspectTools">检查当前会话</button>
+          </div>
+          <p class="usage-note" role="status">{{ tools || (thread?'只检查此会话已加载的工具，不操作浏览器。':'请先打开一个 Codex 会话。') }}</p>
+        </section>
         <details v-if="lastSend" class="usage-note send-times">
           <summary>上次发送耗时 · {{ lastSend.total }} 毫秒</summary>
           <p v-if="lastSend.relay != null">其中 Relay 处理 {{ lastSend.relay }} 毫秒</p>
@@ -165,12 +188,15 @@ onBeforeUnmount(() => { ++request })
 
 <style scoped>
 .account-footer {
+  display:flex;
+  align-items:center;
   flex: none;
   margin-block-start: auto;
   padding: 7px 8px max(8px, env(safe-area-inset-bottom));
   border-block-start: 1px solid var(--line);
 }
 .account-trigger {
+  min-width:0;
   display: flex;
   align-items: center;
   gap: 9px;

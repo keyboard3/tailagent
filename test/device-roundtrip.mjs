@@ -26,11 +26,12 @@ try{
       if(!path.startsWith('/api/')){
         if(path==='/'){
           const html=await readFile('dist/index.html','utf8')
-          return r.fulfill({contentType:'text/html',body:local===win?html.replace('<html ','<html data-windows '):html})
+          return r.fulfill({contentType:'text/html',body:local===win?html.replace('<html ','<html data-windows data-companion '):html})
         }
         return r.fulfill({path:join('dist',path)}).catch(()=>r.abort())
       }
       if(!path.startsWith('/api/owner/'))return r.fulfill({status:404,json:{}})
+      if(path.endsWith('/browser-tools'))return r.fulfill({json:{state:'available',count:3}})
       if(path.endsWith('/live')){
         live.push(path)
         return r.fulfill({status:404})
@@ -41,6 +42,11 @@ try{
       }
       const answer=await local.call(path.slice('/api/owner'.length),body,
         {'X-Owner-Generation':req.headers()['x-owner-generation']||''})
+      if(local===win&&path.includes('/via/')&&answer.code===200&&!body){
+        if(path.endsWith('/threads'))Object.assign(answer.data.threads[0],{pinned:true,running:true})
+        if(path.endsWith('/platforms/hermes'))answer.data={connected:true,scope:'a'.repeat(43),
+          rows:[{id:'a'.repeat(43),title:'MacBook Hermes',project:'demo',running:true,phase:'正在使用工具',tools:2}]}
+      }
       if(answer.cookie)local.cookie+='; '+answer.cookie.split(';')[0]
       await r.fulfill({json:answer.data,status:answer.code})
     })
@@ -60,8 +66,14 @@ try{
   await button(w,'添加附件').waitFor()
   await draft.fill('Windows 草稿')
   await button(w,'最近会话').tap()
+  await w.locator('.account-trigger').tap()
+  await button(w,'检查当前会话').tap()
+  await w.getByText(/发现 3 个浏览器工具/).waitFor()
+  await button(w,'关闭账号与用量').tap()
   await menu(w,'设备管理')
   await w.locator('.device').filter({hasText:'MacBook'}).tap()
+  await w.getByRole('heading',{name:'已置顶'}).waitFor()
+  await w.locator('.project-toggle').filter({hasText:'demo'}).waitFor()
   await w.locator('.library .row').first().tap()
   await w.getByText('MacBook 正文',{exact:true}).waitFor()
   assert.equal(await w.locator('textarea').count(),0)
@@ -80,12 +92,18 @@ try{
   await quick('Windows 会话')
   await w.getByText('Windows 正文',{exact:true}).waitFor()
   assert.equal(await draft.inputValue(),'Windows 草稿')
+  await button(w,'快速切换会话').tap()
+  await w.locator('.quick-row').filter({hasText:'MacBook 会话'}).getByText('运行中',{exact:true}).waitFor()
+  await button(w,'全部会话').tap()
+  await w.getByLabel('搜索全部会话').fill('MacBook Hermes')
+  await w.locator('.quick-row').filter({hasText:'正在使用工具 · 2 个工具'}).tap()
+  await w.getByText('MacBook Hermes 正文',{exact:true}).waitFor()
   await quick('MacBook 会话')
   await w.getByText('MacBook 正文',{exact:true}).waitFor()
   assert.equal(await draft.inputValue(),'Mac 草稿')
   await button(w,'最近会话').tap()
   await menu(w,'Hermes')
-  await w.locator('.ext-row').filter({hasText:'MacBook Hermes'}).tap()
+  // The direct jump above already established this platform's last selection.
   await w.getByText('MacBook Hermes 正文',{exact:true}).waitFor()
   await checkReports(w)
   assert.ok(live.some(path=>path.startsWith('/api/owner/via/'+mac.id+'/threads/')))

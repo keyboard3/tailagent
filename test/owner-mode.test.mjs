@@ -200,7 +200,7 @@ test('maintenance waits for desktop writes, reservations and phone turns, keepin
   assert.equal(f.client.alive,false)
 })
 
-test('only a current direct workspace browser acknowledges a reply, independently of send',async()=>{
+test('a current direct workspace or control grant acknowledges a reply independently of send',async()=>{
   const f=fixture()
   f.running=false
   f.revision=2
@@ -223,12 +223,15 @@ test('only a current direct workspace browser acknowledges a reply, independentl
   verified=false
   await assert.rejects(read({principal}),{statusCode:403})
   verified=true
-  const grant=f.owner.grantDevice({...f.phone,generation},'control',()=>true)
-  await assert.rejects(grant(route,key,{principal,generation}),{statusCode:403})
+  const readOnly=f.owner.grantDevice({...f.phone,generation},'read',()=>true)
+  await assert.rejects(readOnly(route,key,{principal,generation}),{statusCode:403})
   assert.deepEqual(received,[])
   assert.deepEqual(await read({principal}),{cleared:true})
-  assert.equal((await f.status(f.desktop)).activityRevision,3)
-  assert.deepEqual(received,[[id,key]])
+  const control=f.owner.grantDevice({...f.phone,generation},'control',()=>true)
+  await assert.rejects(control(route,key,{principal,generation:'old'}),{statusCode:409})
+  assert.deepEqual(await control(route,key,{principal,generation}),{cleared:true})
+  assert.equal((await f.status(f.desktop)).activityRevision,4)
+  assert.deepEqual(received,[[id,key],[id,key]])
   await f.post('/release',{},f.desktop)
   await assert.rejects(read(f.desktop))
 })

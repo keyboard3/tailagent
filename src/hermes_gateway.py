@@ -234,17 +234,20 @@ class View:
         self.rev += 1
         return {'conflict': True}
 
+    def progress(self):
+        active = next((name for name, state in reversed(self.tools.values()) if state == 'running'), None)
+        phase = ('等待在 Hermes 中确认' if self.waiting else '正在'+active if active else
+                 '正在回答' if self.delta else '正在处理')
+        return dict(running=self.running, phase=phase if self.running else '', tools=len(self.tools))
+
     def result(self, sid=None):
         activity = [{'name':v[0],'state':v[1]} for v in self.tools.values()]
-        active = [v for v in activity if v['state']=='running']
-        phase = ('等待在 Hermes 中确认' if self.waiting else '正在'+active[-1]['name'] if active else
-                 '正在回答' if self.delta else '正在处理')
         messages = self.messages
         if self.delta:
             messages = messages + [dict(role='answer', text=self.delta)]
         cursor = self.history_cursor(sid or self.sid, self.boundary[0]) if self.boundary else {}
-        return dict(messages=messages, partial=self.partial, running=self.running, revision=self.rev, **cursor,
-                    phase=phase if self.running else '', tools=len(activity), activity=activity[-12:],
+        return dict(messages=messages, partial=self.partial, revision=self.rev, **cursor, **self.progress(),
+                    activity=activity[-12:],
                     stop=self.stop, owned=bool(self.mine), admission=self.mine, waiting=self.waiting, unconfirmed=bool(self.unconfirmed))
 
 class Gateway:
@@ -263,7 +266,14 @@ class Gateway:
             event = frame.get('params', {})
             v = next((v for v in self.views.values() if v.sid == event.get('session_id')),None)
             if v:
+                previous = v.progress()
                 v.event(event)
+                progress = v.progress()
+                if progress != previous:
+                    for sid, view in self.views.items():
+                        if view is v:
+                            emit(dict(method='session/activity',
+                                      params=dict(sessionId=sid, revision=v.rev, **progress)))
 
     async def listing(self, cursor=None):
         args = dict(picker=True, limit=200)
@@ -406,7 +416,15 @@ class Gateway:
             return {'unchanged':True}
         return dict(sessionId=sid, **v.result(sid))
 
-async def main():
+def select_environment():
+    if sys.platform == 'win32':
+        root = Path(os.environ['ProgramFiles']) / 'WindowsApps'
+        packages = list(root.glob('NousResearch.HermesBundled_*_x64__e60prshbsznhj'))
+        if len(packages) != 1:
+            raise RuntimeError('package')
+        payload = packages[0] / 'app' / 'resources' / 'agent-payload'
+        sys.path[:0] = [str(payload / 'hermes-agent'), str(payload / 'venv' / 'Lib' / 'site-packages')]
+        return
     # Use the install's selected dependency generation without invoking the
     # updater, creating a venv, or accepting a path from the web workspace.
     root = Path.home() / '.hermes' / 'hermes-agent'
@@ -417,6 +435,9 @@ async def main():
         if len(sys.argv) > 1:
             raise RuntimeError('environment changed')
         os.execv(str(selected), [str(selected), '-I', '-B', '-X', 'utf8', __file__, 'selected'])
+
+async def main():
+    select_environment()
     from hermes_cli.gateway_runtime import discover_gateway_endpoint
     from hermes_cli.gateway_client import connect_gateway
     d = discover_gateway_endpoint(os.environ['HERMES_HOME'])

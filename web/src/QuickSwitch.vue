@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { platformKey, type Platform } from './platform'
 import { acrossDevices, visit } from './recent'
 import { deviceKey } from './devices'
+import { activityKey, type ActivityRow } from './activity'
+import { projectLabel } from './thread'
 import { CornerUpLeft, MessagesSquare, X } from 'lucide-vue-next'
 
 type Row = { id: string; title: string; project: string; updatedAt?: number; pinned?: boolean; running?: boolean; sharedPin?: boolean }
@@ -20,8 +22,51 @@ const hub = inject(platformKey)
 const devices=inject(deviceKey)
 const platform = hub?.current.value || 'codex'
 const labels = { codex: 'Codex', hermes: 'Hermes', deepseek: 'DeepSeek' }
-type Choice = Row & { last: boolean; platform: Platform; device?:string;host?:string }
-const choices = ref<Choice[]>([])
+const feed=inject(activityKey)
+type Choice = Row & { last: boolean; platform: Platform; device?:string;host?:string;session?:string;live?:ActivityRow }
+const local=ref<Choice[]>([])
+const all=ref(false)
+const query=ref('')
+const here=computed(()=>devices?.current.value?.id||'')
+const keyOf=(r:Choice)=>[r.device??here.value,r.platform,r.session||r.id].join(':')
+const progress=(r:ActivityRow)=>r.running||r.unreadReply||r.ended
+const live=computed(()=>(feed?.rows.value||[]).filter(r=>
+  r.device!==here.value||r.platform!==platform||r.id!==props.current))
+const count=computed(()=>live.value.filter(progress).length)
+watch(()=>props.ready&&feed?.rows.value.find(r=>r.ended&&r.device===here.value&&r.platform===platform&&r.id===props.current),
+  row=>{if(row)feed?.seen(row)},{immediate:true})
+const time=(v=0)=>v<1e12?v*1000:v
+function status(r:ActivityRow){
+  if(r.running)return (r.phase||'运行中')+(r.tools?' · '+r.tools+' 个工具':'')
+  return r.unreadReply?'新回复':r.ended?'已结束':''
+}
+const choices=computed(()=>{
+  if(!opened.value)return []
+  const map=new Map(local.value.map(r=>[keyOf(r),r]))
+  const sorted=live.value.slice().sort((a,b)=>time(b.updatedAt)-time(a.updatedAt))
+  for(const row of sorted){
+    const choice={...row,live:row,last:false}
+    const key=keyOf(choice)
+    choice.last=!!map.get(key)?.last
+    map.set(key,choice)
+  }
+  const rows=[...map.values()]
+  if(all.value){
+    const q=query.value.trim().toLowerCase()
+    return rows.filter(r=>[r.title,r.host,labels[r.platform],r.project].join(' ').toLowerCase().includes(q))
+  }
+  const active=(r:Choice)=>r.live?!!progress(r.live):!!r.running
+  const recent=rows.filter(r=>!active(r))
+  // Keep a shortcut to each connected device/platform even without a prior visit.
+  const seen=new Set<string>()
+  const shortcuts=recent.filter((r,i)=>{
+    const key=(r.device??here.value)+':'+r.platform
+    const keep=i<4||!seen.has(key)
+    seen.add(key)
+    return keep
+  })
+  return [...rows.filter(active),...shortcuts]
+})
 watch(() => props.ready && props.items.find(row => !row.sharedPin && row.id === props.current),
   (row, old) => { if (row && row.id !== (old && old.id)) visit(platform, row.id, row.title || '未命名会话') }, { immediate: true })
 const age = 7 * 24 * 3600_000
@@ -63,7 +108,7 @@ function shortlist() {
   const merged: Choice[] = []
   for (const v of acrossDevices()) {
     if (v.device!==undefined && devices) {
-      merged.push({id:v.alias,title:v.title,project:'',platform:v.platform,device:v.device,host:v.host,last:!merged.length})
+      merged.push({id:v.alias,session:v.id,title:v.title,project:'',platform:v.platform,device:v.device,host:v.host,last:!merged.length})
     } else if (v.platform === platform) {
       const id = v.id
       if (id && available.has(id)) {
@@ -71,7 +116,7 @@ function shortlist() {
         ids.delete(id)
       }
     } else if (hub && (v.platform === 'codex' || hub.installed.value.includes(v.platform))) {
-      merged.push({ id: v.alias, title: v.title, project: '', platform: v.platform, last: !merged.length })
+      merged.push({ id: v.alias, session:v.id, title: v.title, project: '', platform: v.platform, last: !merged.length })
     }
   }
   for (const id of ids) merged.push({ ...available.get(id)!, platform, last: !merged.length && id === last })
@@ -90,7 +135,7 @@ function position() {
   const over = bounds.top - top - 6
   el.style.maxWidth = Math.max(1, right - left) + 'px'
   above.value = below < el.scrollHeight + 2 && over > below
-  el.style.maxHeight = Math.max(1, above.value ? over : below) + 'px'
+  el.style.maxHeight = Math.max(1, Math.min(480,above.value ? over : below)) + 'px'
   el.style.left = Math.max(left, Math.min(right - el.offsetWidth, bounds.left - 4)) + 'px'
   el.style.top = (above.value ? Math.max(top, bounds.top - el.offsetHeight - 6) : bounds.bottom + 6) + 'px'
 }
@@ -102,7 +147,10 @@ function listeners(add: boolean) {
 }
 async function show() {
   if (props.disabled || opened.value) return
-  choices.value = shortlist()
+  local.value = shortlist()
+  all.value=false
+  query.value=''
+  feed?.focus(true)
   opened.value = true
   await nextTick()
   if (!opened.value || !dialog.value) return
@@ -114,9 +162,10 @@ async function show() {
   if (!el?.open) return
   const active = el.querySelector<HTMLButtonElement>('.quick-row[data-first="true"]')
   active?.focus({ preventScroll: true })
-  el.scrollTop = above.value ? el.scrollHeight : 0
+  el.scrollTop = 0
 }
 function close() {
+  if(opened.value)feed?.focus(false)
   opened.value = false
   listeners(false)
   if (dialog.value?.open) dialog.value.close()
@@ -125,14 +174,21 @@ function outside(e: MouseEvent) {
   const b = dialog.value?.getBoundingClientRect()
   if (b && (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom)) close()
 }
-function pick({id, platform: dest, device}: Choice) {
+function pick({id, platform: dest, device,live}: Choice) {
   if (!opened.value || props.disabled) return
   close()
+  if(live){
+    if(device===here.value&&dest===platform&&props.items.some(r=>r.id===id&&!r.sharedPin))emit('select',id)
+    else feed?.select(live)
+    return
+  }
   if(device!==undefined){devices?.jump(device,dest,id);return}
   if (dest !== platform) { hub?.choose(dest, id); return }
   if (id !== props.current && props.items.some(row => row.id === id && !row.sharedPin)) emit('select', id)
 }
 watch(() => props.current, close)
+watch([choices,()=>feed?.note.value],()=>{if(opened.value)void nextTick(position)})
+watch(()=>feed?.rows.value,()=>{if(opened.value)local.value=shortlist()})
 watch(() => props.disabled, disabled => { if (disabled) close() })
 onBeforeUnmount(close)
 </script>
@@ -141,17 +197,24 @@ onBeforeUnmount(close)
   <button type="button" class="quick-trigger" ref="trigger" aria-label="快速切换会话" title="快速切换会话"
     aria-haspopup="dialog" :aria-expanded="opened" :disabled="disabled" @click="show">
     <MessagesSquare :size="19" :stroke-width="1.8" aria-hidden="true" />
+    <span v-if="count" class="quick-count" role="status" :aria-label="count+' 条会话有进度'">{{ count>99?'99+':count }}</span>
   </button>
   <Teleport to="body">
     <dialog ref="dialog" class="quick-panel" aria-label="常用会话" @click.self="outside" @cancel.prevent="close">
-      <header>最近会话<button type="button" aria-label="关闭常用会话" @click="close"><X :size="16" /></button></header>
-      <div v-if="!choices.length" class="quick-empty">暂无其他会话</div>
-      <button v-for="row in (above ? [...choices].reverse() : choices)" :key="row.platform + row.id" type="button"
-        class="quick-row" :data-first="row.id === choices[0]?.id" :class="{ previous: row.last }" @click="pick(row)">
+      <header>{{ feed?'会话与进度':'最近会话' }}
+        <button v-if="feed" class="quick-filter" type="button" @click="all=!all;query='';dialog?.scrollTo(0,0)">{{ all?'返回常用':'全部会话' }}</button>
+        <button type="button" aria-label="关闭常用会话" @click="close"><X :size="16" /></button></header>
+      <input v-if="all" v-model="query" type="search" placeholder="搜索设备、平台、项目或会话" aria-label="搜索全部会话" />
+      <div v-if="!choices.length" class="quick-empty">{{ feed?.loading.value?'正在同步…':query?'没有匹配的会话':'暂无其他会话' }}</div>
+      <button v-for="(row,index) in choices" :key="keyOf(row)" type="button"
+        class="quick-row" :data-first="index===0" :class="{ previous: row.last }" @click="pick(row)">
         <CornerUpLeft v-if="row.last" :size="13" aria-label="上次" />
-        <span class="quick-name">{{ row.title || '未命名会话' }}</span>
-        <span class="quick-tag" :class="row.platform">{{row.host ? row.host + ' · ' : devices?.current.value ? 'Mac · ' : ''}}{{ labels[row.platform] }}</span>
+        <span class="quick-name">{{ row.title || '未命名会话' }}
+          <small v-if="row.live && (progress(row.live)||all)"><b v-if="progress(row.live)" :class="{running:row.running}">{{ status(row.live) }}</b>{{row.project?projectLabel(row.project):''}}</small>
+        </span>
+        <span class="quick-tag" :class="row.platform"><span v-if="row.host || devices?.current.value">{{ row.host || 'Mac' }}</span>{{ labels[row.platform] }}</span>
       </button>
+      <div v-if="feed?.note.value" class="quick-empty">{{feed.note.value}}</div>
     </dialog>
   </Teleport>
 </template>
@@ -163,15 +226,22 @@ button.quick-trigger {
 }
 .quick-trigger::before { content: ''; position: absolute; inset: 4px 3px; border-radius: 11px; background: var(--control); }
 .quick-trigger svg { position: relative; }
+.quick-count{position:absolute;top:0;right:-3px;background:var(--green);color:var(--base);border-radius:10px;padding:2px 5px;font-size:10px;font-weight:700;line-height:13px}
+.quick-panel .quick-filter{width:auto;margin-left:auto;padding:0 10px;color:var(--green);font-size:12px}
+.quick-panel input{box-sizing:border-box;width:100%;border:0;border-radius:10px;padding:10px 12px;color:inherit;background:var(--control);font-size:16px}
+.quick-empty{padding:9px 11px;font-size:12px;color:var(--muted)}
+.quick-name small{display:block;overflow:hidden;text-overflow:ellipsis;font-size:11px;color:var(--muted);margin-top:4px}
+.quick-name b{color:var(--green);margin-right:7px;font-weight:600}
+.quick-name .running:before{content:'';display:inline-block;width:6px;height:6px;background:currentColor;border-radius:50%;margin-right:4px;vertical-align:1px}
 .quick-trigger[aria-expanded=true]::before,.quick-trigger:active::before { background: var(--control-active); }
 .quick-panel {
-  position: fixed; inset: auto; margin: 0; width: min(290px, 86vw); padding: 5px;
+  position: fixed; inset: auto; margin: 0; width: min(365px, 92vw); padding: 5px;
   border: 1px solid var(--line); border-radius: 18px; box-sizing: border-box;
   background: var(--raised); color: var(--ink); box-shadow: 0 8px 36px #0a262625, 0 2px 7px #0a262611;
   overflow: auto; overscroll-behavior: contain;
 }
 .quick-panel::backdrop { background: rgba(10,28,26,.12); }
-.quick-panel header { padding: 0 0 0 11px; display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 12px; font-weight: 550; }
+.quick-panel header { position:sticky;top:-5px;background:var(--raised);padding: 0 0 0 11px; display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 12px; font-weight: 550; }
 .quick-panel button { display: flex; align-items: center; border: 0; background: transparent; color: inherit; touch-action: manipulation; }
 .quick-panel header button { width: 36px; height: 34px; justify-content: center; border-radius: 10px; }
 .quick-panel .quick-row { width: 100%; min-height: 44px; padding: 7px 11px; gap: 10px; border-radius: 12px; text-align: left; font-size: 14px; }
@@ -180,6 +250,9 @@ button.quick-trigger {
 .quick-project { color: var(--muted); font-size: 11px; max-width: 32%; }
 .quick-tag { max-width:49%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color: var(--green); font-size: 11px; font-weight: 550; border-radius: 7px; padding: 4px 7px; background: color-mix(in srgb,currentColor 8%,transparent); }
 .quick-tag.hermes { color: light-dark(#8a5218,#efbd82); }
+.quick-tag{display:flex;align-items:center;gap:4px}
+.quick-tag>span{overflow:hidden;text-overflow:ellipsis;font-weight:400}
+.quick-tag>span::after{content:' ·'}
 .quick-tag.deepseek { color: light-dark(#385ba9,#9bbafa); }
 .quick-panel .previous { background: var(--control-active); color: var(--green); }
 .quick-panel button:active { background: var(--control-hover); }

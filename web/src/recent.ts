@@ -8,7 +8,7 @@ let activeDevice = '', activeHost = 'Windows'
 export function changeDevice(id:string,name:string){
   if(activeDevice===id)return
   otherVisits.set(activeDevice,recent().filter(v=>!v.device).map(v=>({
-    alias:v.alias,platform:v.platform,title:v.title,at:v.at,device:activeDevice,host:activeHost
+    id:v.id,alias:v.alias,platform:v.platform,title:v.title,at:v.at,device:activeDevice,host:activeHost
   })).slice(0,5))
   otherVisits.delete(id)
   activeDevice=id;activeHost=name
@@ -38,6 +38,8 @@ function save(name: string, list: Visit[]) {
 }
 let remote: Visit[] = []
 let target = ''
+let exact: {platform:Platform;scope:string;id:string}|undefined
+export function aimThread(platform:Platform,scope:string,id:string){ exact={platform,scope,id} }
 let imported = false
 export function activate(platform: Platform, scope: string, consume = true) {
   if (!scope) return ''
@@ -48,6 +50,11 @@ export function activate(platform: Platform, scope: string, consume = true) {
   const cache = 'mobidesk:across:' + scope
   if (imported) { save(cache, remote); imported = false }
   else if (!remote.length) remote = read(cache)
+  if(consume && exact?.platform===platform){
+    const row=exact
+    exact=undefined
+    return row.scope===scope?row.id:''
+  }
   const id = consume && read(key).find(row => row.alias === target)?.id
   if (id) target = ''
   return id || ''
@@ -63,7 +70,7 @@ export function recent(): Visit[] {
   return [...Array.from(sources.values()).flatMap(read), ...remote.filter(v => !sources.has(v.platform))]
     .filter(valid).sort((a,b) => b.at - a.at)
 }
-export function aim(alias = '') { target = alias }
+export function aim(alias = '') { target = alias; exact=undefined }
 
 // Same private host, separate origins. Pass a one-use encrypted envelope on top-level
 // navigation. The fragment contains only fresh random key material, never thread data.

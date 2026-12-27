@@ -4,10 +4,13 @@ import { Check, Laptop, Monitor, RefreshCw, X, ChevronRight } from 'lucide-vue-n
 import OwnerShell from './OwnerShell.vue'
 import { deviceKey, deviceEntry, type Device, type DeviceRole } from './devices'
 import type { Platform } from './platform'
-import { aim, changeDevice, forgetDevice } from './recent'
+import { aim, aimThread, changeDevice, forgetDevice } from './recent'
+import { provideActivity, type ActivityRow } from './activity'
 
 const windows=document.documentElement.hasAttribute('data-windows')
 const current=ref<Device>()
+const jumpVersion=ref(0)
+const resetActivity=deviceEntry?provideActivity(windows,row=>void jump(row.device,row.platform,'',row)):undefined
 const initial=ref<Platform>()
 const restricted=ref(true)
 const panel=ref<HTMLDialogElement>()
@@ -26,11 +29,13 @@ if(deviceEntry&&windows){
     }
   }catch{}
 }
-function switchTo(p?:Device,platform?:Platform,alias=''){
+function switchTo(p?:Device,platform?:Platform,alias='',row?:ActivityRow){
   panel.value?.close()
   initial.value=platform
   changeDevice(p?.id||'',p?.name||'Windows')
   aim(alias)
+  if(row)aimThread(row.platform,row.scope,row.id)
+  if(platform)jumpVersion.value++
   current.value=p
   try{
     if(p)sessionStorage.setItem(remembered,JSON.stringify(p))
@@ -87,6 +92,7 @@ function connect(p:Device,role:DeviceRole){
       throw Error('无法确认设备授权，请刷新设备列表后重试。')
     }
     switchTo({...p,role:grant.role,until:grant.until})
+    resetActivity?.(p.id)
   })
 }
 function choose(p:Device){
@@ -98,26 +104,27 @@ function revoke(p:Device){
   void run(async()=>{
     await call('/forget',{id:p.id})
     reset();forgetDevice(p.id)
+    resetActivity?.(p.id)
     if(current.value?.id===p.id)switchTo()
     else await refresh()
   })
 }
-async function jump(id:string,platform:Platform,alias:string){
+async function jump(id:string,platform:Platform,alias:string,row?:ActivityRow){
   if(busy.value)return
-  if(!id){switchTo(undefined,platform,alias);return}
+  if(!id){switchTo(undefined,platform,alias,row);return}
   await run(async()=>{
     await refresh()
     if(!directConnect.value)throw Error('请先更新两台设备的执行端。')
-    const peer=peers.value.find(d=>d.id===id&&d.role&&d.online)
+    const peer=peers.value.find(d=>d.id===id&&d.role&&d.online&&Number(d.until)>Date.now()&&(platform==='codex'||d.role==='control'))
     if(!peer){forgetDevice(id);panel.value?.showModal();message.value='设备离线或授权已失效。';return}
-    switchTo(peer,platform,alias)
+    switchTo(peer,platform,alias,row)
   })
   if(message.value)panel.value?.showModal()
 }
 if(deviceEntry)provide(deviceKey,{current,restricted,open,jump})
 </script>
 <template>
-  <OwnerShell :key="current ? current.id+':'+current.role : 'local'" :device="current" :initial-platform="initial" @restricted="restricted=$event" @devices="open" @home="switchTo()" />
+  <OwnerShell :key="(current ? current.id+':'+current.role : 'local')+':'+jumpVersion" :device="current" :initial-platform="initial" @restricted="restricted=$event" @devices="open" @home="switchTo()" />
   <dialog ref="panel" class="devices" aria-label="设备管理" @close="reset" @cancel="busy&&$event.preventDefault()" @click.self="!busy&&panel?.close()">
     <div>
       <header><strong>设备管理</strong><button aria-label="刷新设备" :disabled="busy" @click="run(refresh)"><RefreshCw :size="17"/></button><button aria-label="关闭设备管理" :disabled="busy" @click="panel?.close()"><X :size="19"/></button></header>

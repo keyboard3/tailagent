@@ -56,7 +56,7 @@ export function createCompanion({host,identify=createServeIdentity(host),platfor
         }
         try{data=JSON.parse(Buffer.concat(chunks).toString('utf8'))}catch{return json(400,{message:'请求格式错误。'})}
         if(!data||typeof data!=='object'||Array.isArray(data)||!(match[2]?sessionActions:actions).has(data.action))return deny()
-      }else if(match[1]&&!match[2])return deny()
+      }
       json(200,await platforms.request(path.slice(4),data,who.key))
     }catch(e){
       if(e.publicMessage)return json(e.statusCode,{message:e.publicMessage})

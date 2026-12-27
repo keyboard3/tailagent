@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { editsAt } from './thread'
 import PlatformMenu from './PlatformMenu.vue'
 import { useProjectPreview } from './projectPreview'
 import { composerKeys, useSlowSend } from './composer'
@@ -672,12 +673,12 @@ function refreshActivity() {
   void readDetail(true)
 }
 watch(() => props.activityRevision, () => {
-  if (direct && !document.hidden) refreshActivity()
+  if (!document.hidden) refreshActivity()
 })
 
 const unreadTarget = computed(() => {
   const reply = detail.value?.unreadReply
-  if (!direct || !reply || props.busy || syncError.value || (isNarrow.value && drawerOpen.value)) return
+  if (!reply || props.busy || syncError.value || (isNarrow.value && drawerOpen.value)) return
   if (!currentActivity.value && selected.value && !sameReply(selected.value.unreadReply, reply)) return
   const turn = detail.value?.turns.find(t => t.id === reply.turnId)
   const item = turn?.items.find(i => i.id === reply.itemId)
@@ -888,7 +889,10 @@ onBeforeUnmount(() => {
           </button>
         </section>
       </nav>
-      <PhoneAccount :last-send="lastSend" :api="api" :visible="!isNarrow || drawerOpen" />
+      <PhoneAccount :last-send="lastSend" :api="api" :visible="!isNarrow || drawerOpen" :thread="selectedId" :host="host">
+        <QuickSwitch :items="threads" :current="selectedId" :previous="previousId" :storage="storageKey('quick')"
+          :ready="!!detail" :disabled="busy || !!action || checking || !!listError" @select="select" />
+      </PhoneAccount>
     </aside>
 
     <main class="phone-main" :aria-label="selected ? titleOf(selected) : undefined" :inert="isNarrow && drawerOpen">
@@ -917,7 +921,9 @@ onBeforeUnmount(() => {
               <MessageSquare :size="25" aria-hidden="true" /><p>这段会话还没有可见消息。</p>
             </div>
             <section v-for="turn in renderedTurns" :key="turn.id" class="phone-turn">
-              <article v-for="item in turn.items" :key="item.id" class="phone-message" :data-message="item.id"
+              <ChangePreview v-if="editsAt(turn,null)" :edits="editsAt(turn,null)!" />
+              <template v-for="item in turn.items" :key="item.id">
+              <article class="phone-message" :data-message="item.id"
                 :data-unread-reply="unreadTarget?.turnId === turn.id && unreadTarget?.itemId === item.id ? '' : undefined"
                 :class="['phone-message--' + item.kind, { 'phone-streaming': activeMessage?.id === item.id }]">
                 <p v-if="item.automation" class="phone-byline">自动化提醒</p>
@@ -944,7 +950,8 @@ onBeforeUnmount(() => {
                   <li v-for="(file, index) in item.files" :key="index" class="sent-file"><FileText :size="15" />{{ file }}</li>
                 </ul>
               </article>
-              <ChangePreview v-if="turn.edits" :edits="turn.edits" />
+              <ChangePreview v-if="editsAt(turn,item.id)" :edits="editsAt(turn,item.id)!" />
+              </template>
               <ToolActivity v-if="turn.activity?.total" :activity="turn.activity" />
               <p v-if="turn.status === 'completed' && turn.id === detail?.turns.at(-1)?.id && !pending && !activeId && !turn.items.some(i => i.questions?.length)" class="phone-finished">
                 <Check :size="14" /> 已完成
@@ -1017,7 +1024,7 @@ onBeforeUnmount(() => {
                   v-on="sendKeys" @input="rememberDraft(($event.target as HTMLTextAreaElement).value)"></textarea>
               </OwnerAttachments>
               <div class="phone-tools">
-                <QuickSwitch v-if="isNarrow" :items="threads" :current="selectedId" :previous="previousId"
+                <QuickSwitch v-if="isNarrow && !drawerOpen" :items="threads" :current="selectedId" :previous="previousId"
                   :storage="storageKey('quick')" :ready="!!detail" :disabled="busy || !!action || checking || !!listError"
                   @select="select" />
                 <PhonePicker :models="models" :model="detail?.settings?.model ?? ''"
