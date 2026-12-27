@@ -3,13 +3,13 @@ import assert from 'node:assert/strict'
 import {createOwnerMode} from '../src/owner-mode.mjs'
 
 function fixture(platform='win32'){
-  const f={now:0,running:true,reopened:0,account:{userId:'a',accountId:'b',sessionId:'c'}}
-  const desktop={local:true},phone={local:false,setTicket(v){this.token=v}}
+  const f={running:true,reopened:0,account:{userId:'a',accountId:'b',sessionId:'c'}}
+  const desktop={local:true},phone={local:false,principal:{key:'owner',recheck:async()=>true},setTicket(v){this.token=v}}
   const owner=createOwnerMode({
     host:{platform,inspect:async()=>({running:f.running,executable:'fake'}),
       requestQuit:async()=>({reason:'wait'}),owners:async()=>[],reopen:async()=>{f.reopened++}},
     gateway:{checkHandoff(){if(f.pending)throw Error('pending')},ownerIdentity:async()=>f.account},
-    verify:async()=>f.account,now:()=>f.now,
+    verify:async()=>f.account,
     makeClient:opts=>f.client={alive:true,start:async()=>{},async close(){this.alive=false;opts.onExit()}},
     platforms:{busy:()=>false,close:async()=>{},request:async(path,data,principal)=>({principal})},
     makeSession:()=>({loaded:new Set(),active:new Map(),get activityRevision(){return f.revision},
@@ -19,29 +19,28 @@ function fixture(platform='win32'){
   })
   const status=(ctx=phone)=>owner.request('/status',undefined,ctx)
   const post=async(path,body={},ctx=phone)=>owner.request(path,{generation:(await status(ctx)).generation,...body},ctx)
-  const code=async()=>(await post('/code',{},desktop)).code
-  const pair=async()=>post('/pair',{code:await code()})
-  return Object.assign(f,{owner,status,post,code,pair,desktop,phone})
+  const claim=async()=>post('/claim')
+  return Object.assign(f,{owner,status,post,claim,desktop,phone})
 }
 
-test('only local code generation, expiry, one use and revocation',async()=>{
+test('a claim requires a verified identity and a current generation and can be revoked',async()=>{
   const f=fixture()
-  await assert.rejects(f.post('/code'),{statusCode:403})
-  const expired=await f.code()
-  f.now+=300001
-  await assert.rejects(f.post('/pair',{code:expired}),{statusCode:403})
-  const code=await f.code()
-  await f.post('/pair',{code})
-  await assert.rejects(f.post('/pair',{code}),{statusCode:403})
+  await assert.rejects(f.post('/claim',{},{}),{statusCode:403})
+  const {generation}=await f.status()
+  await f.claim()
+  await assert.rejects(f.post('/claim',{generation}),{statusCode:409})
   assert.equal((await f.status()).paired,true)
+  assert.equal((await f.status()).claimed,true)
+  await assert.rejects(f.post('/unpair',{},{token:f.phone.token}),{statusCode:403})
   await f.post('/unpair',{},f.desktop)
   assert.equal((await f.status()).paired,false)
+  assert.equal((await f.status()).claimed,false)
   await assert.rejects(f.post('/take'),{statusCode:403})
 })
 
 for(const platform of ['win32','darwin'])test(platform+' handoff blocks old writers and rejects old generations',async()=>{
   const f=fixture(platform)
-  await f.pair()
+  await f.claim()
   const release=f.owner.legacy({method:'POST'})
   await assert.rejects(f.post('/take'),{statusCode:409})
   release()
@@ -72,7 +71,7 @@ for(const platform of ['win32','darwin'])test(platform+' handoff blocks old writ
   f.account={...f.account,userId:'other'}
   await assert.rejects(f.post('/take'),/账号/)
   assert.equal(f.client.alive,false)
-  await f.pair()
+  await f.claim()
   await f.post('/take')
   assert.equal(f.owner.mode,'phone')
   await f.post('/release',{},f.desktop)
@@ -162,9 +161,9 @@ test('a delegated browser cannot use direct workspace access after revocation',a
   await assert.rejects(handle('/threads',undefined,peer),{statusCode:403})
 })
 
-test('account change while waiting requires a new pairing',async()=>{
+test('account change while waiting requires a new claim',async()=>{
   const f=fixture()
-  await f.pair()
+  await f.claim()
   await f.post('/take')
   f.running=false
   f.account={...f.account,sessionId:'other'}
@@ -173,6 +172,9 @@ test('account change while waiting requires a new pairing',async()=>{
   await f.post('/cancel')
   await assert.rejects(f.post('/take'),/账号/)
   assert.equal(f.owner.mode,'desktop')
+  await f.claim()
+  await f.post('/take')
+  assert.equal(f.owner.mode,'phone')
 })
 
 test('maintenance waits for desktop writes, reservations and phone turns, keeping a busy session usable',async()=>{
@@ -185,7 +187,7 @@ test('maintenance waits for desktop writes, reservations and phone turns, keepin
   await assert.rejects(drain())
   f.pending=false
   f.running=false
-  await f.pair()
+  await f.claim()
   await f.post('/take')
   f.active=true
   await assert.rejects(drain())

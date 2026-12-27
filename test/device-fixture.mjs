@@ -108,17 +108,17 @@ export async function fixture(){
     }
     await local.sync()
   }
-  async function start(){
-    const result=await win.call('/devices/start',{id:mac.id})
-    assert.equal(result.code,200)
-    assert.match(result.cookie,/Secure; HttpOnly; SameSite=Strict/)
-    const ticket=win.cookie?.split('; ').find(v=>v.startsWith('__Secure-mobidesk-owner='))
-    win.cookie=[ticket,result.cookie.split(';')[0]].filter(Boolean).join('; ')
-    return result.data.code
+  async function connect(role='read',extra={}){
+    const result=await win.call('/devices/connect',{id:mac.id,role},extra)
+    if(result.code===200){
+      assert.match(result.cookie,/Secure; HttpOnly; SameSite=Strict/)
+      const ticket=win.cookie?.split('; ').find(v=>v.startsWith('__Secure-mobidesk-owner='))
+      win.cookie=[ticket,result.cookie.split(';')[0]].filter(Boolean).join('; ')
+    }
+    return result
   }
-  const share=(code,role='read')=>mac.call('/devices/share',{id:win.id,code,role})
   const via=(path,data,extra={},live=false)=>win.call('/via/'+mac.id+path,data,{'X-Owner-Generation':mac.generation,...extra},live)
-  return {mac,win,start,share,via,advance(ms){time+=ms},async close(){
+  return {mac,win,connect,via,advance(ms){time+=ms},async close(){
     for(const local of [win,mac]){
       local.server.close()
       local.server.closeAllConnections()

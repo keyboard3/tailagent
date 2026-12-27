@@ -272,7 +272,7 @@ onBeforeUnmount(() => { open = false; stopPolling() })
           <h3>{{ actionLabels[confirmation.action] }}</h3>
           <p v-if="confirmation.revision">目标版本 <code>{{ shortVersion(confirmation.revision) }}</code></p>
           <p v-if="confirmation.action === 'cancel'">当前任务继续运行，本次维护会停止等待。</p>
-          <p v-else>当前任务结束后，Relay 会重启。重启会重置主控状态和设备配对。此浏览器中已保存的文字草稿会保留，不会自动重发。待发附件可能需要重新添加。</p>
+          <p v-else>当前任务结束后，Relay 会重启。重启会重置主控状态和设备授权。此浏览器中已保存的文字草稿会保留，不会自动重发。待发附件可能需要重新添加。</p>
           <p v-if="!confirmedActionAvailable">状态已变化，请返回后重新选择操作。</p>
           <div class="update-actions">
             <button ref="backButton" type="button" @click="confirmation = undefined">返回</button>

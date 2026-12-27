@@ -89,9 +89,8 @@ test('replacing and crashing the Web process preserves owner, pending write and 
   };
   const readStatus=async()=> (await api('/status')).json();
   const desktop=await readStatus();
-  const {code}=await (await api('/code',{generation:desktop.generation})).json();
-  const paired=await api('/pair',{generation:desktop.generation,code});
-  cookie=paired.headers.get('set-cookie').split(';')[0];
+  const claim=await api('/claim',{generation:desktop.generation});
+  cookie=claim.headers.get('set-cookie').split(';')[0];
   await api('/take',{generation:(await readStatus()).generation});
   const before=await readStatus();
   assert.equal(before.mode,'phone');

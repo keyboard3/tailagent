@@ -12,7 +12,10 @@ try{
   const {win,mac}=f
   await win.take()
   await mac.take()
-  const errors=[],live=[]
+  // The phone enters the same-account workspace without the browser that took control.
+  win.cookie=''
+  mac.cookie=''
+  const errors=[],live=[],deviceCalls=[]
   async function open(local){
     const page=await browser.newPage({viewport:{width:360,height:780},isMobile:true,hasTouch:true})
     page.setDefaultTimeout(6000)
@@ -32,7 +35,11 @@ try{
         live.push(path)
         return r.fulfill({status:404})
       }
-      const answer=await local.call(path.slice('/api/owner'.length),req.postDataJSON(),
+      const body=req.postDataJSON()
+      if(path==='/api/owner/devices/connect'||path==='/api/owner/devices/forget'){
+        deviceCalls.push({local:local.name,path,body})
+      }
+      const answer=await local.call(path.slice('/api/owner'.length),body,
         {'X-Owner-Generation':req.headers()['x-owner-generation']||''})
       if(answer.cookie)local.cookie+='; '+answer.cookie.split(';')[0]
       await r.fulfill({json:answer.data,status:answer.code})
@@ -55,16 +62,16 @@ try{
   await button(w,'最近会话').tap()
   await menu(w,'设备管理')
   await w.locator('.device').filter({hasText:'MacBook'}).tap()
-  await w.locator('output').filter({hasText:/^\d{8}$/}).waitFor()
-  const code=await w.locator('.devices output').innerText()
-  await menu(m,'设备管理')
-  await m.locator('.device').filter({hasText:'Windows'}).tap()
-  await m.getByLabel('主端配对码').fill(code)
-  await m.getByLabel('允许控制这台 Mac').check()
-  await button(m,'确认控制授权').tap()
-  await button(m,'撤销授权').waitFor()
-  await button(w,'刷新设备').tap()
-  await w.locator('.device').filter({hasText:'允许控制'}).tap()
+  await w.locator('.library .row').first().tap()
+  await w.getByText('MacBook 正文',{exact:true}).waitFor()
+  assert.equal(await w.locator('textarea').count(),0)
+  assert.equal(await button(w,'接管 Mac').count(),0)
+
+  await menu(w,'设备管理')
+  await button(w,'允许控制').tap()
+  await w.getByText('查看会话、发送消息、更改模型、处理审批和管理项目',{exact:true}).waitFor()
+  assert.deepEqual(deviceCalls,[{local:'Windows',path:'/api/owner/devices/connect',body:{id:mac.id,role:'read'}}])
+  await button(w,'确认控制授权').tap()
   await w.locator('.phone-thread').filter({hasText:'MacBook 会话'}).tap()
   await w.getByText('MacBook 正文',{exact:true}).waitFor()
   assert.equal(await draft.inputValue(),'')
@@ -82,29 +89,30 @@ try{
   await w.getByText('MacBook Hermes 正文',{exact:true}).waitFor()
   await checkReports(w)
   assert.ok(live.some(path=>path.startsWith('/api/owner/via/'+mac.id+'/threads/')))
+  await menu(m,'设备管理')
   await button(m,'撤销授权').tap()
+  await m.getByText('在线 · 未连接',{exact:true}).waitFor()
   await w.reload()
   await button(w,'返回 Windows').tap()
   await w.getByText('Windows 正文',{exact:true}).waitFor()
-  // After revocation, pair again with the default read-only permission.
+  // A new click after revocation only enables read access.
   await button(w,'最近会话').tap()
   await menu(w,'设备管理')
   await w.locator('.device').filter({hasText:'MacBook'}).tap()
-  await w.locator('.devices output').filter({hasText:/^\d{8}$/}).waitFor()
-  await m.locator('.device').filter({hasText:'Windows'}).tap()
-  await m.getByLabel('主端配对码').fill(await w.locator('.devices output').innerText())
-  await button(m,'确认只读授权').tap()
-  await button(m,'撤销授权').waitFor()
-  await button(w,'刷新设备').tap()
-  await w.locator('.device').filter({hasText:'只读'}).tap()
   await w.locator('.library .row').first().tap()
   await w.getByText('MacBook 正文',{exact:true}).waitFor()
   assert.equal(await w.locator('textarea').count(),0)
   assert.equal(await button(w,'接管 Mac').count(),0)
+  assert.deepEqual(deviceCalls,[
+    {local:'Windows',path:'/api/owner/devices/connect',body:{id:mac.id,role:'read'}},
+    {local:'Windows',path:'/api/owner/devices/connect',body:{id:mac.id,role:'control'}},
+    {local:'MacBook',path:'/api/owner/devices/forget',body:{id:win.id}},
+    {local:'Windows',path:'/api/owner/devices/connect',body:{id:mac.id,role:'read'}}
+  ])
   assert.deepEqual(win.actions,[])
   assert.deepEqual(mac.actions,[])
   assert.deepEqual(errors,[])
-  console.log('PASS mobile pairing, same thread ID, isolated drafts, quick switch, Mac Hermes, revoke, return and read-only pairing')
+  console.log('PASS mobile direct read access, explicit control, isolated drafts, quick switch, Mac Hermes, revoke and return')
 }finally{
   await browser.close()
   await f.close()

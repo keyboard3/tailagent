@@ -1,7 +1,8 @@
 import type { InjectionKey, Ref } from 'vue'
 import type { Platform } from './platform'
 
-export type Device = { id:string; name:string; os:'Windows'|'Mac'; online:boolean; role?:'read'|'control'; until?:number }
+export type DeviceRole = 'read' | 'control'
+export type Device = { id:string; name:string; os:'Windows'|'Mac'; online:boolean; role?:DeviceRole; until?:number }
 export type DeviceHub = {
   current: Ref<Device | undefined>
   restricted: Ref<boolean>

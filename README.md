@@ -19,14 +19,14 @@ Same sample conversation, text size and starting point. In Edge touch emulation 
 - Browse projects and pinned threads, read Markdown, Mermaid diagrams and images, and add the web app to your home screen.
 - During Web control, running threads (spinner) and unread replies (dot) appear above pinned threads, in that order. A thread returns to its usual position when the new reply comes into view. Direct browsers on the same Relay share read status until handback or restart.
 - On supported Windows setups, take control from the sidebar, create a thread, choose a model, steer or interrupt a running task, then hand control back. See the [Windows guide](WINDOWS.md).
-- Open the local address on the host or use a verified browser on the same Tailscale account. Click **接管电脑** once to wait for idle tasks and hand control to the Web workspace. No code is needed. These browsers can then read and write together. Other local users may also have access. Use a trusted personal computer. Cross-host pairing remains separate.
+- Open the local address on the host or use a verified browser on the same Tailscale account. Click **接管电脑** once to wait for idle tasks and hand control to the Web workspace. These browsers can then read and write together. Other local users may also have access. Use a trusted personal computer. Only enable remote control for trusted devices on your personal account.
 - Start or steer a conversation with images and files on the host’s direct page. Clicking a suggestion sends it immediately, including suggestions to push code or deploy. Selecting the last answer sends all choices together. For typed answers, click Submit answers. These actions preserve your draft. Tool approvals remain separate.
 
 ## Local platform switching (experimental)
 
 On phones, the lower-left switcher shows up to four conversations with platform labels. Recent visits in this tab take priority for 30 minutes. Remaining slots show local suggestions. Drafts and reading positions stay separate.
 
-**Experimental Windows primary and Mac secondary.** Run the updated Relay on both computers. Open the platform menu on the Windows private HTTPS endpoint (10443), select Device Management (设备管理) and choose the Mac. Enter the code on the Mac's 10443 page. Read-only access is the default. Only grant control to a trusted browser. See [pairing and revocation](docs/devices.md).
+**Experimental Windows primary and Mac secondary.** Run the updated Relay on both computers. Open the platform menu on the Windows private HTTPS endpoint (10443), select Device Management (设备管理) and choose the Mac. Select the device to read its conversations. For write access, choose **允许控制** and confirm on the same page. Both Relays must be up to date and reachable via private HTTPS in both directions. See [access and revocation](docs/devices.md).
 
 ### Projects and change previews
 

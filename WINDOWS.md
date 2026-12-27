@@ -2,9 +2,9 @@
 
 ## Web 接管与交还
 
-默认由电脑主控。本机浏览器（127.0.0.1 或 localhost）和经验证的同账号 Tailscale 浏览器点一次「接管电脑」即可开始交接，无需配对码。交接会等当前任务完成并正常退出桌面 Codex。通过 Windows 网页控制另一台 Mac 仍须单独授权。若无法确认空闲状态，请在「查看交接」中检查进度。不要强制结束进程或删除锁。
+默认由电脑主控。本机浏览器（127.0.0.1 或 localhost）和经验证的同账号 Tailscale 浏览器点一次「接管电脑」即可开始交接。交接会等当前任务完成并正常退出桌面 Codex。通过 Windows 网页控制另一台 Mac 仍须单独授权。若无法确认空闲状态，请在「查看交接」中检查进度。不要强制结束进程或删除锁。
 
-Web 主控期间，本机回环入口和同一 Tailscale 账号下已验证的浏览器可共享读写会话。其他本机用户也可能访问，因此只在可信个人电脑上启用。跨主机配对仍需单独授权。新建会话、发送消息和追加指令支持图片或文件，附件需要从目标主机的直接入口上传。点选建议立即发送，包括提交、推送和部署。多题问答选完后一起发送，有自填内容时点「提交回答」。这些操作会保留当前草稿。工具审批单独处理。任务结束后点「交还电脑」并确认，所有浏览器都会退出 Web 主控。
+Web 主控期间，本机回环入口和同一 Tailscale 账号下已验证的浏览器可共享读写会话。其他本机用户也可能访问，因此只在可信个人电脑上启用。跨主机控制需在 Windows 私网页面确认。新建会话、发送消息和追加指令支持图片或文件，附件需要从目标主机的直接入口上传。点选建议立即发送，包括提交、推送和部署。多题问答选完后一起发送，有自填内容时点「提交回答」。这些操作会保留当前草稿。工具审批单独处理。任务结束后点「交还电脑」并确认，所有浏览器都会退出 Web 主控。
 
 ## Optional Windows supervisor
 
@@ -27,7 +27,7 @@ node scripts/supervisor.mjs cancel
 node scripts/supervisor.mjs stop
 ```
 
-Use `status` to check completion. Restart and stop wait for active work, handoffs and writes to finish. Use `cancel` while the request is waiting. Planned restarts close the managed child before starting a new one. A restart resets in-memory control and pairing. Recheck control and conversation history before submitting anything again. Crash recovery has a bounded retry count and does not replay messages. The supervisor itself does not register a Windows task.
+Use `status` to check completion. Restart and stop wait for active work, handoffs and writes to finish. Use `cancel` while the request is waiting. Planned restarts close the managed child before starting a new one. A restart resets in-memory control and device grants. Recheck control and conversation history before submitting anything again. Crash recovery has a bounded retry count and does not replay messages. The supervisor itself does not register a Windows task.
 
 For a one-time migration, add `--standby` to the start command while a legacy Relay still holds port 4327. The supervisor waits for that instance to exit on its own. Finishing a chat alone does not free the port. In standby, `stop` only stops the waiting supervisor.
 

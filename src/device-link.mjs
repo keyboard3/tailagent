@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto'
 import {readSelf} from './owner-identity.mjs'
 
 export const failure=(message,statusCode=409)=>Object.assign(Error(message),{publicMessage:message,statusCode})
-export function ensure(value,message='设备未授权，请重新配对。',status=403){
+export function ensure(value,message='设备授权无效，请重新选择设备。',status=403){
   if(!value)throw failure(message,status)
 }
 export const deviceId=node=>createHash('sha256').update(node.ID).digest('base64url')
@@ -40,12 +40,12 @@ export function tailnetDirectory(host,read=readSelf,now=Date.now){
 // Serve hostname, while the socket connects to the current node's private IP.
 export function exchange(peer,operation,envelope,{stream,signal,transport=request}={}){
   ensure(peer?.online,'设备已离线，请稍后重新连接。',503)
-  ensure(['accept','invoke'].includes(operation))
+  ensure(['authorize','confirm','invoke','revoke'].includes(operation))
   const body=Buffer.from(JSON.stringify(envelope))
   ensure(body.length<=420000,'请求过大。',413)
   const host=peer.dns+':10443'
   return new Promise((resolve,reject)=>{
-    const offline=()=>failure('无法连接副端，请检查设备、版本和配对状态。提交结果不明时请勿重发。',503)
+    const offline=()=>failure('无法连接对方设备，请核对两端版本和网络。提交结果不明时请勿重发。',503)
     const req=transport({hostname:peer.ip,servername:peer.dns,agent:false,port:10443,method:'POST',signal,
       path:'/api/owner/devices/'+operation,headers:{Host:host,Origin:'https://'+host,'X-Mobile-Request':'1',
         'X-MobiDesk-Link':'1','Content-Type':'application/json','Content-Length':body.length}},async res=>{
@@ -68,13 +68,13 @@ export function exchange(peer,operation,envelope,{stream,signal,transport=reques
           chunks.push(chunk)
         }
         const value=JSON.parse(Buffer.concat(chunks).toString('utf8'))
-        if(res.statusCode!==200)throw failure(res.statusCode===404?'副端未升级或会话已不可用。':
+        if(res.statusCode!==200)throw failure(operation!=='invoke'&&[403,404].includes(res.statusCode)?'对方未接受连接，请确认两台电脑的 Relay 都已更新并重启。':res.statusCode===404?'副端未升级或会话已不可用。':
           typeof value?.message==='string'?value.message.slice(0,180):'副端未确认请求。',res.statusCode>=400?res.statusCode:502)
         ensure(value&&typeof value==='object','副端响应无效。',502)
         resolve(value)
       }catch(e){res.destroy();reject(e.publicMessage?e:offline())}
     })
-    req.setTimeout(stream?35000:envelope.path==='/status'?6500:60000,()=>req.destroy(offline()))
+    req.setTimeout(operation!=='invoke'?15000:stream?35000:envelope.path==='/status'?6500:60000,()=>req.destroy(offline()))
     req.on('error',()=>reject(offline()))
     req.end(body)
   })

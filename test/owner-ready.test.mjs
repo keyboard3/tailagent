@@ -32,8 +32,7 @@ async function fixture({platform='win32',hostReopen,gateway={},session={},timeou
   const status=()=>owner.request('/status',undefined,ctx)
   const transition=async(path,data={})=>owner.request(path,{generation:(await status()).generation,...data},ctx)
   const request=async(path,data)=>owner.request(path,data,{...ctx,generation:(await status()).generation})
-  const {code}=await transition('/code')
-  await transition('/pair',{code})
+  await transition('/claim')
   await transition('/take')
   return {owner,state,status,transition,request,ctx}
 }

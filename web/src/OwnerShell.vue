@@ -27,7 +27,7 @@ type Action = 'take'|'cancel'|'release'
 type ActionResult = {message?:string; ready?:boolean; sameAccount?:boolean; desktopScope?:string}
 const windows = !device&&document.documentElement.hasAttribute('data-windows')
 const state=ref<Status>()
-if(!device)watch(state,s=>emit('restricted',!s||(!s.paired&&s.mode!=='desktop')),{immediate:true})
+if(!device)watch(state,s=>emit('restricted',!s||(!s.paired&&s.mode!=='desktop'&&!(s.workspace&&s.trusted))),{immediate:true})
 function canEnterWorkspace(status?:Status){
   if(status?.mode!=='phone'||!status.scope||status.role==='read')return false
   if(device)return status.delegated===true&&status.role==='control'

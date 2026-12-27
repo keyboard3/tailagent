@@ -73,6 +73,11 @@ test('HTTP claim requires authenticated Serve, exact Origin, generation and requ
     const denied=await call('claim',fault,body)
     assert.equal(denied.code,403);assert.equal(denied.headers['set-cookie'],undefined)
   }
+  for(const path of ['code','pair']){
+    const removed=await call(path,{},body)
+    assert.equal(removed.code,403)
+    assert.equal(removed.headers['set-cookie'],undefined)
+  }
   const claim=await call('claim',{},body)
   const cookie=claim.headers['set-cookie'][0]
   assert.match(cookie,/HttpOnly; SameSite=Strict; Path=\/api\/owner\/; Max-Age=\d+; Secure/)
@@ -186,16 +191,15 @@ test('a direct claim permits automatic takeover and retry only from the local br
   await f.take();await f.until('phone')
   assert.equal(f.quits,1);assert.equal(f.launches,1)
 })
-test('an old manual pairing cannot trigger an automatic desktop exit',async t=>{
+test('an unverified browser cannot take over manually or automatically',async t=>{
   const f=create(t)
-  const pin=await f.post('/code',{},{local:true})
   delete f.ctx.principal
-  await f.post('/pair',pin)
   await assert.rejects(f.take(),{statusCode:403})
+  await assert.rejects(f.post('/take'),{statusCode:403})
   await assert.rejects(f.post('/take',{automatic:true},{...f.ctx,local:true}),{statusCode:403})
   await assert.rejects(f.post('/take',{automatic:true},{...f.ctx,principal:{key:'trusted'}}),{statusCode:403})
-  await f.post('/take');assert.equal(f.quits,0)
-  assert.equal(f.owner.mode,'waiting')
+  assert.equal(f.quits,0)
+  assert.equal(f.owner.mode,'desktop')
 })
 for(const [field,value] of [['valid',false],['instance','new'],['user','other'],['clock',600001]]){
  test('rejects changes during waiting: '+field,async t=>{

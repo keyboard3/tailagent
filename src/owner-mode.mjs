@@ -1,4 +1,4 @@
-import {randomBytes,randomInt,randomUUID,timingSafeEqual} from 'node:crypto'
+import {randomBytes,randomUUID,timingSafeEqual} from 'node:crypto'
 import {homedir} from 'node:os'
 import {readdir} from 'node:fs/promises'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -40,13 +40,13 @@ const userEnv=()=>Object.fromEntries(Object.entries(process.env).filter(([k])=>
 export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=createOwnerClient,
     verify=identity,makeSession=createOwnerSession,now=Date.now,env=userEnv(),cwd=homedir(),handoff={},
     receipts=checkReceipts,releaseReadiness={},platforms=createPlatforms()}={}){
-  let mode='desktop',generation=randomUUID(),session,client,scope='',ticket,pin,bound
+  let mode='desktop',generation=randomUUID(),session,client,scope='',ticket,bound
   let principalKey,job,localClaim=false
   let transitioning=false,activeCalls=0,legacyWrites=0,closing=false,creating=false
   const listeners=new Set(),writing=new Set()
   const change=next=>{mode=next;generation=randomUUID()}
   const paired=ctx=>eq(ctx.token,ticket)&&(!localClaim||ctx.local===true)&&(!principalKey||eq(principalKey,ctx.principal?.key))
-  // A device grant never exposes, replaces or becomes the browser's pairing ticket.
+  // A device grant is independent of the browser's owner ticket.
   const delegates=new WeakSet()
   const delegated=ctx=>delegates.has(ctx)&&ctx.valid()
   const authorized=ctx=>paired(ctx)||delegated(ctx)
@@ -187,13 +187,13 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
       await client.start()
       const account=await verify(client)
       scope=accountKey(account)
-      check(!expected||expected===scope,'电脑登录账号已改变，请取消交接并重新配对。')
+      check(!expected||expected===scope,'电脑登录账号已改变，请取消交接并重新申请接管。')
       bound=scope
       session=makeSession({client,account,host,verify})
       await session.list()
       const after=await host.inspect()
       check(client.alive&&!after.running&&info.executable===after.executable,'电脑端已经重新打开或安装发生变化，未接管。')
-      pin=undefined;job=undefined;change('phone')
+      job=undefined;change('phone')
       return {mode:'phone'}
     }catch(err){
       try{await stopOwner()}catch{job=undefined;change('blocked');throw Object.assign(problem('后台仍在释放，请先核对。'),{hold:true})}
@@ -204,31 +204,20 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
     const {local,principal}=ctx
     check(!transitioning&&!closing,'另一项交接正在进行，请稍后核对。')
     check(body?.generation===generation,'控制状态已变化，请刷新后重试。')
-    if(path==='/code'){
-      check(local&&mode==='desktop','请在本机页面生成配对码。',403)
-      pin={value:String(randomInt(10000000,100000000)),until:now()+300000,tries:5}
-      return {code:pin.value}
-    }
-    if(path==='/pair'||path==='/claim'){
-      if(path==='/claim'){
-        check(mode==='desktop'&&(local===true||principal?.key),'仅限本机或已验证的 Tailscale 账号。',403)
-      }else{
-        check(mode==='desktop'&&pin&&pin.until>now()&&pin.tries>0,'配对码已失效，请在电脑重新生成。',403)
-        pin.tries--
-        check(typeof body.code==='string'&&/^\d{8}$/.test(body.code)&&eq(body.code,pin.value),'配对码不正确。',403)
-      }
-      localClaim=path==='/claim'&&local===true
-      principalKey=path==='/claim'&&!localClaim?principal.key:undefined
-      pin=undefined;ticket=opaque();bound=undefined;change('desktop')
+    if(path==='/claim'){
+      check(mode==='desktop'&&(local===true||principal?.key),'仅限本机或已验证的 Tailscale 账号。',403)
+      localClaim=local===true
+      principalKey=localClaim?undefined:principal.key
+      ticket=opaque();bound=undefined;change('desktop')
       ctx.setTicket(ticket)
       return {paired:true}
     }
     if(path==='/unpair'){
       check(mode==='desktop'&&(local||paired(ctx)),'请先交还控制权。',403)
-      pin=undefined;ticket=undefined;bound=undefined;principalKey=undefined;localClaim=false;change('desktop')
+      ticket=undefined;bound=undefined;principalKey=undefined;localClaim=false;change('desktop')
       return {paired:false}
     }
-    check(authorized(ctx)||((local||principal?.key)&&['/release','/cancel'].includes(path)),'请先配对此设备。',403)
+    check(authorized(ctx)||((local||principal?.key)&&['/release','/cancel'].includes(path)),'请先通过本机或已验证的 Tailscale 账号申请接管。',403)
     if(path==='/cancel'){
       check(mode==='waiting','没有等待中的交接。')
       check(!job||job.cancellable,'已经请求桌面退出，请等待交接结果。')
@@ -252,7 +241,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
             localClaim=false
             principalKey=principal.key
           }
-          pin=undefined;change('waiting');endStreams()
+          change('waiting');endStreams()
           job=startHandoff({...handoff,host,probe,activate,bound,principal,local:direct,now,
             checkReady(){check(!closing&&!legacyWrites&&!activeCalls,'还有操作正在处理。');gateway?.checkHandoff?.()}})
           return {waiting:true}
@@ -261,11 +250,10 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
         if(info.running){
           if(gateway?.ownerIdentity){
             const key=accountKey(await gateway.ownerIdentity())
-            check(!bound||bound===key,'电脑登录账号已改变，请重新配对。')
+            check(!bound||bound===key,'电脑登录账号已改变，请重新申请接管。')
             bound=key
           }
           if(mode!=='waiting')change('waiting')
-          pin=undefined
           return {waiting:true,message:'请正常退出桌面应用，再继续接管。'}
         }
         return await activate(info,bound)
@@ -304,7 +292,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
       }
       finally{activeCalls--}
     }
-    if(['/claim','/pair','/code','/unpair','/take','/cancel','/release'].includes(path)){
+    if(['/claim','/unpair','/take','/cancel','/release'].includes(path)){
       check(data&&typeof data==='object','请求缺少交接信息。',400)
       return transition(path,data,ctx)
     }
@@ -395,12 +383,12 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
   }
   function grantDevice(ctx,role,valid){
     check(!closing&&!transitioning&&ctx.generation===generation&&ctx.principal?.key&&
-      (mode==='desktop'||mode==='phone'&&paired(ctx)),'请在当前主控浏览器确认设备授权。',403)
+      (mode==='desktop'||mode==='phone'&&(paired(ctx)||ctx.linkRequest===true&&workspace(ctx))),'当前设备暂时无法授权。',403)
     const startTicket=ticket
     let accountScope=scope
     const permitted=()=>!closing&&valid()&&startTicket===ticket&&(!accountScope||!scope||scope===accountScope)
     const handle=async (path,data,peer)=>{
-      check(permitted(),'设备授权已失效，请重新配对。',403)
+      check(permitted(),'设备授权已失效，请重新选择设备。',403)
       if(!accountScope&&scope)accountScope=scope
       const control=role==='control'
       const target={generation:peer.generation,stream:peer.stream,valid:permitted,principal:{

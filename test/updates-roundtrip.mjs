@@ -128,7 +128,7 @@ try {
   assert.deepEqual(writes.map(item => item.operation), [{ action: 'check' }])
 
   await action('更新并重启').tap()
-  await sheet.getByText(/重启会重置主控状态和设备配对/).waitFor()
+  await sheet.getByText(/重启会重置主控状态和设备授权/).waitFor()
   assert.equal(writes.length, 1)
   status.latest = newLatest
   await message('状态已变化，请返回后重新选择操作。')

@@ -8,7 +8,7 @@ import {fixture} from './device-fixture.mjs'
 const browser=await chromium.launch({channel:'chrome'})
 const html=await readFile('dist/index.html','utf8')
 
-async function check(layout,entry,legacy=false){
+async function check(layout,entry){
   const devices=await fixture()
   const host=devices[layout]
   const origin=entry==='tailnet'?host.origin:entry==='unverified'?'https://unknown.sample.ts.net':
@@ -16,7 +16,7 @@ async function check(layout,entry,legacy=false){
   const errors=[],writes=[]
   let generation
 
-  async function open(first=false){
+  async function open(){
     const page=await browser.newPage({serviceWorkers:'block',viewport:{width:1280,height:820}})
     page.setDefaultTimeout(7000)
     page.on('pageerror',error=>errors.push(error.message))
@@ -25,15 +25,6 @@ async function check(layout,entry,legacy=false){
       void dialog.dismiss()
     })
     let cookie=''
-    if(first&&legacy){
-      const local='127.0.0.1:'+host.port
-      const {generation}=await host.sync()
-      const pin=await host.call('/code',{generation},{Origin:'http://'+local,Host:local})
-      assert.equal(pin.code,200)
-      const pair=await host.call('/pair',{generation,code:pin.data.code},{Origin:origin,Host:new URL(origin).host})
-      assert.equal(pair.code,200)
-      cookie=pair.cookie.split(';')[0]
-    }
     await page.route('**/*',async route=>{
       try{
         const request=route.request()
@@ -96,7 +87,7 @@ async function check(layout,entry,legacy=false){
   }
 
   try{
-    const page=await open(true)
+    const page=await open()
     const button=page.locator('.owner-switch:not(.owner-new)').first()
     assert.equal(await page.locator('.sidebar input[type="search"]').count(),0)
     if(entry==='unverified'){
@@ -122,7 +113,7 @@ async function check(layout,entry,legacy=false){
     }
     assert.deepEqual(host.actions,[])
     assert.deepEqual(errors,[])
-    console.log('PASS',layout,entry,legacy?'legacy':'fresh')
+    console.log('PASS',layout,entry)
   }catch(error){
     throw new Error(layout+' '+entry+' '+errors.join(' '),{cause:error})
   }finally{
@@ -167,10 +158,8 @@ async function openLocalDraft(hostname){
 
 try{
   for(const hostname of ['127.0.0.1','localhost'])await openLocalDraft(hostname)
-  for(const layout of ['mac','win']){
+  for(const layout of ['mac','win'])
     for(const entry of ['127.0.0.1','localhost','tailnet','unverified'])await check(layout,entry)
-    for(const entry of ['127.0.0.1','tailnet'])await check(layout,entry,true)
-  }
 }finally{
   await browser.close()
 }

@@ -1,10 +1,11 @@
-import {randomBytes,randomInt,timingSafeEqual} from 'node:crypto'
+import {randomBytes,timingSafeEqual} from 'node:crypto'
 import {tailnetDirectory,exchange,ensure,failure} from './device-link.mjs'
 
 const secret=()=>randomBytes(32).toString('base64url')
 const key=value=>typeof value==='string'&&/^[\w-]{43}$/.test(value)
 const equal=(a,b)=>key(a)&&key(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b))
 const lifetime=12*60*60*1000
+const canConnect=s=>!s.changing&&(s.mode==='desktop'||s.mode==='phone'&&(s.paired||s.trusted&&s.workspace))
 
 export function createDevices({owner,host,windows,directory=tailnetDirectory(host),send=exchange,now=Date.now}){
   const links=new Map(),pending=new Map()
@@ -33,14 +34,14 @@ export function createDevices({owner,host,windows,directory=tailnetDirectory(hos
   async function route(path,data,ctx){
     ensure(ctx.principal?.key,'请通过本机所属账号的 Tailscale 私网入口操作。')
     const channel=ctx.principal.key
-    const incoming=path==='/devices/accept'||path==='/devices/invoke'
+    const incoming=['/devices/authorize','/devices/confirm','/devices/invoke','/devices/revoke'].includes(path)
     ensure(incoming===!!ctx.linkRequest)
     const via=/^\/via\/([\w-]{43})(\/[\w/-]+)$/.exec(path)
     const id=via?.[1]||data?.id
     if(!incoming){
       const status=await owner.request('/status',undefined,ctx)
       const manageMac=!windows&&(path==='/devices'||path==='/devices/forget')
-      ensure(manageMac||status.paired||status.mode==='desktop','请在主控浏览器操作。')
+      ensure(manageMac||canConnect(status),'请等待主控交接完成，或使用同账号的私网入口。')
       if(data&&!via)ensure(ctx.generation===status.generation,'控制状态已变更，请刷新。',409)
     }
     const local=await directory(!!data&&!via&&path!=='/devices/invoke')
@@ -57,41 +58,71 @@ export function createDevices({owner,host,windows,directory=tailnetDirectory(hos
         devices.push({id:p.id,name:p.name,os:p.os,online:p.online,
           ...(linked?{role:saved.role,until:saved.until}:{})})
       }
-      return {devices,primary:windows,name:local.name}
+      return {devices,primary:windows,name:local.name,directConnect:true}
     }
     ensure(key(id)&&peer&&(windows?peer.os==='Mac':peer.os==='Windows'),'设备不在当前账号的设备列表中。')
+    if(path==='/devices/revoke'&&data){
+      ensure(valid(link)&&equal(link.grant,data.grant))
+      drop(id)
+      return {removed:true}
+    }
     if(path==='/devices/forget'&&data){
       ensure(!windows||equal(ctx.browser,(link||pending.get(id))?.browser))
       drop(id)
       pending.delete(id)
+      // Local removal always works, including while the other device is offline.
+      if(link&&peer.online)await send(peer,'revoke',{id:local.id,grant:link.grant}).catch(()=>{})
       return {removed:true}
     }
-    if(windows&&path==='/devices/start'&&data){
+    if(windows&&path==='/devices/connect'&&data){
       ensure(peer.online,'Mac 当前离线。',503)
+      const role=data.role
+      ensure(role==='read'||role==='control','请选择访问权限。',400)
+      ensure(!pending.has(id),'这台设备正在连接。',409)
       const browser=key(ctx.browser)?ctx.browser:secret()
-      ctx.setBrowser(browser)
-      const code=String(randomInt(10000000,100000000))
-      pending.set(id,{code,channel,browser,until:now()+300000,tries:5})
-      return {code}
+      const request={role,browser,channel,nonce:secret(),until:now()+30000}
+      pending.set(id,request)
+      try{
+        // The Mac calls back over its own verified directory. No browser can
+        // choose the destination or receive the server-to-server grant.
+        const result=await send(peer,'authorize',{id:local.id,nonce:request.nonce,role})
+        ensure(result.linked===true&&result.id===id&&request.grant,'无法确认对方设备，请更新两端的 Relay。')
+        const status=await owner.request('/status',undefined,ctx)
+        ensure(status.generation===ctx.generation&&canConnect(status)&&pending.get(id)===request&&request.until>now(),
+          '连接期间控制状态已变化，请重新选择设备。',409)
+        const until=now()+lifetime
+        ctx.setBrowser(browser)
+        save(id,{channel,browser,role,grant:request.grant,until})
+        return {linked:true,role,until}
+      }finally{
+        if(pending.get(id)===request)pending.delete(id)
+      }
     }
-    if(windows&&path==='/devices/accept'&&data){
-      const pin=pending.get(id)
-      ensure(pin&&pin.until>now()&&pin.channel===channel&&pin.tries-- > 0&&typeof data.code==='string'&&
-        /^\d{8}$/.test(data.code)&&timingSafeEqual(Buffer.from(pin.code),Buffer.from(data.code)),'配对码错误或已过期，请重新生成。')
-      ensure(['read','control'].includes(data.role)&&key(data.grant))
-      pending.delete(id)
-      save(id,{browser:pin.browser,channel,role:data.role,grant:data.grant,until:now()+lifetime})
-      return {linked:true,id:local.id}
+    if(windows&&path==='/devices/confirm'&&data){
+      const request=pending.get(id)
+      ensure(request&&request.channel===channel&&request.until>now()&&!request.grant&&
+        request.role===data.role&&equal(request.nonce,data.nonce)&&key(data.grant))
+      request.grant=data.grant
+      return {confirmed:true,id:local.id}
     }
-    if(!windows&&path==='/devices/share'&&data){
-      ensure(['read','control'].includes(data.role)&&typeof data.code==='string'&&/^\d{8}$/.test(data.code),'请填写主端的 8 位配对码。')
-      const grant=secret()
-      let entry
-      const handle=owner.grantDevice(ctx,data.role,()=>!!valid(entry))
-      const result=await send(peer,'accept',{id:local.id,code:data.code,role:data.role,grant})
-      ensure(result.linked===true&&result.id===id,'主端身份不匹配。')
-      entry=save(id,{channel,role:data.role,grant,handle,until:now()+lifetime})
-      return {linked:true}
+    if(!windows&&path==='/devices/authorize'&&data){
+      ensure(peer.online&&key(data.nonce)&&(data.role==='read'||data.role==='control'))
+      ensure(!pending.has(id),'这台设备正在连接。',409)
+      const request={until:now()+30000}
+      pending.set(id,request)
+      try{
+        const before=await owner.request('/status',undefined,ctx)
+        ensure(canConnect(before),'Mac 正在交接或无法确认账号。',409)
+        const grant=secret()
+        const reply=await send(peer,'confirm',{id:local.id,nonce:data.nonce,role:data.role,grant})
+        ensure(reply.confirmed===true&&reply.id===id&&pending.get(id)===request&&request.until>now())
+        let entry
+        const handle=owner.grantDevice({...ctx,generation:before.generation},data.role,()=>!!valid(entry))
+        entry=save(id,{channel,role:data.role,grant,handle,until:now()+lifetime})
+        return {linked:true,id:local.id}
+      }finally{
+        if(pending.get(id)===request)pending.delete(id)
+      }
     }
     if(!windows&&path==='/devices/invoke'&&data){
       ensure(valid(link)&&equal(link.grant,data.grant))
@@ -110,7 +141,7 @@ export function createDevices({owner,host,windows,directory=tailnetDirectory(hos
         const timer=setInterval(async()=>{
           try{
             const status=await owner.request('/status',undefined,ctx)
-            if(!valid(link)||!(status.paired||status.mode==='desktop')||!await ctx.principal.recheck())ctx.stream.end()
+            if(!valid(link)||!canConnect(status)||!await ctx.principal.recheck())ctx.stream.end()
           }catch{ctx.stream.end()}
         },12000)
         timer.unref()

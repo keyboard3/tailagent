@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {withFiles} from '../src/attachment-text.mjs'
 import {once} from 'node:events'
 import {tailnetDirectory} from '../src/device-link.mjs'
+import {createDevices} from '../src/devices.mjs'
 import {fixture,thread,other} from './device-fixture.mjs'
 
 async function setup(t){
@@ -22,16 +23,42 @@ test('directory limits service discovery to the same private owner and DNS suffi
   await assert.rejects(directory(true),{statusCode:403})
 })
 
-test('two relays: short-lived code, browser binding, read-only projection and expiry',async t=>{
-  const {win,mac,via,start,share,advance}=await setup(t)
-  assert.equal((await win.call('/devices/accept',{})).code,403)
-  const expired=await start()
-  advance(300001)
-  assert.equal((await share(expired)).code,403)
-  const code=await start()
-  assert.match(code,/^\d{8}$/)
-  assert.equal((await share(code)).code,200)
-  assert.equal((await share(code)).code,403)
+test('connection requires a matching, timely callback and unchanged owner state',async t=>{
+  const id='m'.repeat(43),local='w'.repeat(43)
+  const directory=async()=>({id:local,peers:new Map([[id,{id,os:'Mac',online:true}]])})
+  let time=0,generation='one',scenario=''
+  const ctx={principal:{key:'me'},generation,setBrowser(){assert.fail('unexpected grant')}}
+  const owner={request:async()=>({mode:'desktop',generation})}
+  const devices=createDevices({owner,windows:true,directory,now:()=>time,send:async(peer,op,msg)=>{
+    assert.equal(op,'authorize')
+    if(scenario==='expired')time+=31000
+    if(scenario!=='missing'){
+      await devices.route('/devices/confirm',{id,nonce:msg.nonce,grant:'x'.repeat(43),
+        role:scenario==='different'?'control':msg.role},{...ctx,linkRequest:true})
+      if(scenario==='changed')generation='two'
+    }
+    return {id,linked:true}
+  }})
+  t.after(()=>devices.close())
+  for(scenario of ['missing','expired','different','changed']){
+    await assert.rejects(devices.route('/devices/connect',{id,role:'read'},ctx),
+      {statusCode:scenario==='changed'?409:403})
+    assert.equal((await devices.route('/devices',undefined,ctx)).devices[0].role,undefined)
+  }
+})
+
+test('two relays: no manual challenge, browser binding, read-only projection and expiry',async t=>{
+  const {win,mac,via,connect,advance}=await setup(t)
+  for(const operation of ['start','accept','share','authorize','confirm','invoke']){
+    assert.notEqual((await win.call('/devices/'+operation,{id:mac.id})).code,200)
+    assert.notEqual((await mac.call('/devices/'+operation,{id:win.id})).code,200)
+  }
+  assert.equal((await connect('invalid')).code,400)
+  assert.equal((await connect('read',{'X-Owner-Generation':'stale'})).code,409)
+  const accepted=await connect()
+  assert.equal(accepted.code,200)
+  assert.deepEqual(Object.keys(accepted.data).sort(),['linked','role','until'])
+  assert.equal((await win.call('/devices')).data.directConnect,true)
   assert.equal((await via('/status',undefined,{Cookie:''})).code,403)
   const info=(await via('/status')).data
   assert.equal(info.delegated,true)
@@ -52,11 +79,26 @@ test('two relays: short-lived code, browser binding, read-only projection and ex
   assert.equal((await via('/status')).code,403)
 })
 
+test('a revoked connection loses its grant at both ends, renewed access is read-only',async t=>{
+  const {win,mac,via,connect}=await setup(t)
+  await win.take()
+  await mac.take()
+  assert.equal((await connect('control')).code,200)
+  assert.equal((await win.call('/devices/forget',{id:mac.id},{Cookie:''})).code,403)
+  assert.equal((await win.call('/devices/forget',{id:mac.id})).code,200)
+  for(const local of [mac,win])assert.equal((await local.call('/devices')).data.devices[0].role,undefined)
+  assert.equal((await via('/status')).code,403)
+  assert.equal((await connect()).code,200)
+  assert.equal((await via('/status')).data.role,'read')
+  assert.equal((await via('/threads/'+thread,{action:'send'})).code,403)
+  assert.deepEqual(mac.actions,[])
+})
+
 test('read-only projection never forwards document trailers after local verification fails',async t=>{
-  const {mac,via,start,share}=await setup(t)
+  const {mac,via,connect}=await setup(t)
   const files=[{name:'private.pdf',path:'/private/1-private.pdf'}]
   mac.messages=['正文',''].map((text,i)=>({id:String(i),kind:'user',text:withFiles(text,files)}))
-  assert.equal((await share(await start())).code,200)
+  assert.equal((await connect()).code,200)
   const read=async()=>{
     const detail=await via('/threads/'+thread)
     assert.equal(detail.code,200)
@@ -69,7 +111,7 @@ test('read-only projection never forwards document trailers after local verifica
 })
 
 test('two relays: independent control, model, actions, live events and revocation',async t=>{
-  const {win,mac,via,start,share}=await setup(t)
+  const {win,mac,via,connect}=await setup(t)
   await win.take()
   await mac.take()
   const ticket=mac.cookie
@@ -78,9 +120,7 @@ test('two relays: independent control, model, actions, live events and revocatio
   assert.equal(shared.workspace,true)
   assert.equal(shared.paired,false)
   assert.equal((await mac.call('/threads',undefined,direct)).code,200)
-  assert.equal((await mac.call('/devices/share',{id:win.id,code:await start(),role:'control'},direct)).code,403)
-  assert.equal((await win.call('/devices/start',{id:mac.id},direct)).code,403)
-  assert.equal((await share(await start(),'control')).code,200)
+  assert.equal((await connect('control',direct)).code,200)
   const delegated=(await via('/status')).data
   assert.equal(delegated.role,'control')
   assert.equal(delegated.workspace,false)
@@ -108,9 +148,9 @@ test('two relays: independent control, model, actions, live events and revocatio
   assert.equal((await win.sync()).mode,'phone')
 })
 test('remote takeover and return leave the primary owner running, without claiming a new Mac ticket',async t=>{
-  const {win,mac,via,start,share}=await setup(t)
+  const {win,mac,via,connect}=await setup(t)
   await win.take()
-  assert.equal((await share(await start(),'control')).code,200)
+  assert.equal((await connect('control')).code,200)
   assert.equal((await via('/take',{automatic:true,generation:mac.generation})).code,200)
   assert.equal((await mac.wait('phone')).paired,false)
   assert.equal((await via('/status')).data.mode,'phone')
