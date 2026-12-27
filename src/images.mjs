@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { extname, isAbsolute, resolve } from 'node:path';
 import MarkdownIt from 'markdown-it';
-import { readLocalImage } from './local-image.mjs';
+import { readLocalImage, readWindowsImage } from './local-image.mjs';
+import { windowsPath } from './windows-files.mjs';
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true });
 const inlineLimit = 8 * 1024 * 1024;
@@ -41,6 +42,10 @@ function inlineSource(value, alt, allowRaw = false) {
 }
 
 function localSource(value, alt) {
+  if (process.platform === 'win32') {
+    try { return { kind: 'local', value: windowsPath(value, true), alt }; }
+    catch { return; }
+  }
   if (typeof value !== 'string' || !value || value.length > 4096 || !value.isWellFormed() ||
       value.startsWith('//') || value.startsWith('~') || value.split('/').includes('..') ||
       /^[a-z][a-z0-9+.-]*:/i.test(value) ||
@@ -108,7 +113,7 @@ export function messageImageSources(item, entry) {
 }
 
 async function readSource(source, threadId, projectSnapshot) {
-  let bytes;
+  let bytes, identity;
   if (source.kind === 'inline') {
     bytes = Buffer.from(source.value, 'base64');
     if (bytes.length > inlineLimit) return;
@@ -117,16 +122,23 @@ async function readSource(source, threadId, projectSnapshot) {
   } else {
     const { root, cwd } = projectSnapshot;
     if (!isAbsolute(source.value) && !root) return;
-    const path = isAbsolute(source.value) ? source.value : resolve(cwd, source.value);
     try {
-      bytes = await readLocalImage({ path, threadId, projectRoot: root, uploadClientId: source.uploadClientId });
+      const path = isAbsolute(source.value) ? source.value :
+        resolve(process.platform === 'win32' ? windowsPath(cwd) : cwd, source.value);
+      const options = { path, threadId, projectRoot: root, uploadClientId: source.uploadClientId };
+      if (process.platform === 'win32') {
+        ({ bytes, identity } = await readWindowsImage(options));
+        identity += ':' + createHash('sha256').update(bytes).digest('base64url');
+      } else {
+        bytes = await readLocalImage(options);
+      }
     } catch {
       return undefined;
     }
     if (!Buffer.isBuffer(bytes) || bytes.length > localLimit) return;
   }
   const mime = imageType(bytes);
-  if (mime && (!source.mime || mime === source.mime)) return { bytes, mime };
+  if (mime && (!source.mime || mime === source.mime)) return { bytes, mime, identity };
 }
 
 function fingerprint({ kind, value, mime, alt, uploadClientId }, projectSnapshot) {
@@ -146,13 +158,17 @@ export function createImageRegistry() {
       const sourceHash = fingerprint(source, projectSnapshot);
       const identity = JSON.stringify([id, turnId, itemId, sourceHash]);
       let key = byIdentity.get(identity);
+      let fileIdentity = byKey.get(key)?.fileIdentity;
       if (!key) {
-        if (!await readSource(source, id, projectSnapshot)) return;
+        const image = await readSource(source, id, projectSnapshot);
+        if (!image) return;
+        fileIdentity = image.identity;
         // Another history page can publish the same image during validation.
         key = byIdentity.get(identity) ?? randomBytes(24).toString('base64url');
+        if (byKey.has(key) && byKey.get(key).fileIdentity !== fileIdentity) return;
       }
       byKey.delete(key);
-      byKey.set(key, { id, turnId, itemId, identity, sourceHash, kind: source.kind });
+      byKey.set(key, { id, turnId, itemId, identity, sourceHash, kind: source.kind, fileIdentity });
       byIdentity.set(identity, key);
       if (byKey.size > registryLimit) {
         const [oldest, evicted] = byKey.entries().next().value;
@@ -169,7 +185,8 @@ export function createImageRegistry() {
       const projectSnapshot = reference.kind === 'local' ? await project() : undefined;
       const source = sources.find(candidate => candidate.kind === reference.kind
         && fingerprint(candidate, projectSnapshot) === reference.sourceHash);
-      return source && readSource(source, reference.id, projectSnapshot);
+      const image = source && await readSource(source, reference.id, projectSnapshot);
+      if (image && image.identity === reference.fileIdentity) return { bytes: image.bytes, mime: image.mime };
     }
   };
 }

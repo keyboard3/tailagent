@@ -1,0 +1,140 @@
+import {createHash} from 'node:crypto'
+import {mkdir, readFile, writeFile, realpath, stat} from 'node:fs/promises'
+import {basename, dirname, isAbsolute, join, normalize, parse} from 'node:path'
+
+const uuid=/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
+const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('base64url')
+const valid=(value,message)=>{
+  if(!value)throw Object.assign(new Error(message),{publicMessage:message,statusCode:409})
+}
+const pathKey=value=>{
+  if(typeof value!=='string'||!isAbsolute(value))return ''
+  const path=normalize(value.replace(/^\\\\\?\\/, ''))
+  if(path===parse(path).root||path.startsWith('\\\\'))return ''
+  return process.platform==='win32'?path.toLowerCase():path
+}
+
+export function ownerCreation({client,host,authorize,lookup,account,directory,models,loaded,active,ended,ambiguous,rowFor,reserveFirst,clearFirst}){
+  const root=join(directory,'creations',digest([account.userId,account.accountId,account.sessionId]))
+  const creating=new Set()
+  const keys=new Set()
+  async function catalog(){
+    await authorize()
+    const rows=await lookup(client,account,null)
+    const choices=new Map()
+    for(const row of rows){
+      if(row.ephemeral!==false||row.parentThreadId!=null||row.attachedToThreadId!=null||row.archived||!uuid.test(row.id))continue
+      const cwd=pathKey(row.cwd)
+      if(!cwd)continue
+      const projectId=typeof row.projectId==='string'&&row.projectId.trim()?row.projectId:null
+      const key=digest([cwd,projectId])
+      if(!choices.has(key))choices.set(key,{key,cwd:row.cwd,projectId,source:row.id,name:basename(row.cwd),parent:basename(dirname(row.cwd))})
+    }
+    await authorize()
+    return choices
+  }
+  async function projects(){
+    const choices=await catalog()
+    return {projects:[...choices.values()].map(({key,name,parent,source})=>({key,name,parent,source}))}
+  }
+  async function write(key,step,value){
+    await writeFile(join(root,key+'.'+step),value,{flag:'wx',mode:0o600,flush:true})
+  }
+  async function read(key,step){
+    try{return await readFile(join(root,key+'.'+step),'utf8')}
+    catch(error){if(error.code==='ENOENT')return null;throw error}
+  }
+  async function creation(key){
+    valid(typeof key==='string'&&uuid.test(key),'无效的首条消息编号。')
+    await authorize()
+    if(await read(key,'rejected')==='1')return {state:'rejected'}
+    const id=await read(key,'thread')
+    if(!id||!uuid.test(id))return {state:'unknown'}
+    try{
+      await rowFor(id)
+      const turnId=await read(key,'accepted')
+      if(turnId&&uuid.test(turnId)){
+        await authorize()
+        return {state:'accepted',threadId:id,turnId}
+      }
+      const page=await client.request('thread/turns/list',{threadId:id,sortDirection:'desc',itemsView:'full',limit:12})
+      const turn=page.data.find(t=>t.items?.some(item=>item.type==='userMessage'&&item.clientId===key))
+      await authorize()
+      if(turn){
+        await clearFirst(id,key)
+        ambiguous.delete(id)
+        return {state:'accepted',threadId:id,turnId:turn.id}
+      }
+    }catch{ /* Remain uncertain until current membership and the receipt can be checked. */ }
+    return {state:'unknown'}
+  }
+  async function alone(){
+    valid(!(host.running?await host.running():(await host.inspect()).running),'电脑已打开，请先核对主控状态。')
+    await authorize()
+  }
+  async function create(data){
+    const {clientId:key,text,projectKey,model,effort}=data
+    valid(typeof key==='string'&&uuid.test(key)&&typeof text==='string'&&text.trim()&&text.length<=100000,'请输入有效的首条消息。')
+    valid(typeof projectKey==='string'&&projectKey.length===43&&!Object.hasOwn(data,'cwd')&&!Object.hasOwn(data,'projectId'),'请从列表选择项目。')
+    if(keys.has(key))return {state:'unknown'}
+    keys.add(key)
+    let id,dispatch=false,started=false
+    try{
+      await authorize()
+      await mkdir(root,{recursive:true,mode:0o700})
+      try{await write(key,'start','1')}catch(e){if(e.code==='EEXIST')return await creation(key);throw e}
+      started=true
+      const choice=(await catalog()).get(projectKey)
+      valid(choice,'项目列表已变化，请重新选择。')
+      const {cwd,projectId}=choice
+      const canonical=await realpath(cwd).catch(()=>null)
+      valid(canonical&&pathKey(canonical)===pathKey(cwd)&&(await stat(canonical)).isDirectory(),'项目目录不可用，请更换项目。')
+      if(model||effort)valid(model&&effort&&(await models()).models.some(m=>m.id===model&&m.efforts.includes(effort)),'模型或思考强度不可用，请重新选择。')
+      await alone()
+      // Never accept a filesystem path, provider, approval or sandbox override from the phone.
+      const {thread}=await client.request('thread/start',{cwd,ephemeral:false,...(projectId?{projectId}:{}),
+        ...(model?{model,config:{model_reasoning_effort:effort}}:{})})
+      valid(uuid.test(thread?.id)&&thread.ephemeral===false&&!thread.parentThreadId&&thread.status?.type==='idle'&&
+        !thread.attachedToThreadId&&!thread.turns?.length&&pathKey(thread.cwd)===pathKey(cwd)&&
+        (!projectId||projectId===thread.projectId)&&!loaded.has(thread.id),'未能确认新会话或项目，尚未发送。')
+      id=thread.id
+      creating.add(id)
+      loaded.add(id)
+      await write(key,'thread',id)
+      const pids=await host.owners(id)
+      valid(Number.isSafeInteger(client.pid)&&client.pid>0&&pids.length===1&&pids[0]===client.pid,'未能确认手机独占，尚未发送。')
+      await alone()
+      valid(!active.has(id)&&loaded.has(id),'会话状态发生变化，尚未发送。')
+      await reserveFirst(id,key)
+      dispatch=true
+      const result=await client.request('turn/start',{threadId:id,clientUserMessageId:key,input:[{type:'text',text,text_elements:[]}]})
+      const turnId=result.turn?.id
+      valid(typeof turnId==='string'&&turnId,'未确认首条消息，请先核对。')
+      if(!ended.has(turnId))active.set(id,turnId)
+      await write(key,'accepted',turnId)
+      await clearFirst(id,key)
+      // A new thread is not discoverable until the first turn reaches the index.
+      for(const ms of [0,100,220,400,800]){
+        if(ms)await new Promise(resolve=>setTimeout(resolve,ms))
+        await authorize()
+        try{await rowFor(id)}catch{continue}
+        await authorize()
+        return {state:'accepted',threadId:id,turnId}
+      }
+      return {state:'syncing'}
+    }catch(error){
+      if(!started)throw error
+      if(!dispatch||error.dispatched===false||Number.isInteger(error.rpcCode)){
+        if(id)await clearFirst(id,key).catch(()=>{})
+        await write(key,'rejected','1')
+        return {state:'rejected',message:error.publicMessage||'新会话首条消息未发送，请核对项目和模型。'}
+      }
+      ambiguous.add(id)
+      return {state:'unknown'}
+    }finally{
+      keys.delete(key)
+      if(id)creating.delete(id)
+    }
+  }
+  return {create,creation,projects,creating}
+}

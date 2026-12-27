@@ -3,7 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-    <meta name="theme-color" content="#f5f5ee" />
+    <meta name="theme-color" content="#f7f9f9" />
+    <style>
+      #startup { position: fixed; inset: 0; background: #f7f9f9; color: #172322; font: 16px system-ui, sans-serif; }
+      #startup header { display: flex; align-items: center; gap: 11px; padding: calc(17px + env(safe-area-inset-top)) 16px; min-height: 44px; }
+      #startup img { border-radius: 12px; }
+      #startup strong { font-size: 18px; letter-spacing: -.45px; }
+      #startup small { display: block; margin-top: 4px; font-size: 11px; opacity: .7; }
+      #startup section { text-align: center; font-size: 14px; margin-top: 22vh; animation: startup-help .2s 6s both; }
+      #startup a { display: inline-block; padding: 12px; color: inherit; }
+      @keyframes startup-help { from { visibility: hidden; opacity: 0; } to { visibility: visible; opacity: 1; } }
+      @media (prefers-color-scheme: dark) { #startup { background: #191d1f; color: #edf1f1; } }
+    </style>
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icon-180.png" />
     <meta name="apple-mobile-web-app-title" content="MobiDesk Relay" />
@@ -12,11 +23,9 @@
     <link rel="icon" href="/mark.svg" type="image/svg+xml" />
   </head>
   <body>
-    <div id="startup" role="status" style="position:fixed;inset:0;display:grid;align-content:center;justify-items:center;padding:24px;text-align:center;background:#f5f5ee;color:#203c33;font:16px system-ui">
-      <img src="/mark.svg" alt="" width="50" height="50">
-      <h1 style="font-size:20px">正在打开 MobiDesk Relay</h1>
-      <p style="font-size:14px">若长时间没有响应，请检查 Tailscale 和 Mac 的连接。</p>
-      <a href="/?reload=1" style="padding:12px;color:inherit">重新加载</a>
+    <div id="startup" role="status">
+      <header><img src="/mark.svg" alt="" width="37" height="37"><strong>MobiDesk Relay<small>个人自托管</small></strong></header>
+      <section>连接时间较长，请检查与 Relay 的连接。<br><a href="/?reload=1">重新加载</a></section>
     </div>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>

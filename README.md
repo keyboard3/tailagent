@@ -1,13 +1,27 @@
 # MobiDesk Relay
 
-[简体中文](README.zh-CN.md) · [Demo](docs/assets/demo.gif) · [MIT](LICENSE)
+[简体中文](README.zh-CN.md) · [Windows setup](WINDOWS.md) · [macOS setup](#try-it-on-your-mac) · [Demo](docs/assets/demo.gif) · [MIT](LICENSE)
 
-Continue an existing Codex conversation from your phone while your Mac stays at home. Browse projects and pinned threads, read a finished answer, and send a follow-up with photos or files. The web app runs on your Mac and works with the desktop app's usual startup mode.
+**Scroll to read edge to edge. Tap to bring the conversation controls back.**
 
-This is an unofficial, self-hosted beta for one trusted user. The interface is currently in Simplified Chinese. This project is independent of OpenAI.
+Pick up a Codex conversation on your phone. As you scroll through a long answer, story or code sample, the header and composer slide away. Tap a quiet spot in the text to reply without scrolling to the end.
+
+| Standard · 71.2% reading height | Immersive · 100% reading height |
+| :---: | :---: |
+| <img src="docs/assets/reading-normal.png" width="310" alt="With the header and composer visible, the story reaches its second section"> | <img src="docs/assets/reading-immersive.png" width="310" alt="With controls hidden, the same view includes the third section of the story"> |
+
+Same sample conversation, text size and starting point. In Edge touch emulation with a **390 × 820 CSS pixel** viewport and phone control on Windows, the reading area grew from 584 to 820 pixels. That’s **236 extra pixels, or about 40% more vertical room**. The percentages measure available conversation height divided by the visible app height. They include whitespace and exclude system bars, browser chrome and the soft keyboard. Results vary by device and screen state.
+
+## Continue from your phone
+
+- Browse projects and pinned threads, read Markdown, Mermaid diagrams and images, and add the web app to your home screen.
+- On supported Windows setups, take control from the sidebar, create a thread, choose a model, steer or interrupt a running task, then hand control back. See the [Windows guide](WINDOWS.md).
+- During phone control, follow streamed answers and tool activity. When the app detects a single suggestion at the end of the latest reply, tapping **同意** sends that word immediately and keeps your draft. Tool approvals remain separate.
+
+This unofficial, self-hosted beta is for one trusted user. Keep your computer online. The interface is in Simplified Chinese. This project is independent of OpenAI.
 
 > [!WARNING]
-> **There is no app login.** Anyone who can reach the service may be able to read conversations and images, upload files, change pins and submit instructions to Codex on your Mac. Use a trusted personal Mac. Restrict network access to your own devices before enabling remote access. Never expose this service to the public internet or a shared LAN.
+> **There is no app login.** Anyone who can reach the service may be able to read conversations and images, upload files, change pins and submit instructions to Codex on your computer. Use a trusted personal device. Restrict network access to your own devices before enabling remote access. Never expose this service to the public internet or a shared LAN.
 
 <p align="center">
   <img src="docs/assets/threads.png" width="30%" alt="Project and pinned conversation list">
@@ -52,7 +66,7 @@ Open [127.0.0.1:4327](http://127.0.0.1:4327/). The diagnostic checks connectivit
 
 To remove only this route, run `tailscale serve --https=10443 off`. Stop the web process separately. The server listens on loopback even when Tailscale Serve is enabled.
 
-## What to expect
+## What to expect in Mac desktop control mode
 
 - Browse ordinary, unarchived threads for the active account. Pin changes use the desktop grouping. Avoid changing the same pin on both devices at once.
 - Read Markdown, Mermaid diagrams and images. Scroll to hide navigation and the composer. Tap ordinary text to bring them back.

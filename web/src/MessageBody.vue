@@ -74,7 +74,7 @@ async function handleLocalLink(event: MouseEvent) {
   padding: 0;
   border: 0;
   background: transparent;
-  color: #326950;
+  color: var(--link);
   font: inherit;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -112,12 +112,12 @@ async function handleLocalLink(event: MouseEvent) {
 .markdown :deep(.mermaid-source > summary) {
   width: fit-content;
   margin-block: .3em;
-  color: #326950;
+  color: var(--link);
   cursor: pointer;
 }
 
 .markdown :deep(.mermaid-error),
 .markdown :deep(.mermaid-loading) {
-  color: #51675a;
+  color: var(--muted);
 }
 </style>

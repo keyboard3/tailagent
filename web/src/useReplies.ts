@@ -11,11 +11,9 @@ type ReplyPage = { now: number; replies: Reply[] }
 type Baseline = { at: number; sameSecond: string[] }
 type StoredState = { baseline: Baseline | null; read: Record<string, Record<string, number>> }
 
-const storageKey = 'codex-mobile:replies:v1'
-const pollInterval = 8_000
 const replyLifetime = 86_400_000
 
-function loadState(): StoredState {
+function loadState(storageKey: string): StoredState {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as StoredState | null
     if (saved?.baseline && Number.isFinite(saved.baseline.at) && Array.isArray(saved.baseline.sameSecond) && saved.read) return saved
@@ -39,8 +37,11 @@ function mergeReplies(current: Reply[], page: ReplyPage) {
 export function useReplies(
   load: (signal: AbortSignal) => Promise<ReplyPage>,
   announce: (arrivals: Reply[]) => void,
+  cacheSuffix = '',
 ) {
-  const state = shallowRef(loadState())
+  const storageKey = 'codex-mobile:replies:v1' + cacheSuffix
+  const pollInterval = cacheSuffix ? 60_000 : 8_000
+  const state = shallowRef(loadState(storageKey))
   const replies = shallowRef<Reply[]>([])
   const feedRevision = ref(0)
   const announced = new Map<string, number>()
@@ -67,7 +68,7 @@ export function useReplies(
 
   function markRead(matches: Reply[]) {
     if (!matches.length) return
-    const saved = loadState()
+    const saved = loadState(storageKey)
     const read = { ...saved.read, ...state.value.read }
     for (const reply of matches) {
       const id = reply.thread.id
@@ -90,7 +91,7 @@ export function useReplies(
   }
 
   function pruneRead(before: number) {
-    const source = loadState()
+    const source = loadState(storageKey)
     const read = { ...source.read, ...state.value.read }
     let changed = false
     for (const [id, messages] of Object.entries(read)) {
@@ -120,7 +121,7 @@ export function useReplies(
         const page = await load(current.signal)
         if (current.signal.aborted || document.visibilityState !== 'visible') return false
         if (!state.value.baseline) {
-          const saved = loadState()
+          const saved = loadState(storageKey)
           const baseline = saved.baseline ?? {
             at: page.now,
             // A later completion can use the same second as this first response.
@@ -167,7 +168,7 @@ export function useReplies(
   }
 
   function onStorage(event: StorageEvent) {
-    if (event.key === storageKey) state.value = loadState()
+    if (event.key === storageKey) state.value = loadState(storageKey)
   }
 
   onMounted(() => {
@@ -176,7 +177,8 @@ export function useReplies(
     window.addEventListener('pageshow', onVisibility)
     window.addEventListener('storage', onStorage)
     timer = setInterval(pollReplies, pollInterval)
-    void pollReplies()
+    // On Windows the parent starts the first poll once navigation is ready.
+    if (!cacheSuffix) void pollReplies()
   })
   onBeforeUnmount(() => {
     clearInterval(timer)

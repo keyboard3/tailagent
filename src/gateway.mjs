@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
-import { basename, isAbsolute, relative, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { withFiles, showAttachments } from './attachment-text.mjs';
 import { createImageRegistry, imageKeyPattern, messageImageSources } from './images.mjs';
 import { createReplyFeed } from './replies.mjs';
+import { createRolloutWatch } from './rollout-watch.mjs';
+import { createTaskFeed } from './tasks.mjs';
 import { createTransport } from './transport.mjs';
 import { heartbeat, heartbeatInput } from './heartbeat.mjs';
 import { turnQuestions } from './turn-questions.mjs';
@@ -29,6 +32,7 @@ const imageUnavailable = '找不到该会话图片。';
 const imagePageLimit = 64;
 const replyTurnLimit = 4;
 const replyPageLimit = 3;
+const taskListPageLimit = 3;
 
 function failure(statusCode, message) {
   return Object.assign(new Error(message), { statusCode });
@@ -72,7 +76,7 @@ function checkedPage(response, cursor, limit) {
   return { data, nextCursor };
 }
 
-function isOrdinary(thread) {
+export function isOrdinary(thread) {
   return thread && typeof thread.id === 'string' && threadIdPattern.test(thread.id) &&
     sourceKinds.includes(thread.source) && thread.ephemeral === false &&
     thread.archived !== true && thread.parentThreadId == null;
@@ -97,7 +101,7 @@ function hashProjectKey(identity) {
   return createHash('sha256').update(identity).digest('base64url').slice(0, 22);
 }
 
-function threadSummary(thread) {
+export function threadSummary(thread) {
   const cwd = typeof thread.cwd === 'string' && isAbsolute(thread.cwd) ? thread.cwd : '';
   const projectIdentity = typeof thread.projectId === 'string' && thread.projectId.trim()
     ? `project:${thread.projectId}`
@@ -258,6 +262,7 @@ function publicItem(item, status, lastMessage, automation) {
       if (result) return { id: item.id, kind: 'answer', automation: true, text: result.message };
       return publicAgentMessage(item, 'answer', status === 'completed' && item === lastMessage);
     }
+    if (item.phase === 'partial_answer') return publicAgentMessage(item, 'answer');
     if (item.phase === 'commentary' || item.phase == null) return publicAgentMessage(item, 'progress');
   }
   if (item.type === 'imageGeneration' && item.status === 'completed' && item.failure == null) {
@@ -265,7 +270,7 @@ function publicItem(item, status, lastMessage, automation) {
   }
 }
 
-async function publicTurn(turn, publishImage, threadId) {
+export async function publicTurn(turn, publishImage, threadId) {
   const status = statuses.has(turn.status) ? turn.status : 'unknown';
   const items = [];
   const seen = new Set();
@@ -275,6 +280,13 @@ async function publicTurn(turn, publishImage, threadId) {
     if (typeof item?.id !== 'string' || seen.has(item.id)) continue;
     const entry = publicItem(item, status, lastMessage, automation);
     if (!entry) continue;
+    if (!publishImage) {
+      if (entry.text || entry.questions?.length) {
+        items.push(entry);
+        seen.add(item.id);
+      }
+      continue;
+    }
     await showAttachments(entry, threadId);
     const images = [];
     for (const source of messageImageSources(item, entry)) {
@@ -296,19 +308,22 @@ function hasSubmission(turns, clientId) {
   return turns.some(turn => turn.items.some(item => item?.type === 'userMessage' && item.clientId === clientId));
 }
 
-export function createGateway({ socket, guard, wake, timeoutMs, transport: suppliedTransport,
-  uploadStore = createUploadStore() }) {
+export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSend = false, timeoutMs, transport: suppliedTransport,
+  images = createImageRegistry(), uploadStore = createUploadStore(), rolloutRoot = join(homedir(), '.codex', 'sessions') }) {
   const transport = suppliedTransport ?? createTransport(socket, { timeoutMs });
   // A catalog timeout must not disconnect pending conversation requests.
   const modelTransport = suppliedTransport ?? createTransport(socket, { timeoutMs });
   const historyTransport = suppliedTransport ?? createTransport(socket, { timeoutMs, historyOnly: true });
   const replyHistoryTransport = suppliedTransport ?? createTransport(socket, { timeoutMs, historyOnly: true });
+  const taskHistoryTransport = suppliedTransport ?? createTransport(socket, { timeoutMs, historyOnly: true });
   const sending = new Set();
   const movingSections = new Set();
   const historyReads = new Map();
-  const images = createImageRegistry();
+  const historyPaths = new WeakMap();
+  const historyWatches = new Set();
   const imageReads = new Map();
   let modelsRead;
+  let closed = false;
 
   async function query(method, params, channel = transport) {
     try {
@@ -380,26 +395,54 @@ export function createGateway({ socket, guard, wake, timeoutMs, transport: suppl
     return { projects, complete: false };
   }
 
-  async function requireEligibleThread(id) {
+  async function belongsToCurrentScope(id) {
     // thread/read can load metadata for archived threads. Use the discovery filters for access.
     const { data } = await threadPage({ limit: 1, includedThreadIds: [id] });
-    if (!data.some(thread => isOrdinary(thread) && thread.id === id)) {
-      throw failure(404, '找不到当前可访问的会话。');
+    return data.some(thread => isOrdinary(thread) && thread.id === id);
+  }
+
+  async function pinnedThreads(currentAccountOnly, id) {
+    const limit = id ? 1 : 100;
+    const { data, nextCursor } = checkedPage(await query('thread/list', {
+      limit, currentAccountOnly, archived: false, sourceKinds,
+      sectionId: pinnedSection, sortKey: 'section_position', useStateDbOnly: true, modelProviders: [],
+      ...(id ? { includedThreadIds: [id] } : {})
+    }), null, limit);
+    if (id && nextCursor !== null) throw failure(502, unavailable);
+    const threads = data.filter(thread => isOrdinary(thread) && sectionPinState(thread.section) === true);
+    return { threads, nextCursor };
+  }
+
+  async function authorizedPins(threads) {
+    const candidates = threads.filter(thread => isPinEligible(thread) && thread.attachedToThreadId == null);
+    if (!candidates.length) return [];
+    const ids = await allowedPins(candidates.map(thread => thread.id));
+    if (!(ids instanceof Set)) throw failure(503, unavailable);
+    return candidates.filter(thread => ids.has(thread.id));
+  }
+
+  async function readScope(id, includePins = true) {
+    if (await belongsToCurrentScope(id)) return { scope: 'current' };
+    if (includePins && allowedPins) {
+      const { threads } = await pinnedThreads(false, id);
+      const authorized = await authorizedPins(threads.filter(thread => thread.id === id));
+      if (authorized.length) return { scope: 'other', pin: authorized[0] };
     }
+    throw failure(404, '找不到当前可访问的会话。');
   }
 
   async function imageProject(thread, channel = transport) {
     const unknown = { root: null, cwd: null };
     if (typeof thread?.cwd !== 'string' || !isAbsolute(thread.cwd)) return unknown;
     const cwd = resolve(thread.cwd);
-    if (cwd === '/') return unknown;
+    if (cwd === dirname(cwd)) return unknown;
     const { projects, complete } = await loadProjects(channel);
     if (typeof thread.projectId === 'string' && threadIdPattern.test(thread.projectId)) {
       const project = projects.get(hashProjectKey(`project:${thread.projectId}`));
       if (!project?.rootsKnown) return unknown;
       const roots = project.roots.map(path => resolve(path)).filter(root => {
         const path = relative(root, cwd);
-        return root !== '/' && path !== '..' && !path.startsWith('../') && !isAbsolute(path);
+        return root !== dirname(root) && path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path);
       });
       const [root] = roots.sort((a, b) => b.length - a.length);
       return root ? { root, cwd } : unknown;
@@ -437,14 +480,16 @@ export function createGateway({ socket, guard, wake, timeoutMs, transport: suppl
     return { state: 'unknown', pinned, message: '暂未确认置顶结果，请刷新会话列表核对。' };
   }
 
-  async function turnPage(id, cursor = null, limit = historyLimit, channel = historyTransport) {
+  async function turnPage(id, cursor = null, limit = historyLimit, channel = historyTransport, itemsView = 'full') {
     let response;
     try {
       response = await channel.request('thread/turns/list', {
-        threadId: id, cursor, limit, sortDirection: 'desc', itemsView: 'full'
+        threadId: id, cursor, limit, sortDirection: 'desc', itemsView
       });
     } catch (error) {
-      if (error?.responseTooLarge === true && limit > 1) return turnPage(id, cursor, Math.floor(limit / 2), channel);
+      if (error?.responseTooLarge === true && limit > 1) {
+        return turnPage(id, cursor, Math.floor(limit / 2), channel, itemsView);
+      }
       throw failure(503, unavailable);
     }
     const page = checkedPage(response, cursor, limit);
@@ -510,6 +555,44 @@ export function createGateway({ socket, guard, wake, timeoutMs, transport: suppl
 
   const replies = createReplyFeed({ listThreads: listReplyThreads, readReply });
 
+  async function listTaskThreads() {
+    let cursor = null;
+    const seenCursors = new Set();
+    const threads = new Map();
+    for (let index = 0; index < taskListPageLimit; index += 1) {
+      const { data, nextCursor, readStates } = await threadPage({ cursor, useStateDbOnly: true }, modelTransport);
+      const observedAt = Date.now();
+      for (const thread of data) {
+        if (!isOrdinary(thread) || thread.attachedToThreadId != null || threads.has(thread.id)) continue;
+        threads.set(thread.id, {
+          thread: threadSummary(thread), runtime: thread.status, observedAt, revision: readStates?.[thread.id]?.revision
+        });
+        if (threads.size === listLimit) return [...threads.values()];
+      }
+      if (nextCursor === null) break;
+      if (seenCursors.has(nextCursor)) throw failure(502, unavailable);
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+    return [...threads.values()];
+  }
+
+  async function readTaskTurn(id) {
+    const { data: [turn] } = await turnPage(id, null, 1, taskHistoryTransport, 'summary');
+    if (!turn?.id.trim()) return;
+    if (turn.status === 'completed') {
+      if (turn.error != null || (turn.itemsView != null && !['summary', 'full'].includes(turn.itemsView))) return;
+      const lastMessage = lastVisibleAgentMessage(turn);
+      if (!lastMessage && turn.items.some(item => item?.type === 'agentMessage')) return;
+      if (turnHeartbeat(lastMessage, turn.status)?.silent) {
+        return { id: turn.id, status: turn.status, silent: true };
+      }
+    }
+    return { id: turn.id, status: turn.status };
+  }
+
+  const tasks = createTaskFeed({ listThreads: listTaskThreads, readTurn: readTaskTurn });
+
   async function queuePage(id, limit = 1) {
     const response = await query('thread/queue/list', { threadId: id, limit });
     return checkedPage(response, null, limit);
@@ -530,43 +613,68 @@ export function createGateway({ socket, guard, wake, timeoutMs, transport: suppl
     return isOrdinary(thread) && thread.id === id ? thread : null;
   }
 
-  async function writeRestriction(id, latest, queue, read = readThread) {
+  function pinnedWriteRestriction(thread) {
+    if (!isPinEligible(thread) || thread.attachedToThreadId != null ||
+        sectionPinState(thread.section) !== true || thread.canAcceptDirectInput === false) {
+      return '无法确认该置顶会话允许写入。';
+    }
+    if (thread.status?.type !== 'notLoaded') return '官方共享进程正在使用该会话。';
+    return '';
+  }
+
+  async function writeRestriction(id, latest, queue, pin, read = readThread) {
     if (latest?.status !== 'completed') return '须确认最近一轮已完成后才能发送。';
     if (queue.data.length || queue.nextCursor !== null) return '该会话已有消息排队。';
     const restriction = await verifyDesktop(id);
     if (restriction) return restriction;
     const thread = await read(id);
     if (!thread) return '无法确认该会话允许写入。';
+    if (pin) return pinnedWriteRestriction(pin) || pinnedWriteRestriction(thread);
     if (thread.status?.type !== 'notLoaded') return '官方共享进程正在使用该会话。';
     return '';
   }
 
-  async function checkSubmission(id, clientId) {
-    await requireEligibleThread(id);
+  async function checkSubmission(id, clientId, expectedScope, expectedTurnId) {
+    const { scope, pin } = await readScope(id, allowPinnedSend === true);
+    if (expectedScope && scope !== expectedScope) throw failure(404, '找不到当前可访问的会话。');
     const { data: turns } = await turnPage(id);
-    if (hasSubmission(turns, clientId)) return true;
+    if (hasSubmission(turns, clientId)) return null;
+    if (expectedTurnId && turns[0]?.id !== expectedTurnId) throw failure(409, '会话已更新，请重新核对建议。');
     if (turns[0]?.status !== 'completed') throw failure(409, '须确认最近一轮已完成后才能发送。');
     const queue = await queuePage(id);
-    if (queue.data.some(item => item?.clientUserMessageId === clientId)) return true;
-    const reason = await writeRestriction(id, turns[0], queue);
+    if (queue.data.some(item => item?.clientUserMessageId === clientId)) return null;
+    const reason = await writeRestriction(id, turns[0], queue, pin);
     if (reason) throw failure(409, reason);
-    return false;
+    return scope;
+  }
+
+  async function recheckPinnedSend(id) {
+    const { pin } = await readScope(id);
+    if (!pin) throw failure(404, '找不到当前可访问的会话。');
+    const reason = pinnedWriteRestriction(pin) || await verifyDesktop(id);
+    if (reason) throw failure(409, reason);
   }
 
   async function loadHistory(id, cursor) {
-    await requireEligibleThread(id);
+    const { scope, pin } = await readScope(id);
     const { data, nextCursor } = await turnPage(id, cursor);
     let metadataRead;
     const readMetadata = () => (metadataRead ??= readThread(id));
     let reason = '';
     try {
-      if (sending.has(id)) {
+      if (scope === 'other' && allowPinnedSend !== true) {
+        reason = '其他账号的置顶会话仅供查看。';
+      } else if (sending.has(id)) {
         reason = busy;
       } else {
         const latest = cursor ? (await turnPage(id, null, 1)).data[0] : data[0];
         reason = latest?.status === 'completed'
-          ? await writeRestriction(id, latest, await queuePage(id), readMetadata)
+          ? await writeRestriction(id, latest, await queuePage(id), pin, readMetadata)
           : '须确认最近一轮已完成后才能发送。';
+        if (!reason && pin) {
+          const current = await readScope(id);
+          reason = current.pin ? pinnedWriteRestriction(current.pin) : unavailable;
+        }
       }
     } catch {
       reason = unavailable;
@@ -582,11 +690,13 @@ export function createGateway({ socket, guard, wake, timeoutMs, transport: suppl
     };
     const turns = [];
     for (const turn of unique.values()) turns.unshift(await publicTurn(turn, publishImage, id));
-    return { turns, nextCursor, writable: !reason, reason, settings };
+    const page = { turns, nextCursor, writable: !reason, reason, settings };
+    if (cursor === null && typeof thread?.path === 'string') historyPaths.set(page, { id, path: thread.path });
+    return page;
   }
 
   async function loadImage(id, reference) {
-    await requireEligibleThread(id);
+    await readScope(id);
     const { turnId, itemId } = reference;
     const response = await query('thread/items/read', { threadId: id, turnId, itemIds: [itemId] }, historyTransport);
     const record = response?.data?.length === 1 ? response.data[0] : null;
@@ -625,7 +735,9 @@ export function createGateway({ socket, guard, wake, timeoutMs, transport: suppl
   }
 
   return {
+    recheckSubscriptions: Boolean(allowedPins),
     replies,
+    tasks,
     async models() {
       if (modelsRead) return modelsRead;
       modelsRead = loadModels();
@@ -677,24 +789,33 @@ export function createGateway({ socket, guard, wake, timeoutMs, transport: suppl
         ...(sharedRoot && threads.length ? { sharedRoot: true } : {})
       };
     },
-    async list(cursor) {
-      const page = await threadPage({ cursor: inputCursor(cursor) });
+    async list(cursor, { stateOnly = false } = {}) {
+      // A state-file wake must not trigger a rollout scan that can update the same index.
+      const page = await threadPage({ cursor: inputCursor(cursor), useStateDbOnly: stateOnly || undefined });
       const unique = new Map(page.data.filter(isOrdinary).map(thread => [thread.id, thread]));
       const result = { threads: [...unique.values()].map(threadSummary), nextCursor: page.nextCursor };
       if (cursor) return result;
       try {
-        const pins = checkedPage(await query('thread/list', {
-          limit: 100, currentAccountOnly: true, archived: false, sourceKinds,
-          sectionId: pinnedSection, sortKey: 'section_position', useStateDbOnly: true, modelProviders: []
-        }), null, 100);
-        const ordered = new Map();
-        for (const thread of pins.data) {
-          if (isOrdinary(thread) && sectionPinState(thread.section) === true) {
-            ordered.set(thread.id, threadSummary(thread));
-          }
-        }
-        result.threads = [...ordered.values(), ...result.threads.filter(t => !ordered.has(t.id))];
+        const pins = await pinnedThreads(true);
+        const current = new Map(pins.threads.map(thread => [thread.id, threadSummary(thread)]));
+        const recent = result.threads.filter(t => !current.has(t.id));
+        result.threads = [...current.values(), ...recent];
         if (pins.nextCursor) result.pinNotice = '当前仅展示前 100 条置顶。';
+        if (!allowedPins) return result;
+
+        const all = await pinnedThreads(false);
+        const extra = await authorizedPins(all.threads.filter(thread => !current.has(thread.id) && !unique.has(thread.id)));
+        const readable = new Map(extra.map(thread => [thread.id, {
+          ...threadSummary(thread), canPin: false, sharedPin: true
+        }]));
+        const ordered = new Map();
+        for (const { id } of all.threads) {
+          const summary = current.get(id) ?? readable.get(id);
+          if (summary) ordered.set(id, summary);
+        }
+        for (const [id, summary] of current) ordered.set(id, summary);
+        result.threads = [...ordered.values(), ...recent];
+        if (all.nextCursor) result.pinNotice = '当前仅展示前 100 条置顶。';
       } catch {
         result.pinNotice = '置顶暂时无法同步，请刷新重试。';
       }
@@ -716,6 +837,7 @@ export function createGateway({ socket, guard, wake, timeoutMs, transport: suppl
         try {
           await transport.request('thread/section/move', { threadId: id, sectionId: pinned ? pinnedSection : null });
         } catch (error) {
+          if (error?.dispatched === false && error.statusCode) throw error;
           if (error?.dispatched === false || error?.rpcCode === -32601) throw failure(503, unavailable);
           if (error?.rpcCode === -32600 || error?.rpcCode === -32602) {
             throw failure(409, '官方服务拒绝更新置顶，请检查会话后再试。');
@@ -729,7 +851,8 @@ export function createGateway({ socket, guard, wake, timeoutMs, transport: suppl
     async history(value, cursor) {
       const id = threadId(value);
       const page = inputCursor(cursor);
-      const key = JSON.stringify([id, page]);
+      // Every request must recheck cross-account access, even while a previous read is pending.
+      const key = allowedPins ? Symbol() : JSON.stringify([id, page]);
       const pending = historyReads.get(key);
       if (pending) return pending;
       if (historyReads.size >= 32) throw failure(503, unavailable);
@@ -741,23 +864,40 @@ export function createGateway({ socket, guard, wake, timeoutMs, transport: suppl
         historyReads.delete(key);
       }
     },
+    watchHistory(value, onChange, onLost) {
+      const id = threadId(value);
+      const observation = createRolloutWatch(rolloutRoot, id, onChange, onLost);
+      if (closed) observation.close();
+      else historyWatches.add(observation);
+      return {
+        sync(page) {
+          const candidate = historyPaths.get(page);
+          return observation.sync(candidate?.id === id ? candidate.path : undefined);
+        },
+        close() {
+          observation.close();
+          historyWatches.delete(observation);
+        }
+      };
+    },
     async image(value, key) {
       const id = threadId(value);
       if (typeof key !== 'string' || !imageKeyPattern.test(key)) throw failure(404, imageUnavailable);
       const reference = images.reference(id, key);
       if (!reference) throw failure(404, imageUnavailable);
-      const pending = imageReads.get(key);
+      const requestKey = allowedPins ? Symbol() : key;
+      const pending = imageReads.get(requestKey);
       if (pending) return pending;
       if (imageReads.size >= 16) throw failure(503, unavailable);
       const reading = loadImage(id, reference);
-      imageReads.set(key, reading);
+      imageReads.set(requestKey, reading);
       try {
         return await reading;
       } finally {
-        imageReads.delete(key);
+        imageReads.delete(requestKey);
       }
     },
-    async send(value, { clientId, text, files } = {}) {
+    async send(value, { clientId, text, files, expectedTurnId } = {}) {
       const id = threadId(value);
       if (files !== undefined) validateFiles(files);
       if (typeof clientId !== 'string' || !clientIdPattern.test(clientId) ||
@@ -770,7 +910,8 @@ export function createGateway({ socket, guard, wake, timeoutMs, transport: suppl
       let upload;
       let retainUpload = false;
       try {
-        if (await checkSubmission(id, clientId)) return { state: 'accepted' };
+        const scope = await checkSubmission(id, clientId, undefined, expectedTurnId);
+        if (!scope) return { state: 'accepted' };
         if (files?.length) upload = await uploadStore.save(id, clientId, files);
 
         const images = [];
@@ -781,11 +922,12 @@ export function createGateway({ socket, guard, wake, timeoutMs, transport: suppl
         }
         const body = documents.length ? withFiles(text, documents) : text;
         const input = body.trim() ? [{ type: 'text', text: body, text_elements: [] }, ...images] : images;
-        if (upload && await checkSubmission(id, clientId)) {
+        if (upload && !await checkSubmission(id, clientId, scope, expectedTurnId)) {
           retainUpload = true;
           return { state: 'accepted' };
         }
 
+        if (scope === 'other') await recheckPinnedSend(id);
         let response;
         retainUpload = true;
         try {
@@ -793,6 +935,10 @@ export function createGateway({ socket, guard, wake, timeoutMs, transport: suppl
             threadId: id, clientUserMessageId: clientId, input
           });
         } catch (error) {
+          if (error?.dispatched === false && error.statusCode) {
+            retainUpload = false;
+            throw error;
+          }
           if (error?.dispatched === false || error?.rpcCode === -32601) {
             retainUpload = false;
             throw failure(503, unavailable);
@@ -816,10 +962,14 @@ export function createGateway({ socket, guard, wake, timeoutMs, transport: suppl
       }
     },
     close() {
+      closed = true;
+      for (const observation of historyWatches) observation.close();
+      historyWatches.clear();
       transport.close();
       if (modelTransport !== transport) modelTransport.close();
       if (historyTransport !== transport) historyTransport.close();
       if (replyHistoryTransport !== transport) replyHistoryTransport.close();
+      if (taskHistoryTransport !== transport) taskHistoryTransport.close();
     }
   };
 }

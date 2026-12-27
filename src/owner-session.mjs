@@ -1,0 +1,317 @@
+import {randomUUID,createHash} from 'node:crypto'
+import {homedir} from 'node:os'
+import {join} from 'node:path'
+import {mkdir,readFile,writeFile,unlink} from 'node:fs/promises'
+import {fileURLToPath} from 'node:url'
+import {identity,candidates} from './windows-browser.mjs'
+import {readWindowsIndex} from './windows-index.mjs'
+import {readWindowsHeader} from './windows-rollout.mjs'
+import {publicTurn,threadSummary} from './gateway.mjs'
+import {orderedRows,setOwnerPin} from './owner-pins.mjs'
+import {completedActivity} from './owner-activity.mjs'
+import {createOwnerLive} from './owner-live.mjs'
+import {ownerCreation} from './owner-create.mjs'
+import {ownerAccount} from './owner-account.mjs'
+
+export const uuid=/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
+export function problem(message,status=409){return Object.assign(new Error(message),{publicMessage:message,statusCode:status})}
+const requireOk=(condition,msg)=>{if(!condition) throw problem(msg)}
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+const same=(a,b)=>a.userId===b.userId && a.accountId===b.accountId && a.sessionId===b.sessionId
+const done=new Set(['completed','interrupted','failed'])
+export function accountKey(account) {
+  return createHash('sha256').update(JSON.stringify([account.userId,account.accountId,account.sessionId])).digest('base64url')
+}
+
+export async function ownedRows(client,account,id,home=homedir()) {
+  const index=await readWindowsIndex(home,account,id)
+  if(id&&!index.has(id)) throw problem('此会话不属于当前账号或已归档。',404)
+  const rows=await candidates(client,index,id)
+  const accepted=[]
+  let recent=0,pins=0
+  for(const row of orderedRows(rows,{limit:false})){
+    if(id&&id!==row.id)continue
+    const pinned=threadSummary(row).pinned
+    if(pinned&&pins>=100)continue
+    if(!pinned&&recent>=100)break
+    const header=await readWindowsHeader({home,path:index.get(row.id).path,id:row.id})
+    if(header?.userId===account.userId&&header.accountId===account.accountId){
+      accepted.push(row)
+      if(pinned)pins++;else recent++
+    }
+  }
+  return accepted
+}
+
+export function createOwnerSession({client,account,host,lookup=ownedRows,verify=identity,
+  directory=fileURLToPath(new URL('../.local/owner-submissions/',import.meta.url)),legacy=fileURLToPath(new URL('../.local/submissions/',import.meta.url))}){
+  const active=new Map(), requests=new Map(), loaded=new Set(), ambiguous=new Set()
+  const ended=new Set()
+  const live=createOwnerLive()
+  let choices
+  const rpc=(method,params)=>client.request(method,params)
+  async function authorize(){
+    requireOk(client.alive && same(await verify(client),account),'账号或工作区已变化，请先交还电脑。')
+  }
+  async function rowFor(id){
+    requireOk(typeof id==='string'&&uuid.test(id),'会话编号无效。')
+    const row=(await lookup(client,account,id)).find(r=>r.id===id)
+    if(!row)throw problem('当前账号无法访问该会话。',404)
+    return row
+  }
+  async function list(){
+    await authorize()
+    const rows=await lookup(client,account,null)
+    await authorize()
+    return {threads:orderedRows(rows).map(row=>{
+      const summary=threadSummary({...row,name:row.name||row.preview?.split('\n')[0]})
+      if(loaded.has(row.id)&&row.status?.type==='idle')
+        summary.canPin=threadSummary({...row,status:{type:'notLoaded'}}).canPin
+      if(active.has(row.id))summary.canPin=false
+      return summary
+    })}
+  }
+  async function listen(id,res,check){
+    async function validate(){
+      await check()
+      await authorize()
+      await rowFor(id)
+      await authorize()
+    }
+    await validate()
+    live.listen(id,res,validate)
+  }
+  async function models(){
+    await authorize()
+    if(!choices){
+      let cursor=null
+      const all=[]
+      for(let i=0;i<10;i++){
+        const page=await rpc('model/list',{cursor,limit:100,includeHidden:false})
+        for(const m of page.data){
+          if(m.hidden||typeof m.model!=='string')continue
+          const efforts=(m.supportedReasoningEfforts??[]).map(e=>e.reasoningEffort).filter(e=>typeof e==='string')
+          if(efforts.length)all.push({id:m.model,displayName:m.displayName||m.model,efforts})
+        }
+        cursor=page.nextCursor
+        if(!cursor)break
+      }
+      choices=all
+    }
+    return {models:choices}
+  }
+  const meta=async id=>(await rpc('thread/read',{threadId:id,includeTurns:false})).thread
+  const history=async id=>(await rpc('thread/turns/list',{threadId:id,sortDirection:'desc',itemsView:'full',limit:12})).data
+  // Sending needs the turn identity and status, not the preceding transcript.
+  const latest=async id=>{
+    const page=await rpc('thread/turns/list',{threadId:id,sortDirection:'desc',itemsView:'summary',limit:1})
+    requireOk(Array.isArray(page?.data)&&page.data.length<=1&&
+      (page.data.length ? typeof page.data[0]?.id==='string'&&page.data[0].id.length>0&&typeof page.data[0].status==='string' : !page.nextCursor),
+      '无法确认最新轮次。')
+    return page.data
+  }
+  const pendingFile=id=>join(directory,'pending-'+id)
+  async function pending(id,turns){
+    for(const [path,own] of [[pendingFile(id),true],[join(legacy,'pending-'+id),false]]){
+      let key
+      try{key=await readFile(path,'utf8')}catch(e){if(e.code==='ENOENT')continue;throw e}
+      if(!uuid.test(key))return true
+      // Only a full, exact client ID match may resolve an outstanding receipt.
+      turns??=await history(id)
+      if(!turns.some(t=>t.items?.some(i=>i.type==='userMessage'&&i.clientId===key)))return true
+      if(own)await unlink(path).catch(e=>{if(e.code!=='ENOENT')throw e})
+    }
+    return false
+  }
+  async function reserve(id,key){
+    requireOk(typeof key==='string'&&uuid.test(key),'消息编号无效。')
+    await mkdir(directory,{recursive:true,mode:0o700})
+    try{
+      await writeFile(join(directory,key),'',{flag:'wx',mode:0o600,flush:true})
+      await writeFile(pendingFile(id),key,{flag:'wx',mode:0o600,flush:true})
+    }catch(e){
+      if(e.code==='EEXIST')throw problem('此消息已提交或已有待确认消息，请核对历史。')
+      throw e
+    }
+  }
+  async function snapshot(id,light=false){
+    const info=await meta(id)
+    requireOk(info?.id===id&&!info.ephemeral,'无法确认原会话。')
+    const turns=light?await latest(id):await history(id)
+    const head=turns[0]
+    const queued=await rpc('thread/queue/list',{threadId:id,limit:1})
+    const unresolved=await pending(id,light?undefined:turns)
+    const busy=active.get(id)
+    const blocked=unresolved?'上次提交仍待核对，请勿重复发送。':
+      queued.data.length||queued.nextCursor?'电脑仍有排队消息，请先在电脑上处理。':
+      !busy && (info.status?.type==='active'||(head&&!done.has(head.status)))?'上一轮状态未确认，暂不可发送。':''
+    return {info,turns,head,blocked,unresolved}
+  }
+  async function detail(id){
+    await authorize()
+    await rowFor(id)
+    const s=await snapshot(id)
+    const turns=await Promise.all([...s.turns].reverse().map(async t=>{
+      const view=await publicTurn(t,undefined,id)
+      const activity=completedActivity(t)
+      if(activity)view.activity=activity
+      return view
+    }))
+    await authorize()
+    return {turns,settings:{model:s.info.model??null,reasoningEffort:s.info.reasoningEffort??null},
+      activeId:active.get(id)??null,requests:[...requests.values()].filter(v=>v.threadId===id).map(v=>v.view),
+      blocked:s.blocked||undefined,uncertain:s.unresolved}
+  }
+  function event(method,p){
+    const id=p?.threadId,turn=p?.turn
+    if(!loaded.has(id))return
+    if(method==='turn/started'&&turn?.id)active.set(id,turn.id)
+    if(method==='thread/closed'||(active.has(id)&&active.get(id)===(p.turnId??turn?.id)))live.event(method,p)
+    if(method==='turn/completed'&&turn?.id&&done.has(turn.status)){
+      ended.add(turn.id)
+      if(active.get(id)===turn.id)active.delete(id)
+      for(const [k,r] of requests)if(r.threadId===id&&r.turnId===turn.id){requests.delete(k);r.reject(problem('任务已结束。'))}
+    }
+    if(method==='thread/closed'&&!active.has(id))loaded.delete(id)
+  }
+  function onRequest(method,p){
+    const threadId=p?.threadId,turnId=p?.turnId
+    requireOk(loaded.has(threadId)&&turnId&&active.get(threadId)===turnId,'无法确认请求来源。')
+    const id=randomUUID()
+    const view={id,kind:'approval',title:'',detail:''}
+    if(method==='item/commandExecution/requestApproval'){
+      requireOk(!p.additionalPermissions&&!p.networkApprovalContext&&typeof p.cwd==='string'&&p.cwd.length,'此授权需要在电脑上核对。')
+      requireOk(typeof p.command==='string'&&p.command.length>0&&p.command.length<=16000,'无法展示完整命令。')
+      view.title='允许这次命令执行？'
+      view.detail=[p.cwd,p.command,p.reason].filter(Boolean).join('\n')
+    }else if(method==='item/fileChange/requestApproval'){
+      // A path alone cannot establish what would be changed.
+      throw problem('暂不支持在手机批准未展示差异的文件变更。')
+    }else if(method==='item/tool/requestUserInput'){
+      requireOk(p.questions?.length&&p.questions.every(q=>!q.isSecret&&typeof q.id==='string'&&typeof q.question==='string'),'此问题需要回到电脑处理。')
+      view.kind='question';view.title='需要你的回答'
+      view.questions=p.questions.map(q=>({id:q.id,question:q.question,other:q.isOther===true,
+        options:(q.options??[]).map(o=>({label:o.label,description:o.description}))}))
+    }else throw problem('暂不支持这类请求。')
+    return new Promise((resolve,reject)=>{
+      requests.set(id,{view,threadId,turnId,resolve,reject})
+      live.refresh(threadId)
+    })
+  }
+  function answer(id,data){
+    const q=requests.get(data.requestId)
+    requireOk(q&&q.threadId===id&&q.turnId===data.turnId&&active.get(id)===data.turnId,'请求已失效。')
+    let result
+    if(q.view.kind==='approval'){
+      requireOk(typeof data.accept==='boolean','请选择同意或拒绝。')
+      result={decision:data.accept?'accept':'decline'}
+    }else{
+      const answers=Object.create(null)
+      for(const item of q.view.questions){
+        const value=data.answers?.[item.id]
+        requireOk(typeof value==='string'&&value.trim().length&&value.length<=10000,'请填写每个问题。')
+        requireOk(!item.options.length||item.other||item.options.some(o=>o.label===value),'请从可用选项中选择。')
+        answers[item.id]={answers:[value]}
+      }
+      result={answers}
+    }
+    requests.delete(q.view.id);q.resolve(result);live.refresh(id);return {state:'accepted'}
+  }
+  async function ensureWriter(id,row,s){
+    if(!loaded.has(id)){
+      const owners=await host.owners(id)
+      requireOk(!owners.length&&s.info.status?.type==='notLoaded','该会话仍由其他进程占用。')
+      const params={threadId:id,excludeTurns:true}
+      if(s.info.model)params.model=s.info.model
+      if(s.info.reasoningEffort)params.config={model_reasoning_effort:s.info.reasoningEffort}
+      if(row.cwd)params.cwd=row.cwd
+      const result=await rpc('thread/resume',params)
+      requireOk(result.thread?.id===id,'未恢复原会话。')
+      loaded.add(id)
+    }
+    const writer=await host.owners(id)
+    requireOk(loaded.has(id)&&writer.length===1&&writer[0]===client.pid,'无法确认手机独占，已暂停写入。')
+  }
+  async function action(id,data){
+    await authorize()
+    requireOk(!creating.has(id),'新会话仍在创建，请稍候。')
+    if(data.action==='pin')return setOwnerPin({client,id,pinned:data.pinned,authorize,rowFor,host,loaded,active})
+    const row=await rowFor(id)
+    const kind=data.action
+    const current=active.get(id)
+    if(['steer','interrupt','answer'].includes(kind)){
+      requireOk(current&&current===data.turnId,'执行轮次已变化，请核对后再操作。')
+      const pids=await host.owners(id)
+      requireOk(pids.length===1&&pids[0]===client.pid,'当前会话的控制权已变化。')
+      if(kind==='answer')return answer(id,data)
+      if(kind==='interrupt'){
+        await rpc('turn/interrupt',{threadId:id,turnId:current})
+        return {state:'requested',turnId:current}
+      }
+    }else requireOk(['send','settings'].includes(kind)&&!current,'正在执行，请使用追加或停止。')
+    requireOk(!(host.running ? await host.running() : (await host.inspect()).running),'电脑端已打开，请先退出桌面端或交还电脑。')
+    if(kind!=='settings')requireOk(typeof data.text==='string'&&data.text.trim()&&data.text.length<=100000,'消息为空或过长。')
+    if(kind==='settings'){
+      const {models:catalog}=await models()
+      requireOk(catalog.some(m=>m.id===data.model&&m.efforts.includes(data.effort)),'模型或思考强度不在可用列表中。')
+    }
+    const s=await snapshot(id,true)
+    if(kind!=='steer'){
+      requireOk(!s.blocked,s.blocked)
+      requireOk((s.head?.id??null)===data.expectedTurnId,'会话已更新，已保留草稿。')
+      await ensureWriter(id,row,s)
+    }else requireOk(!s.unresolved,'上次提交结果待确认。')
+    await authorize()
+    if(kind!=='steer'){
+      const now=await snapshot(id,true)
+      requireOk(loaded.has(id)&&!now.blocked&&!active.has(id)&&now.info.status?.type==='idle'&&(now.head?.id??null)===data.expectedTurnId,'会话状态变化，请重新核对。')
+    }
+    if(kind==='settings'){
+      await rpc('thread/settings/update',{threadId:id,model:data.model,effort:data.effort})
+      for(let n=0;n<20;n++){
+        const next=await meta(id)
+        if(next.model===data.model&&next.reasoningEffort===data.effort)return {state:'confirmed'}
+        await delay(120)
+      }
+      throw problem('尚未确认模型变更，请核对当前设置。')
+    }
+    requireOk(loaded.has(id)&&active.get(id)===current,'执行轮次已变化，请核对后重试。')
+    await reserve(id,data.clientId)
+    const args={threadId:id,clientUserMessageId:data.clientId,input:[{type:'text',text:data.text,text_elements:[]}]}
+    try{
+      const result=kind==='steer'?await rpc('turn/steer',{...args,expectedTurnId:current}):await rpc('turn/start',args)
+      const turnId=kind==='steer'?result.turnId:result.turn?.id
+      requireOk(turnId&&(kind!=='steer'||turnId===current),'尚未确认消息是否已送达。')
+      if(!ended.has(turnId))active.set(id,turnId)
+      await unlink(pendingFile(id)).catch(()=>{})
+      ambiguous.delete(id)
+      return {state:'accepted',turnId}
+    }catch(e){
+      if(e.dispatched===false||Number.isInteger(e.rpcCode))await unlink(pendingFile(id)).catch(()=>{})
+      else ambiguous.add(id)
+      throw problem(Number.isInteger(e.rpcCode)?'当前轮次拒绝了操作，请核对后再试。':'未能确认提交结果，请勿重复发送。')
+    }
+  }
+  async function canRelease(){
+    requireOk(!active.size&&!requests.size,'任务或请求还未结束。请等待完成，或在原会话中停止。')
+    for(const id of loaded){
+      const t=await meta(id)
+      requireOk(['idle','notLoaded'].includes(t.status?.type),'尚未确认所有任务结束。')
+      if(ambiguous.has(id))requireOk(!await pending(id,await history(id)),'仍有待核对的消息。')
+    }
+    requireOk(!active.size&&!requests.size,'仍有任务运行。')
+  }
+  function dispose(){
+    live.dispose()
+    for(const q of requests.values())q.reject(problem('会话已关闭。'))
+    requests.clear()
+  }
+  const accountInfo=()=>ownerAccount({client,account,authorize})
+  const {create,creation,projects,creating}=ownerCreation({client,host,authorize,lookup,account,directory,models,
+    loaded,active,ended,ambiguous,rowFor,reserveFirst:reserve,
+    async clearFirst(id,key){
+      const value=await readFile(pendingFile(id),'utf8').catch(()=>null)
+      if(value===key)await unlink(pendingFile(id)).catch(()=>{})
+    }})
+  return {create,creation,projects,list,detail,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active}
+}

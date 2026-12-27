@@ -1,0 +1,118 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {EventEmitter} from 'node:events'
+import {randomUUID} from 'node:crypto'
+import {createOwnerLive} from '../src/owner-live.mjs'
+import {createOwnerSession} from '../src/owner-session.mjs'
+import {publicTurn} from '../src/gateway.mjs'
+
+class Response extends EventEmitter {
+  frames=[]
+  writeHead(status,headers){assert.equal(status,200);assert.match(headers['Cache-Control'],/no-store/)}
+  write(line){this.frames.push(JSON.parse(line))}
+  end(){this.writableEnded=true;this.emit('close')}
+}
+const start={threadId:'a',turnId:'t',item:{type:'agentMessage',id:'i',phase:'commentary'}}
+const delta={threadId:'a',turnId:'t',itemId:'i',delta:'你好🌱'}
+test('live text is scoped to visible agent items and offsets survive reconnect',()=>{
+  const live=createOwnerLive(),a=new Response(),b=new Response(),c=new Response()
+  live.listen('a',a);live.listen('b',b)
+  live.event('item/started',start)
+  live.event('item/reasoning/textDelta',delta)
+  live.event('item/agentMessage/delta',{...delta,turnId:'wrong'})
+  live.event('item/agentMessage/delta',{...delta,itemId:'wrong'})
+  live.event('item/agentMessage/delta',delta)
+  live.event('item/agentMessage/delta',{...delta,delta:'继续'})
+  assert.deepEqual(a.frames.map(f=>f.offset),[undefined,0,4])
+  assert.equal(a.frames[1].kind,'progress')
+  assert.equal(b.frames.length,1)
+  a.end()
+  live.listen('a',c)
+  assert.equal(c.frames[1].text,'你好🌱继续')
+  live.event('item/completed',start)
+  live.event('item/agentMessage/delta',delta)
+  assert.equal(c.frames.at(-1).type,'sync')
+  assert.equal(a.frames.length,3)
+  live.dispose()
+  assert.ok(c.writableEnded&&b.writableEnded)
+})
+test('tools, hidden text, async cards and private control payloads never become live text',()=>{
+  for(const patch of [{type:'reasoning'},{type:'commandExecution'},{moderation:{moderated:true}},{delivery:'async'},{phase:'hidden'}]){
+    const live=createOwnerLive(),res=new Response()
+    live.listen('a',res)
+    live.event('item/started',{...start,item:{...start.item,...patch}})
+    live.event('item/agentMessage/delta',delta)
+    assert.ok(res.frames.every(f=>f.type==='ready'||f.type==='activity'))
+    assert.ok(res.frames.every(f=>!('text' in f)))
+    live.dispose()
+  }
+  const live=createOwnerLive(),res=new Response()
+  live.listen('a',res)
+  live.event('item/started',start)
+  for(const text of ['<hea','rtbeat>','never'])live.event('item/agentMessage/delta',{...delta,delta:text})
+  assert.equal(res.frames.length,1)
+  live.dispose()
+})
+test('request cards check ownership, current turn, answers and allowed free text',async()=>{
+  const id=randomUUID(),account={sessionId:'s',accountId:'a',userId:'u'},turnId=randomUUID()
+  const client={pid:3,alive:true,request:async m=>{
+    if(m==='thread/read')return {thread:{id,status:{type:'active'}}}
+    if(m==='thread/queue/list'||m==='thread/turns/list')return {data:[]}
+    assert.fail(m)
+  }}
+  const session=createOwnerSession({client,account,lookup:async()=>[{id}],verify:async()=>account,host:{owners:async()=>[3]}})
+  session.loaded.add(id)
+  const res=new Response()
+  await assert.rejects(session.listen(randomUUID(),res,async()=>{}))
+  await assert.rejects(session.listen(id,res,async()=>{throw Error('expired')}))
+  assert.equal(res.frames.length,0)
+  await session.listen(id,res,async()=>{})
+  session.event('turn/started',{threadId:id,turn:{id:turnId}})
+  const method='item/tool/requestUserInput'
+  const choice={id:'first',question:'第一题',options:[{label:'A'}]}
+  const params={threadId:id,turnId,questions:[choice,{...choice,id:'second',isOther:true}]}
+  assert.throws(()=>session.onRequest(method,{...params,questions:[{...choice,isSecret:true}]}))
+  const result=session.onRequest(method,params)
+  const [request]=(await session.detail(id)).requests
+  assert.equal(request.questions[1].other,true)
+  const data={action:'answer',requestId:request.id,turnId,answers:{first:'B',second:'其他'}}
+  await assert.rejects(session.action(id,data))
+  data.answers.first='A'
+  await assert.rejects(session.action(id,{...data,turnId:randomUUID()}))
+  await session.action(id,data)
+  assert.deepEqual(JSON.parse(JSON.stringify(await result)),{answers:{first:{answers:['A']},second:{answers:['其他']}}})
+  await assert.rejects(session.action(id,data))
+  session.dispose()
+  assert.ok(res.writableEnded)
+})
+test('partial answers stay visible in snapshots',async()=>{
+  const turn=await publicTurn({id:'t',status:'inProgress',items:[{...start.item,phase:'partial_answer',text:'部分'}]})
+  assert.equal(turn.items[0].kind,'answer')
+})
+test('activity is aggregated per turn, redacted, deduplicated and replayable',()=>{
+  const live=createOwnerLive(),res=new Response(),other=new Response()
+  live.listen('a',res);live.listen('b',other)
+  const item={id:'sensitive-id',type:'commandExecution',command:'sensitive-command',output:'sensitive-output'}
+  const event=(verb,patch)=>live.event('item/'+verb,{threadId:'a',turnId:'t',item:{...item,...patch}})
+  event('started');event('started')
+  event('started',{id:'r',type:'reasoning',summary:['sensitive-reasoning']})
+  assert.equal(res.frames.at(-1).thinking,true)
+  event('completed',{id:'r',type:'reasoning'})
+  assert.equal(res.frames.at(-1).thinking,false)
+  event('started',{id:'second',type:'webSearch'})
+  event('completed',{status:'failed'})
+  event('started')
+  const reconnect=new Response()
+  live.listen('a',reconnect)
+  const view=reconnect.frames.at(-1)
+  assert.deepEqual([view.total,view.running,view.failed],[2,1,1])
+  assert.ok(!JSON.stringify(res.frames).includes('sensitive'))
+  assert.equal(other.frames.length,1)
+  event('completed',{id:'second',type:'webSearch',moderation:{moderated:true}})
+  assert.equal(res.frames.at(-1).total,1)
+  live.event('turn/completed',{threadId:'a',turn:{id:'t',status:'completed'}})
+  const after=new Response()
+  live.listen('a',after)
+  assert.deepEqual(after.frames,[{type:'ready'}])
+  live.dispose()
+})

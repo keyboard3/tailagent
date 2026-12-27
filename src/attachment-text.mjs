@@ -1,6 +1,7 @@
 import { lstat, realpath } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { basename, dirname, join } from 'node:path'
+import { windowsPath, readWindowsFile } from './windows-files.mjs'
 
 export const uploadsRoot = fileURLToPath(new URL('../.local/uploads', import.meta.url))
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
@@ -13,8 +14,14 @@ export function withFiles(text, attachments) {
 }
 
 export function isUploadedPath(path, threadId, clientId) {
-  return typeof path === 'string' && uuid.test(threadId) && uuid.test(clientId) &&
-    dirname(path) === join(uploadsRoot, threadId, clientId) &&
+  if (typeof path !== 'string' || !uuid.test(threadId) || !uuid.test(clientId)) return false
+  if (process.platform === 'win32') {
+    try {
+      const file = windowsPath(path)
+      return dirname(file).toLowerCase() === join(uploadsRoot, threadId, clientId).toLowerCase()
+    } catch { return false }
+  }
+  return dirname(path) === join(uploadsRoot, threadId, clientId) &&
     path === join(uploadsRoot, threadId, clientId, basename(path))
 }
 
@@ -25,6 +32,7 @@ async function stored({name,path}) {
   if (!/^[1-6]-/.test(filename) || !name.includes('.')) return false
   const i = name.lastIndexOf('.')
   if (filename.slice(2) !== name.slice(0,i).replace(/[ ()]+/g,'_') + name.slice(i).toLowerCase()) return false
+  if (process.platform === 'win32') return await readWindowsFile(windowsPath(path), uploadsRoot, false) > 0
   if (await realpath(path) !== path) return false
   const stat = await lstat(path)
   return stat.isFile() && stat.nlink === 1 && !(stat.mode & 0o077) && stat.uid === process.getuid()

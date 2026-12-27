@@ -1,5 +1,6 @@
 import { uploadsRoot, isUploadedPath } from './attachment-text.mjs';
 import { constants } from 'node:fs';
+import { windowsPath, readWindowsFile } from './windows-files.mjs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import os from 'node:os';
 import { dirname, extname, isAbsolute, normalize, resolve, sep } from 'node:path';
@@ -83,8 +84,34 @@ async function verifyFile(handle, path, before, directories) {
   }
 }
 
+export async function readWindowsImage({ path, threadId, projectRoot, uploadClientId }) {
+  if (typeof threadId !== 'string' || !threadIdPattern.test(threadId) ||
+      !imageExtensions.has(extname(path).toLowerCase())) throw new Error();
+  const home = windowsPath(os.homedir());
+  const generated = resolve(home, '.codex', 'generated_images');
+  const requested = windowsPath(path, true);
+  const file = isAbsolute(requested) ? requested : resolve(windowsPath(projectRoot), requested);
+  if (isAbsolute(requested) && isUploadedPath(file, threadId, uploadClientId)) {
+    return readWindowsFile(file, uploadsRoot, true);
+  }
+  const lower = file.toLowerCase();
+  if (contains(uploadsRoot.toLowerCase(), lower)) throw new Error();
+  if (contains(generated.toLowerCase(), lower)) {
+    if (!isAbsolute(requested) || !contains(resolve(generated, threadId).toLowerCase(), lower)) throw new Error();
+  } else {
+    const root = eligibleProjectRoot(windowsPath(projectRoot).toLowerCase(), home.toLowerCase());
+    if (!root || !contains(root, lower) || /^[a-z]:\\(?:windows|program files(?: \(x86\))?|programdata)\\/i.test(root)) {
+      throw new Error();
+    }
+  }
+  return readWindowsFile(file, '', true);
+}
+
 export async function readLocalImage({ path, threadId, projectRoot, uploadClientId } = {}) {
   try {
+    if (process.platform === 'win32') {
+      return (await readWindowsImage({ path, threadId, projectRoot, uploadClientId })).bytes;
+    }
     if (process.platform !== 'darwin' || !validPath(path) || path.endsWith(sep)
       || !imageExtensions.has(extname(path).toLowerCase())
       || typeof threadId !== 'string' || threadId.length !== 36 || !threadIdPattern.test(threadId)) {

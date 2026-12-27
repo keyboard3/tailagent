@@ -1,12 +1,17 @@
 import {createServer} from 'node:http';
-import {mkdir, readFile, writeFile} from 'node:fs/promises';
-import {join, extname} from 'node:path';
+import {mkdir, writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {imageKeyPattern} from './images.mjs';
 import {validateFiles} from './uploads.mjs';
+import {createHistoryStreams} from './history-streams.mjs';
+import {validControl} from './windows-controller.mjs';
+import {createWindowsStreams} from './windows-streams.mjs';
+import {createListStream} from './list-stream.mjs';
+import {createServeIdentity} from './owner-identity.mjs';
+import {createWebAssets,isWebAsset} from './web-assets.mjs';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-const types = {'.webmanifest':'application/manifest+json','.png':'image/png','.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml'};
 const unknown = {state:'unknown',message:'已记录此请求，请核对会话。消息仍可能稍后执行。'};
 const uploadBodyLimit = 20 * 1024**2 + 128 * 1024;
 const uploadConcurrency = 2;
@@ -39,55 +44,21 @@ function json(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-function streams(gateway, interval) {
-  const groups = new Map();
-  return (id, res) => {
-    let group = groups.get(id);
-    if ((!group && groups.size >= 6) || group?.clients.size >= 6)
-      return json(res,429,{message:'打开的页面过多，请关闭部分页面。'});
-    res.writeHead(200,{'Content-Type':'text/event-stream', 'X-Accel-Buffering':'no'});
-    res.write('retry: 2500\n\n');
-    if (!group) {
-      group = {clients:new Set(), last:null, idle:0};
-      groups.set(id,group);
-    }
-    const {clients} = group;
-    clients.add(res);
-    res.once('close', () => {
-      clients.delete(res);
-      if (!clients.size) {
-        clearTimeout(group.timer);
-        groups.delete(id);
-      }
-    });
-    if (group.last) res.write(group.last);
-    if (clients.size > 1) return;
-    async function poll() {
-      try {
-        const frame = 'data: '+ JSON.stringify(await gateway.history(id))+'\n\n';
-        const changed = group.last !== frame;
-        group.idle = changed ? 0 : group.idle + 1;
-        group.last = frame;
-        for (const client of clients) {
-          if (client.writableLength > 2**20) client.destroy();
-          else if (changed || group.idle % 5 === 0) client.write(changed ? frame : ': ping\n\n');
-        }
-        if (clients.size) group.timer = setTimeout(poll, interval * (group.idle > 12 ? 3 : 1));
-      } catch {
-        for (const client of clients) client.end();
-      }
-    }
-    void poll();
-  };
-}
-
 export function mobileServer(gateway, {
+  owner,
+  identifyOwner,
   dist=fileURLToPath(new URL('../dist/',import.meta.url)),
-  records=fileURLToPath(new URL('../.local/submissions/',import.meta.url)), interval=850, tailnetHost, push
+  records=fileURLToPath(new URL('../.local/submissions/',import.meta.url)), interval=850, tailnetHost, push, listWatchRoot, diagnostics, windows=false, web
 }={}) {
   if (tailnetHost !== undefined && !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:10443$/.test(tailnetHost))
     throw new Error('无效的 Tailscale 主机名或端口');
-  const subscribe = streams(gateway,interval);
+  if (diagnostics && (gateway || push || tailnetHost)) throw new Error('诊断模式仅限本机，不能接入业务服务。');
+  if (windows && (push || diagnostics)) throw new Error('Windows 不启用推送。');
+  const windowsEvents=windows && createWindowsStreams();
+  const identify=identifyOwner??createServeIdentity(tailnetHost);
+  const subscribe = !windows && !diagnostics && createHistoryStreams(gateway,interval);
+  const subscribeList = !windows && !diagnostics && createListStream(gateway,listWatchRoot);
+  const serveAsset=web?.serveAsset??createWebAssets({dist,windows,diagnostics});
   let uploading=0;
   return createServer({requestTimeout:15000},async (req,res) => {
     res.setHeader('Cache-Control','no-store');
@@ -104,6 +75,7 @@ export function mobileServer(gateway, {
     if (!req.url.startsWith('/') || req.url.startsWith('//') || req.url.includes('\\'))
       return fail(403,'访问路径无效。');
     let uploadSlot=false;
+    let releaseLegacy;
     try {
       const {pathname:path,searchParams} = new URL(req.url,origin);
       // Launchers can navigate from another site. Only the static app shell
@@ -113,6 +85,78 @@ export function mobileServer(gateway, {
       if (!launch && ((h.origin && h.origin !== origin) ||
           (h['sec-fetch-site'] && !['same-origin','none'].includes(h['sec-fetch-site']))))
         return fail(403,'仅限已配置的同源访问。');
+      const local=!remote && ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress) &&
+        !Object.keys(h).some(key=>key==='forwarded'||key.startsWith('x-forwarded-')||key.startsWith('tailscale-'));
+      if (web && path==='/api/web/restart') {
+        if (!local || req.method!=='POST' || h.origin!==origin || h['x-mobile-request']!=='1' ||
+            h['transfer-encoding']!==undefined || Number(h['content-length']??0)!==0)
+          return fail(403,'仅限本机重启网页服务。');
+        if (!await web.restart()) return fail(503,'网页服务暂未启动。');
+        return json(res,200,{restarted:true});
+      }
+      if (owner && path.startsWith('/api/owner/')) {
+        if (!['GET','POST'].includes(req.method) || h['x-mobile-request']!=='1' ||
+            (req.method==='POST' && (h.origin!==origin || h['content-type']?.split(';')[0]!=='application/json')))
+          return fail(403,'请使用本站的控制面板。');
+        const name=remote?'__Secure-mobidesk-owner':'mobidesk-local-owner';
+        const token=h.cookie?.split(/;\s*/).find(p=>p.startsWith(name+'='))?.slice(name.length+1);
+        const started=performance.now();
+        const [principal,bytes]=await Promise.all([
+          remote ? identify(req,req.method==='POST') : undefined,
+          req.method==='POST' ? readBody(req,420000) : undefined,
+        ]);
+        const ctx={local,token,principal,generation:h['x-owner-generation'],setTicket(value){
+          res.setHeader('Set-Cookie',name+'='+value+'; HttpOnly; SameSite=Strict; Path=/api/owner/; Max-Age=2592000'+(remote?'; Secure':''));
+        }};
+        let body;
+        if(req.method==='POST'){
+          if(!bytes)return fail(413,'请求过大。');
+          try{body=JSON.parse(bytes.toString())}catch{return fail(400,'请求格式错误。')}
+          if(!body||typeof body!=='object'||Array.isArray(body))return fail(400,'无效操作。');
+        }
+        try{
+          if(req.method==='GET'&&path.endsWith('/live'))ctx.stream=res
+          const checked=performance.now()
+          const result=await owner.request(path.slice('/api/owner'.length),body,ctx)
+          if(res.headersSent||res.destroyed)return
+          if(result?.state==='accepted' && ['send','steer'].includes(body?.action))
+            res.setHeader('Server-Timing','prepare;dur='+(checked-started).toFixed(1)+', dispatch;dur='+(performance.now()-checked).toFixed(1))
+          return json(res,200,result)
+        }catch(error){
+          if(res.headersSent||res.destroyed)return res.end()
+          return fail(error.publicMessage?error.statusCode:503,error.publicMessage||'暂时无法确认主控服务、登录账号或会话状态，请在本机检查。')
+        }
+      }
+      if(owner && path.startsWith('/api/'))releaseLegacy=owner.legacy(req,res);
+      let api=gateway;
+      let scope;
+      let streamOptions;
+      if (windows) {
+        if (path==='/sw.js' || path==='/api/push') return fail(403,'Windows 不启用推送。');
+        if (path.startsWith('/api/')) {
+          const reading=req.method==='GET';
+          const controller=reading ? new AbortController() : null;
+          if (controller) res.once('close',()=>controller.abort());
+          if (req.method==='GET' && path==='/api/connection') return json(res,200,await gateway.check());
+          if (req.method==='GET' && path==='/api/scope') return json(res,200,await gateway.scope({signal:controller.signal}));
+          const resource=path.endsWith('/events') || path==='/api/list-events' || path.includes('/images/');
+          scope=resource && req.method==='GET' ? searchParams.get('scope') : h['x-mobile-scope'];
+          if (!scope || !/^[\w-]{43}$/.test(scope)) return fail(403,'请刷新页面并重新核对当前账号。');
+          api=gateway.forScope(scope,reading ? {
+            signal:controller.signal,background:path==='/api/projects' || path==='/api/replies',
+            includeProjects:path==='/api/threads' && searchParams.get('projects')==='1'
+          } : undefined);
+          if (reading && resource) streamOptions={
+            afterRead:searchParams.get('afterRead')==='1',
+            forPoll:signal=>gateway.forScope(scope,{signal,background:true})
+          };
+        }
+      }
+      if (diagnostics) {
+        if (req.method!=='GET') return fail(405,'诊断模式仅支持读取。');
+        if (path==='/api/connection') return json(res,200,await diagnostics());
+        if (path.startsWith('/api/') || path==='/sw.js') return fail(403,'诊断模式未开放此功能。');
+      }
       if (path==='/api/push') {
         if (!push) return fail(503,'通知服务暂不可用。');
         if (req.method==='GET') return json(res,200,{publicKey:push.publicKey});
@@ -135,48 +179,46 @@ export function mobileServer(gateway, {
       const cursor=searchParams.get('cursor') || undefined;
       if (cursor?.length > 4096) return fail(400,'无效分页参数。');
       if (req.method === 'GET') {
-        if (path==='/' || path==='/sw.js' || path==='/mark.svg' || path==='/manifest.webmanifest' ||
-            /^\/icon-(180|192|512)\.png$/.test(path) || /^\/assets\/[\w.-]+\.(js|css|svg)$/.test(path)) {
-          const file=path==='/'?'index.html':path;
-          let data;
-          try { data=await readFile(join(dist,file)); }
-          catch (error) {
-            // An installed window can resume with the previous entry HTML.
-            // Only map a missing Vite entry to its current same-origin counterpart.
-            const stale=/^\/assets\/index-[\w-]{8}\.(js|css)$/.exec(path);
-            if (error.code!=='ENOENT' || !stale) throw error;
-            const html=await readFile(join(dist,'index.html'),'utf8');
-            const entry=[...html.matchAll(/(?:src|href)="(\/assets\/index-[\w-]+\.(?:js|css))"/g)]
-              .map(match=>match[1]).find(name=>extname(name)===extname(file));
-            if (!entry || entry===path) throw error;
-            res.writeHead(307,{Location:entry});
-            return res.end();
-          }
-          res.writeHead(200,{'Content-Type':types[extname(file)]});
-          return res.end(data);
+        if (isWebAsset(path)) {
+          const {status,headers,body}=await serveAsset(path,h['accept-encoding']);
+          if (res.destroyed) return;
+          if (status===404) return fail(404,'资源不存在，请检查构建结果。');
+          if (status===503) return fail(503,'网页服务暂不可用，请稍后重试。');
+          res.writeHead(status,headers);
+          return res.end(body);
         }
-        if (path==='/api/replies') return json(res,200,await gateway.replies());
-        if (path==='/api/models') return json(res,200,await gateway.models());
-        if (path==='/api/projects') return json(res,200,await gateway.projects());
+        if (path==='/api/replies') return json(res,200,await api.replies());
+        if (path==='/api/tasks') return json(res,200,await api.tasks());
+        if (path==='/api/models') return json(res,200,await api.models());
+        if (path==='/api/projects') return json(res,200,await api.projects());
         const project=path.match(/^\/api\/projects\/([a-zA-Z0-9_-]{22})\/threads$/);
-        if (project) return json(res,200,await gateway.projectThreads(project[1],cursor));
-        if (path==='/api/threads') return json(res,200,await gateway.list(cursor));
+        if (project) return json(res,200,await api.projectThreads(project[1],cursor));
+        if (path==='/api/threads') return json(res,200,await api.list(cursor));
+        if (path==='/api/list-events') {
+          if (!(windows ? windowsEvents(api,scope,null,res,streamOptions) : subscribeList(res))) return fail(429,'打开的页面过多，请关闭部分页面。');
+          return;
+        }
       }
       const image=path.match(/^\/api\/threads\/([^/]+)\/images\/([^/]+)$/);
       if (image) {
         const [,id,key]=image;
-        if (!uuid.test(id) || !imageKeyPattern.test(key) || req.url!==path) return fail(404,'找不到页面。');
+        if (!uuid.test(id) || !imageKeyPattern.test(key) || req.url!==(windows ? path+'?scope='+scope : path)) return fail(404,'找不到页面。');
         if (req.method!=='GET') return fail(405,'操作不可用。');
-        const {bytes,mime}=await gateway.image(id,key);
+        const {bytes,mime}=await api.image(id,key);
         res.writeHead(200,{'Content-Type':mime,'Content-Length':bytes.length});
         return res.end(bytes);
       }
-      const match=path.match(/^\/api\/threads\/([^/]+)(?:\/(events|messages|pin))?$/);
+      const match=path.match(/^\/api\/threads\/([^/]+)(?:\/(events|messages|pin|control))?$/);
       if (!match || !uuid.test(match[1])) return fail(404,'找不到页面。');
       const [,id,action]=match;
-      if (!action && req.method==='GET') return json(res,200,await gateway.history(id,cursor));
-      if (action==='events' && req.method==='GET') return subscribe(id,res);
-      if (!['messages','pin'].includes(action) || req.method!=='POST') return fail(405,'操作不可用。');
+      if (windows && action==='control' && req.method==='GET') return json(res,200,await api.controls(id));
+      if (!action && req.method==='GET') return json(res,200,await api.history(id,cursor));
+      if (action==='events' && req.method==='GET') {
+          if (!(windows ? windowsEvents(api,scope,id,res,streamOptions) : subscribe(id,res,searchParams.get('delta')==='1')))
+          return fail(429,'打开的页面过多，请关闭部分页面。');
+        return;
+      }
+      if ((!['messages','pin'].includes(action) && !(windows && action==='control')) || req.method!=='POST') return fail(405,'操作不可用。');
       const contentType=h['content-type'];
       const mediaType=contentType?.split(';')[0];
       const multipart=action==='messages' && mediaType==='multipart/form-data';
@@ -202,37 +244,53 @@ export function mobileServer(gateway, {
         try { data=JSON.parse(body.toString()); }
         catch { return fail(400,'无效消息。'); }
       }
+      if (action==='control') {
+        if (!validControl(data)) return fail(400,'不支持的桌面操作或参数。');
+        return json(res,200,await api.control(id,data));
+      }
       if (action==='pin') {
         if (typeof data?.pinned!=='boolean' || Object.keys(data).length!==1)
           return fail(400,'请指定是否置顶。');
-        return json(res,200,await gateway.pin(id,data.pinned));
+        return json(res,200,await api.pin(id,data.pinned));
       }
       if (typeof data?.clientId!=='string' || !uuid.test(data.clientId) ||
           typeof data.text!=='string' || (!multipart && !data.text.trim()) || data.text.length>16000)
         return fail(400,multipart ? '附件请求的字段无效。' : '请输入 1 至 16000 字的消息并提供请求标识。');
       if (multipart) validateFiles(data.files);
-      await mkdir(records,{recursive:true,mode:0o700});
-      try {
-        await writeFile(join(records,data.clientId),'',{flag:'wx',mode:0o600,flush:true});
-      } catch (e) {
-        if (e.code==='EEXIST') return json(res,200,unknown);
-        throw e;
+      if (!windows) {
+        await mkdir(records,{recursive:true,mode:0o700});
+        try {
+          await writeFile(join(records,data.clientId),'',{flag:'wx',mode:0o600,flush:true});
+        } catch (e) {
+          if (e.code==='EEXIST') return json(res,200,unknown);
+          throw e;
+        }
       }
       try {
         const {clientId,text}=data;
         const message=multipart ? {clientId,text,files:data.files} : {clientId,text};
-        return json(res,200,await gateway.send(id,message));
+        if (!multipart && data.expectedTurnId !== undefined) {
+          if (typeof data.expectedTurnId !== 'string' || !data.expectedTurnId || data.expectedTurnId.length > 256)
+            return fail(400,'轮次编号无效。');
+          message.expectedTurnId=data.expectedTurnId;
+        }
+        const result=await api.send(id,message);
+        if (windows && result.state==='accepted') windowsEvents.accepted(scope,id,clientId);
+        return json(res,200,result);
       } catch (e) {
-        if (multipart && e.notDispatched && e.statusCode >= 400 && e.statusCode <= 599)
+        if ((multipart || windows) && !e.scopeChanged && e.notDispatched && e.statusCode >= 400 && e.statusCode <= 599)
           return json(res,e.statusCode,{state:'rejected',message:e.message});
         if (!e.statusCode) return json(res,200,unknown);
         throw e;
       }
     } catch (e) {
+      if (res.destroyed) return;
+      if (windows && e.scopeChanged) return json(res,409,{message:e.message,scopeChanged:true});
       if (e.code==='ENOENT') return fail(404,'资源不存在，请检查构建结果。');
       if (e.statusCode>=400 && e.statusCode<=599) return fail(e.statusCode,e.message);
       return fail(503,'暂时无法读取 Codex，请稍后再试。');
     } finally {
+      releaseLegacy?.();
       if (uploadSlot) uploading--;
     }
   });

@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { inspectDesktop } from './desktop.mjs';
 import { probeDaemon } from './probe.mjs';
+import { windowsDoctor } from './windows-connection.mjs';
 import { runCheck } from './lifecycle.mjs';
 
 const socket = join(homedir(), '.codex', 'app-server-control', 'app-server-control.sock');
@@ -17,6 +18,17 @@ const messages = {
 if (command !== 'doctor' || args.some(a => a !== '--json')) {
   console.error('Usage: node src/cli.mjs doctor [--json]');
   process.exitCode = 2;
+} else if (process.platform === 'win32') {
+  const result = await windowsDoctor();
+  if (args.includes('--json')) console.log(JSON.stringify(result));
+  else {
+    console.log(result.message);
+    if (result.state === 'connected') {
+      console.log(result.source, result.desktopVersion, '· App Server', result.version, '·', result.transport);
+      console.log('本次仅检查连接和读取。能否发送取决于各会话的写入条件。');
+    }
+  }
+  if (result.state !== 'connected') process.exitCode = 1;
 } else {
   let result;
   try {

@@ -1,0 +1,325 @@
+import {randomBytes,randomInt,randomUUID,timingSafeEqual} from 'node:crypto'
+import {homedir} from 'node:os'
+import {readdir} from 'node:fs/promises'
+import {setTimeout as delay} from 'node:timers/promises'
+import {fileURLToPath} from 'node:url'
+import {createWindowsLedger} from './windows-ledger.mjs'
+import {createOwnerClient} from './owner-client.mjs'
+import {createOwnerHost} from './owner-host.mjs'
+import {identity} from './windows-browser.mjs'
+import {accountKey,createOwnerSession,problem,uuid} from './owner-session.mjs'
+import {startHandoff} from './owner-handoff.mjs'
+
+const eq=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length>0&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b))
+const check=(ok,message,status=409)=>{if(!ok)throw problem(message,status)}
+const opaque=()=>randomBytes(32).toString('base64url')
+// A durable submission can outlive a page, a reconnection, or the old Relay.
+// Only matching acknowledgements count. Do not remove or replay the old record.
+export async function checkReceipts(reader,dir=fileURLToPath(new URL('../.local/submissions/',import.meta.url)),ledger=createWindowsLedger(dir)){
+  let files
+  try{files=await readdir(dir)}catch(e){if(e.code==='ENOENT')return true;throw e}
+  for(const f of files.filter(name=>name.startsWith('pending-'))){
+    const id=f.slice(8),key=await ledger.pending(id)
+    if(!key)return false
+    let cursor=null,found=false
+    for(let page=0;page<5;page++){
+      const result=await reader.request('thread/turns/list',{threadId:id,sortDirection:'desc',itemsView:'full',limit:12,cursor})
+      if(result.data.some(t=>t.items?.some(i=>i.type==='userMessage'&&i.clientId===key))){found=true;break}
+      cursor=result.nextCursor
+      if(!cursor)break
+    }
+    if(!found)return false
+  }
+  return true
+}
+const userEnv=()=>Object.fromEntries(Object.entries(process.env).filter(([k])=>
+  /^(SYSTEMROOT|WINDIR|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|TEMP|TMP|PROGRAMDATA|USERNAME|USERDOMAIN|HOME|PATH|TMPDIR|LANG|LC_ALL|USER|SHELL|COMSPEC|PATHEXT|PROGRAMFILES|PROGRAMFILES\(X86\))$/i.test(k)))
+
+export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=createOwnerClient,
+    verify=identity,makeSession=createOwnerSession,now=Date.now,env=userEnv(),cwd=homedir(),handoff={},
+    receipts=checkReceipts,releaseReadiness={}}={}){
+  let mode='desktop',generation=randomUUID(),session,client,scope='',ticket,pin,bound
+  let principalKey,job
+  let transitioning=false,activeCalls=0,legacyWrites=0,closing=false,creating=false
+  const listeners=new Set(),writing=new Set()
+  const change=next=>{mode=next;generation=randomUUID()}
+  const paired=ctx=>eq(ctx.token,ticket)&&(!principalKey||eq(principalKey,ctx.principal?.key))
+  function status(ctx){
+    const {local,principal}=ctx
+    const mine=paired(ctx),trusted=!!principal?.key
+    const visible=mine||local||trusted
+    const auto=mode==='waiting'&&!!job
+    return {mode,generation,local,paired:mine,trusted,host:host.platform==='darwin'?'Mac':'Windows',
+      automatic:auto,phase:auto&&visible?job.phase:undefined,message:auto&&visible?job.message:undefined,
+      cancellable:mode==='waiting'&&visible&&(!job||job.cancellable),
+      scope:mine&&mode==='phone'?scope:undefined,changing:transitioning,
+      activeCount:visible?session?.active.size??0:undefined}
+  }
+  function legacy(req,res){
+    check(!closing&&mode!=='phone'&&mode!=='blocked'&&!transitioning&&!job,'主控模式已变化，请刷新页面。')
+    if(req.method!=='GET'){
+      check(mode==='desktop','正在交接控制权，已暂停电脑端提交。')
+      legacyWrites++
+      let released=false
+      return ()=>{if(!released){released=true;legacyWrites--}}
+    }
+    if(req.url.includes('events')){
+      listeners.add(res);res.once('close',()=>listeners.delete(res))
+    }
+  }
+  const endStreams=()=>{for(const res of listeners)res.end();listeners.clear()}
+  async function stopOwner(){
+    const previous=session
+    if(client?.alive)await client.close()
+    check(!client?.alive,'后台进程还没有退出，请稍后重新核对。')
+    for(const id of previous?.loaded??[]){
+      check((await host.owners(id)).length===0,'会话仍被占用，请核对后再交还。')
+    }
+    previous?.dispose();session=undefined;client=undefined;scope=''
+    gateway?.resumeDesktop?.()
+  }
+  async function waitForDesktop(expected,reopen){
+    const {timeoutMs=20000,intervalMs=500}=releaseReadiness
+    const abort=new AbortController()
+    const {signal}=abort
+    const mode='desktop'
+    const unavailable=message=>({mode,ready:false,sameAccount:false,message})
+    const timedOut=unavailable('已交还控制权，暂未确认桌面的账号和会话列表已就绪。')
+    const macList=host.platform==='darwin'&&typeof gateway?.list==='function'
+    const canVerify=typeof gateway?.ownerDesktopReady==='function'||macList
+    const sameAccount=account=>typeof expected==='string'&&accountKey(account)===expected
+    let launchRequested=false
+    let timer
+    const timeout=new Promise(resolve=>{
+      timer=setTimeout(()=>{resolve(timedOut);abort.abort()},timeoutMs)
+    })
+    async function macAccount(executable){
+      const reader=makeClient({executable,cwd,env,timeoutMs:3000})
+      const close=()=>{void reader.close().catch(()=>{})}
+      signal.addEventListener('abort',close,{once:true})
+      try{
+        signal.throwIfAborted()
+        await reader.start()
+        return await verify(reader)
+      }finally{
+        signal.removeEventListener('abort',close)
+        await reader.close()
+      }
+    }
+    async function checkMac(info){
+      if(!info.instance)return {ready:false}
+      if(!sameAccount(await macAccount(info.executable)))return {accountChanged:true}
+      signal.throwIfAborted()
+      const list=await gateway.list(null)
+      if(!Array.isArray(list?.threads))return {ready:false}
+      signal.throwIfAborted()
+      if(!sameAccount(await macAccount(info.executable)))return {accountChanged:true}
+      signal.throwIfAborted()
+      const after=await host.inspect()
+      return {ready:after.running&&after.instance===info.instance&&after.executable===info.executable}
+    }
+    async function poll(){
+      for(;;){
+        signal.throwIfAborted()
+        try{
+          const info=await host.inspect()
+          signal.throwIfAborted()
+          if(!info.running){
+            if(!reopen)return unavailable('已交还控制权。请在电脑上打开 Codex。')
+            if(!launchRequested){
+              launchRequested=true
+              await host.reopen()
+              signal.throwIfAborted()
+            }
+          }else if(canVerify&&expected){
+            const result=gateway.ownerDesktopReady
+              ? await gateway.ownerDesktopReady(sameAccount,{signal})
+              : await checkMac(info)
+            signal.throwIfAborted()
+            if(result.accountChanged)return unavailable('已交还控制权。电脑上的登录账号或工作区已变化，请核对。')
+            if(result.ready)return {mode,ready:true,sameAccount:true,...(result.desktopScope&&{desktopScope:result.desktopScope})}
+          }
+        }catch{
+          signal.throwIfAborted()
+        }
+        if(!canVerify||!expected)return timedOut
+        await delay(intervalMs,undefined,{signal})
+      }
+    }
+    try{return await Promise.race([poll(),timeout])}
+    finally{clearTimeout(timer);abort.abort()}
+  }
+  async function probe(info,inspect){
+    const reader=makeClient({executable:info.executable,cwd,env})
+    try{
+      await reader.start()
+      const account=await verify(reader)
+      if(host.platform==='win32'&&!await receipts(reader))return {idle:false,reason:'还有提交未确认，正在等待桌面同步。'}
+      return await inspect(reader,account)
+    }finally{await reader.close()}
+  }
+  async function activate(info,expected){
+    gateway?.pauseDesktop?.()
+    endStreams()
+    try{
+      const current=makeClient({executable:info.executable,cwd,env,
+        onEvent:(method,p)=>{if(client===current)session?.event(method,p)},
+        onRequest:(method,p)=>client===current&&session?session.onRequest(method,p):undefined,
+        onExit:()=>{if(client===current&&mode==='phone'&&!transitioning){session?.dispose();change('blocked')}}
+      })
+      client=current
+      await client.start()
+      const account=await verify(client)
+      scope=accountKey(account)
+      check(!expected||expected===scope,'电脑登录账号已改变，请取消交接并重新配对。')
+      bound=scope
+      session=makeSession({client,account,host,verify})
+      await session.list()
+      const after=await host.inspect()
+      check(client.alive&&!after.running&&info.executable===after.executable,'电脑端已经重新打开或安装发生变化，未接管。')
+      pin=undefined;job=undefined;change('phone')
+      return {mode:'phone'}
+    }catch(err){
+      try{await stopOwner()}catch{job=undefined;change('blocked');throw Object.assign(problem('后台仍在释放，请先核对。'),{hold:true})}
+      throw err
+    }
+  }
+  async function transition(path,body,ctx){
+    const {local,principal}=ctx
+    check(!transitioning&&!closing,'另一项交接正在进行，请稍后核对。')
+    check(body?.generation===generation,'控制状态已变化，请刷新后重试。')
+    if(path==='/code'){
+      check(local&&mode==='desktop','请在本机页面生成配对码。',403)
+      pin={value:String(randomInt(10000000,100000000)),until:now()+300000,tries:5}
+      return {code:pin.value}
+    }
+    if(path==='/pair'||path==='/claim'){
+      if(path==='/claim'){
+        check(mode==='desktop'&&principal?.key,'未通过本机 Tailscale 账号核验。',403)
+      }else{
+        check(mode==='desktop'&&pin&&pin.until>now()&&pin.tries>0,'配对码已失效，请在电脑重新生成。',403)
+        pin.tries--
+        check(typeof body.code==='string'&&/^\d{8}$/.test(body.code)&&eq(body.code,pin.value),'配对码不正确。',403)
+      }
+      principalKey=path==='/claim'?principal.key:undefined
+      pin=undefined;ticket=opaque();bound=undefined;change('desktop')
+      ctx.setTicket(ticket)
+      return {paired:true}
+    }
+    if(path==='/unpair'){
+      check(mode==='desktop'&&(local||paired(ctx)),'请先交还控制权。',403)
+      pin=undefined;ticket=undefined;bound=undefined;principalKey=undefined;change('desktop')
+      return {paired:false}
+    }
+    check(paired(ctx)||((local||principal?.key)&&['/release','/cancel'].includes(path)),'请先配对此设备。',403)
+    if(path==='/cancel'){
+      check(mode==='waiting','没有等待中的交接。')
+      check(!job||job.cancellable,'已经请求桌面退出，请等待交接结果。')
+      job?.cancel();job=undefined
+      change('desktop');return {}
+    }
+    check(!legacyWrites&&!activeCalls,'尚有请求正在处理，请稍后再试。')
+    transitioning=true
+    try{
+      if(path==='/take'){
+        check(['desktop','waiting'].includes(mode),'当前无法接管。')
+        check(!job||job.phase==='failed'&&body.automatic===true,'交接已在进行，请勿重复操作。')
+        try{gateway?.checkHandoff?.()}catch(e){
+          if(e.statusCode===409)throw problem('有提交或模型预约尚未结束，请先核对或取消预约。')
+          throw e
+        }
+        if(body.automatic===true){
+          check(principal?.key&&(!principalKey||eq(principalKey,principal.key)),'请先验证 Tailscale 账号。',403)
+          principalKey=principal.key
+          pin=undefined;change('waiting');endStreams()
+          job=startHandoff({...handoff,host,probe,activate,bound,principal,now,
+            checkReady(){check(!closing&&!legacyWrites&&!activeCalls,'还有操作正在处理。');gateway?.checkHandoff?.()}})
+          return {waiting:true}
+        }
+        const info=await host.inspect()
+        if(info.running){
+          if(gateway?.ownerIdentity){
+            const key=accountKey(await gateway.ownerIdentity())
+            check(!bound||bound===key,'电脑登录账号已改变，请重新配对。')
+            bound=key
+          }
+          if(mode!=='waiting')change('waiting')
+          pin=undefined
+          return {waiting:true,message:'请正常退出桌面应用，再继续接管。'}
+        }
+        return await activate(info,bound)
+      }
+      if(path==='/release'){
+        check(['phone','blocked'].includes(mode),'当前没有手机独占。')
+        if(mode==='phone')await session.canRelease()
+        const expected=scope||bound
+        try{await stopOwner()}catch(err){change('blocked');throw err}
+        change('desktop')
+        return await waitForDesktop(expected,body.reopen===true)
+      }
+      throw problem('未知操作。',404)
+    }finally{transitioning=false}
+  }
+  async function request(path,data,ctx){
+    if(path==='/status'&&data===undefined)return status(ctx)
+    if(['/claim','/pair','/code','/unpair','/take','/cancel','/release'].includes(path)){
+      check(data&&typeof data==='object','请求缺少交接信息。',400)
+      return transition(path,data,ctx)
+    }
+    check(paired(ctx),'此设备没有控制权。',403)
+    check(!closing&&!transitioning&&mode==='phone'&&ctx.generation===generation,'控制权已变化，请刷新。')
+    check(client?.alive&&session,'手机主控已断开，请重新核对。')
+    const id=/^\/threads\/([0-9a-f-]{36})$/.exec(path)?.[1]
+    activeCalls++
+    try{
+      if(data===undefined){
+        if(path==='/threads')return await session.list()
+        if(path==='/projects')return await session.projects()
+        const creation=path.startsWith('/creations/')?path.slice('/creations/'.length):''
+        if(uuid.test(creation))return await session.creation(creation)
+        if(path==='/models')return await session.models()
+        if(path==='/account')return await session.accountInfo()
+        const streamId=/^\/threads\/([0-9a-f-]{36})\/live$/.exec(path)?.[1]
+        if(streamId&&ctx.stream){
+          const current=session
+          return await current.listen(streamId,ctx.stream,async()=>{
+            check(!closing&&mode==='phone'&&session===current&&paired(ctx)&&ctx.generation===generation,'已交还控制权。')
+            if(principalKey)check(await ctx.principal.recheck(),'请重新验证身份。')
+          })
+        }
+        if(id)return await session.detail(id)
+      }else if(path==='/threads'){
+        check(!creating,'上一项新建会话操作仍在确认，请勿重复提交。')
+        creating=true
+        try{return await session.create(data)}finally{creating=false}
+      }else if(id){
+        check(!writing.has(id),'上一项操作仍在确认，请勿重复提交。')
+        writing.add(id)
+        try{return await session.action(id,data)}finally{writing.delete(id)}
+      }
+      throw problem('未知接口。',404)
+    }finally{activeCalls--}
+  }
+  async function close({maintenance=false}={}){
+    check(!closing&&!activeCalls&&!legacyWrites&&!transitioning&&!writing.size&&!creating,'仍有操作待完成。')
+    check(!job||(!maintenance&&job.cancellable),'交接尚未结束。')
+    if(maintenance){
+      check(mode==='phone'||mode==='desktop','正在交接或控制状态异常。')
+      check(!session?.active.size,'当前任务尚未完成。')
+      gateway?.checkHandoff?.()
+    }
+    // Close the gate synchronously before the first asynchronous idle check.
+    closing=true
+    try{
+      if(job){job.cancel();await job.done;job=undefined}
+      if(session&&mode==='phone')await session.canRelease()
+    }catch(error){closing=false;throw error}
+    try{await stopOwner()}catch(error){
+      change('blocked')
+      closing=false
+      throw Object.assign(error,{cleanupFailed:true})
+    }
+    endStreams()
+  }
+  return {request,legacy,close,get mode(){return mode}}
+}

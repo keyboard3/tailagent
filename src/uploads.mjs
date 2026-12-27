@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open, opendir, rmdir, unlink } from 'node:fs/promises';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { windowsFile, windowsPath, rememberWindowsUpload } from './windows-files.mjs';
 
 const defaultRoot = fileURLToPath(new URL('../.local/uploads/', import.meta.url));
 const MiB = 1024 ** 2;
@@ -95,6 +96,13 @@ function normalizeId(value) {
   return value.toLowerCase();
 }
 
+async function fileContents(file, size, format) {
+  const bytes = Buffer.from(await file.arrayBuffer());
+  if (bytes.length !== size) throw new UploadError(400, '附件内容无效。');
+  if (imageFormat(bytes) !== format) throw new UploadError(415, '附件内容与图片扩展名不符。');
+  return bytes;
+}
+
 function sameIdentity(before, after) {
   return before.dev === after.dev && before.ino === after.ino && before.birthtimeNs === after.birthtimeNs;
 }
@@ -158,21 +166,30 @@ async function createPrivateDirectory(path, parents, mustBeNew) {
 }
 
 async function usage(root, count) {
+  const windows = process.platform === 'win32';
+  const verify = path => windows ? windowsFile('directory', path, root) : directory(path, true);
   let bytes = 0;
   for await (const thread of await opendir(root)) {
     if (!uuid.test(thread.name) || thread.name.length !== 36) throw new Error();
     const threadPath = join(root, thread.name);
-    await directory(threadPath, true);
+    await verify(threadPath);
     for await (const submission of await opendir(threadPath)) {
       if (!uuid.test(submission.name) || submission.name.length !== 36) throw new Error();
       const clientPath = join(threadPath, submission.name);
-      await directory(clientPath, true);
+      await verify(clientPath);
       for await (const file of await opendir(clientPath)) {
         if (++count > 10000) throw storageFull();
-        const stat = await lstat(join(clientPath, file.name), statOptions);
-        if (!privateFile(stat)) throw new Error();
-        if (stat.size > BigInt(capacity - bytes)) throw storageFull();
-        bytes += Number(stat.size);
+        const name = join(clientPath, file.name);
+        let size;
+        if (windows) {
+          size = BigInt((await windowsFile('stat', name, root)).split(':')[1]);
+        } else {
+          const stat = await lstat(name, statOptions);
+          if (!privateFile(stat)) throw new Error();
+          size = stat.size;
+        }
+        if (size > BigInt(capacity - bytes)) throw storageFull();
+        bytes += Number(size);
       }
     }
   }
@@ -223,9 +240,54 @@ async function cleanupSubmission(parents, thread, submission, written) {
   }
 }
 
+async function saveWindows(root, threadId, clientId, entries, total) {
+  const thread = join(root, threadId);
+  const submission = join(thread, clientId);
+  const contents = await Promise.all(entries.map(({ file, size, format }) => fileContents(file, size, format)));
+  const [, rootIdentity] = (await windowsFile('ensure', root, root)).split(':');
+  if (total > capacity - await usage(root, entries.length)) throw storageFull();
+
+  const written = [];
+  const [created, threadIdentity] = (await windowsFile('mkdir', thread, root, rootIdentity)).split(':');
+  let submissionIdentity;
+  async function cleanup() {
+    for (const { path, identity } of written) {
+      await windowsFile('remove', path, root, identity);
+      rememberWindowsUpload(path);
+    }
+    if (submissionIdentity) await windowsFile('rmdir', submission, root, submissionIdentity);
+    if (created === 'new') {
+      await windowsFile('rmdir', thread, root, threadIdentity);
+    }
+  }
+  try {
+    const [state, identity] = (await windowsFile('mkdir', submission, root, threadIdentity)).split(':');
+    if (state !== 'new') throw new UploadError(409, '此请求已有附件。');
+    submissionIdentity = identity;
+    const attachments = [];
+    for (const [i, { name, format, filename }] of entries.entries()) {
+      const path = join(submission, filename);
+      const id = await windowsFile('write', path, root, submissionIdentity, contents[i]);
+      written.push({ path, identity: id });
+      rememberWindowsUpload(path, id);
+      attachments.push({ name, path, image: Boolean(format) });
+    }
+    for (const { path, identity } of written) await windowsFile('stat', path, root, identity);
+    let discard;
+    return { attachments, discard: () => discard ??= runExclusive(root, cleanup, true) };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
+}
+
 export function createUploadStore({ root = defaultRoot } = {}) {
   if (typeof root !== 'string' || !root.trim() || root.includes('\0')) {
     throw new UploadError(500, '附件存储目录配置无效。');
+  }
+  if (process.platform === 'win32') {
+    try { root = windowsPath(root.replace(/[\\/]$/, '')); }
+    catch { throw new UploadError(500, '附件存储目录配置无效。'); }
   }
   root = resolve(root);
   if (root === dirname(root)) throw new UploadError(500, '附件存储目录配置无效。');
@@ -237,6 +299,9 @@ export function createUploadStore({ root = defaultRoot } = {}) {
       if (entries.length === 0) return { attachments: [], discard: async () => {} };
       const total = entries.reduce((sum, entry) => sum + entry.size, 0);
 
+      if (process.platform === 'win32') {
+        return runExclusive(root, () => saveWindows(root, threadId, clientId, entries, total));
+      }
       return runExclusive(root, async () => {
         const parents = await rootDirectories(root);
         if (total > capacity - await usage(root, entries.length)) throw storageFull();
@@ -251,11 +316,7 @@ export function createUploadStore({ root = defaultRoot } = {}) {
           submission = await createPrivateDirectory(join(thread.path, clientId), threadDirectories, true);
           const directories = [...threadDirectories, submission];
           for (const { file, name, size, format, filename } of entries) {
-            const bytes = Buffer.from(await file.arrayBuffer());
-            if (bytes.length !== size) throw new UploadError(400, '附件内容无效。');
-            if (imageFormat(bytes) !== format) {
-              throw new UploadError(415, '附件内容与图片扩展名不符。');
-            }
+            const bytes = await fileContents(file, size, format);
 
             const path = join(submission.path, filename);
             await verifyDirectories(directories);

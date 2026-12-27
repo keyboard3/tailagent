@@ -1,0 +1,151 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {setTimeout as delay} from 'node:timers/promises'
+import {createServeIdentity} from '../src/owner-identity.mjs'
+import {createOwnerMode} from '../src/owner-mode.mjs'
+import {mobileServer} from '../src/http.mjs'
+import {request} from 'node:http'
+import {once} from 'node:events'
+import {execFileSync} from 'node:child_process'
+import {statSync} from 'node:fs'
+import {resolve} from 'node:path'
+import {windowsQuitScript} from '../src/owner-quit.mjs'
+
+test('final Windows activity gate detects a stale observation before any UI action',{skip:process.platform!=='win32'},()=>{
+  const witnesses=['src/owner-mode.mjs','src'].map(name=>{
+    const path=resolve(name),s=statSync(path,{bigint:true})
+    return {path,size:s.isFile()?String(s.size):undefined,modified:String(s.mtimeNs)}
+  })
+  const check=()=>{
+    const script=windowsQuitScript({instance:'test',executable:'test',witnesses})
+    const guard=script.slice(script.indexOf('$stamps ='),script.indexOf('$expectedExecutable ='))
+    assert.ok(guard.includes('function Test-RelayActivityUnchanged'))
+    assert.doesNotMatch(guard,/Invoke\(|CloseMainWindow|GetProcess/)
+    return execFileSync('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',guard+'\nTest-RelayActivityUnchanged'],{windowsHide:true,encoding:'utf8'}).trim()
+  }
+  assert.equal(check(),'True')
+  witnesses[0].size='0'
+  assert.equal(check(),'False')
+})
+
+const hostName='test-machine.sample.ts.net:10443'
+const self=()=>({BackendState:'Running',Self:{ID:'machine',Online:true,UserID:42,DNSName:'test-machine.sample.ts.net.'},
+  User:{42:{ID:42,LoginName:'test@example.com'}}})
+const serve=()=>({headers:{host:hostName},headersDistinct:{'tailscale-user-login':['test@example.com']},socket:{remoteAddress:'127.0.0.1'}})
+test('Serve authorizes only the account belonging to this running, untagged device',async()=>{
+  const state=self()
+  const identify=createServeIdentity(hostName,{read:async()=>state})
+  const good=await identify(serve())
+  assert.ok(good?.key)
+  for(const mutate of [
+    r=>r.headers.host='localhost', r=>r.socket.remoteAddress='100.80.1.1',
+    r=>r.headersDistinct['tailscale-user-login']=[],r=>r.headersDistinct['tailscale-user-login'].push('test@example.com'),
+    r=>r.headersDistinct['tailscale-user-login']=['other@example.com'],r=>r.headers['tailscale-funnel-request']='true'
+  ]){
+    const req=serve();mutate(req)
+    assert.equal(await identify(req),undefined)
+  }
+  state.Self.Tags=['tag:server'];assert.equal(await good.recheck(),false)
+  state.Self.Tags=[];state.Self.Online=false;assert.equal(await identify(serve(),true),undefined)
+  state.Self.Online=true;state.Self.ID='different';assert.equal(await good.recheck(),false)
+  state.Self.DNSName='different';assert.equal(await identify(serve(),true),undefined)
+  assert.equal(await createServeIdentity(hostName,{read:async()=>{throw Error('down')}})(serve()),undefined)
+})
+test('HTTP claim requires authenticated Serve, exact Origin, generation and request header',async t=>{
+  const owner=createOwnerMode()
+  const http=mobileServer({}, {windows:true,owner,tailnetHost:hostName,identifyOwner:createServeIdentity(hostName,{read:async()=>self()})})
+  http.listen(0,'127.0.0.1');await once(http,'listening');t.after(()=>http.close())
+  async function call(path,headers={},body){
+    return new Promise((resolve,reject)=>{
+      const r=request({hostname:'127.0.0.1',port:http.address().port,path:'/api/owner/'+path,method:body?'POST':'GET',
+        headers:{Host:hostName,'X-Mobile-Request':'1','Tailscale-User-Login':'test@example.com',
+          Origin:'https://'+hostName,'Content-Type':'application/json',...headers}},res=>{
+        let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve({code:res.statusCode,headers:res.headers,data:JSON.parse(text)}))
+      })
+      r.on('error',reject);r.end(body?JSON.stringify(body):undefined)
+    })
+  }
+  const ok=await call('status')
+  assert.equal(ok.data.trusted,true);assert.equal(ok.data.local,false)
+  assert.equal(ok.data.paired,false);assert.equal(ok.headers['set-cookie'],undefined)
+  const body={generation:ok.data.generation}
+  for(const fault of [{Origin:'https://outside.invalid'},{'X-Mobile-Request':'0'},{'Tailscale-User-Login':'other@example.com'}]){
+    const denied=await call('claim',fault,body)
+    assert.equal(denied.code,403);assert.equal(denied.headers['set-cookie'],undefined)
+  }
+  const claim=await call('claim',{},body)
+  const cookie=claim.headers['set-cookie'][0]
+  assert.match(cookie,/HttpOnly; SameSite=Strict; Path=\/api\/owner\/; Max-Age=\d+; Secure/)
+  assert.equal((await call('claim',{},body)).code,409)
+  assert.equal((await call('status',{cookie:cookie.split(';')[0]})).data.paired,true)
+  assert.equal((await call('status',{cookie:cookie.split(';')[0],'Tailscale-User-Login':'other@example.com'})).data.paired,false)
+  assert.equal(owner.mode,'desktop')
+})
+function create(t,platform='win32'){
+  const f={running:true,ready:true,valid:true,receipts:true,accepted:true,remove:true,launches:0,quits:0,opened:0,clock:0,instance:'one',user:'user'}
+  const principal={key:'trusted',recheck:async()=>f.valid}
+  const ctx={local:false,principal,setTicket(value){ctx.token=value}}
+  const host={platform,inspect:async()=>({running:f.running,instance:f.instance,executable:'official'}),
+    async requestQuit(info){assert.equal(info.instance,f.instance);f.quits++;if(f.accepted&&f.remove)f.running=false;return {requested:f.accepted}},
+    async reopen(){f.opened++;f.running=true},owners:async()=>[]}
+  const owner=createOwnerMode({host,now:()=>f.clock,receipts:async()=>f.receipts,
+    verify:async()=>({userId:f.user,accountId:'account',sessionId:'session'}),
+    handoff:{idle:async()=>({idle:f.ready,reason:'busy'}),retry:10,exitChecks:1,wait:async(ms,_,opts)=>delay(8,undefined,opts)},
+    makeClient:()=>({start:async()=>{},alive:true,async close(){this.alive=false}}),
+    makeSession:()=>({active:new Map(),loaded:new Set(),async list(){f.launches++;if(f.broken)throw Error('private detail')},
+      dispose(){},canRelease:async()=>{}})})
+  t.after(async()=>{await owner.close()})
+  const status=(c=ctx)=>owner.request('/status',undefined,c)
+  const post=async(path,body={},c=ctx)=>owner.request(path,{generation:(await status()).generation,...body},c)
+  const take=()=>post('/take',{automatic:true})
+  const begin=async()=>{await post('/claim');await take()}
+  const until=async name=>{for(let i=0;i<140;i++){const s=await status();if(s.mode===name||s.phase===name)return s;await delay(5)}assert.fail(name+' timeout')}
+  return Object.assign(f,{host,ctx,owner,post,status,take,begin,until})
+}
+for(const platform of ['win32','darwin'])test(platform+' waits and takes over without second click, releases with verified account after cookie loss',async t=>{
+  const f=create(t,platform)
+  f.ready=false
+  await f.begin();assert.equal((await f.until('busy')).cancellable,true)
+  await assert.rejects(f.take(),{statusCode:409})
+  assert.equal(f.quits,0);f.ready=true
+  const s=await f.until('phone');assert.equal(f.quits,1);assert.equal(f.launches,1);assert.ok(s.scope)
+  const other={principal:f.ctx.principal}
+  assert.equal((await f.status(other)).scope,undefined)
+  await assert.rejects(f.owner.request('/threads',undefined,other),{statusCode:403})
+  await f.post('/release',{reopen:true},other)
+  assert.equal(f.opened,1);assert.equal(f.owner.mode,'desktop')
+})
+test('cancellation and outstanding receipts cannot result in delayed quit',async t=>{
+  const f=create(t)
+  f.receipts=false;await f.begin();await f.until('busy')
+  await f.post('/cancel');f.receipts=true;await delay(25)
+  assert.equal(f.quits,0);assert.equal(f.owner.mode,'desktop')
+})
+test('an old manual pairing cannot trigger an automatic desktop exit',async t=>{
+  const f=create(t)
+  const pin=await f.post('/code',{},{local:true})
+  delete f.ctx.principal
+  await f.post('/pair',pin)
+  await assert.rejects(f.take(),{statusCode:403})
+  await f.post('/take');assert.equal(f.quits,0)
+  assert.equal(f.owner.mode,'waiting')
+})
+for(const [field,value] of [['valid',false],['instance','new'],['user','other'],['clock',600001]]){
+ test('rejects changes during waiting: '+field,async t=>{
+   const f=create(t);f.ready=false;await f.begin();await f.until('busy')
+   f[field]=value;f.ready=true;await f.until('failed')
+   assert.equal(f.quits,0);assert.equal(f.launches,0)
+   await f.post('/cancel')
+ })
+}
+test('tray remains after window close, no takeover until retry confirms exit',async t=>{
+  const f=create(t);f.remove=false;await f.begin()
+  const failure=await f.until('failed')
+  assert.equal(failure.cancellable,true);assert.equal(f.launches,0)
+  f.running=false;await f.take();await f.until('phone')
+  assert.equal(f.quits,1);assert.equal(f.launches,1)
+})
+test('failed activation restores computer without disclosing raw errors',async t=>{
+  const f=create(t);f.broken=true;await f.begin()
+  const s=await f.until('failed');assert.equal(f.opened,1);assert.doesNotMatch(s.message,/private detail/)
+})

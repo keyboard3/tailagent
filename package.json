@@ -1,6 +1,6 @@
 {
   "name": "mobidesk-relay",
-  "version": "0.1.0-beta.2",
+  "version": "0.2.0-rc.2",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,6 +9,7 @@
   "scripts": {
     "doctor": "node src/cli.mjs doctor",
     "test": "node --test test/*.test.mjs",
+    "test:windows": "node --test test/windows-*.test.mjs",
     "test:live": "node test/live-probe.mjs",
     "build": "vue-tsc --noEmit && vite build",
     "start": "node src/main.mjs",

@@ -1,6 +1,15 @@
 import { createApp } from 'vue'
-import App from './App.vue'
+import OwnerShell from './OwnerShell.vue'
+import ConnectionStatus from './ConnectionStatus.vue'
 import './style.css'
+import './appearance.css'
 
-createApp(App).mount('#app')
+const root = document.documentElement
+try {
+  const saved = localStorage.getItem('codex-mobile:theme')
+  root.dataset.theme = saved === 'dark' || saved === 'light' ? saved
+    : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+} catch { /* Use the default palette until the session opens. */ }
+const view = root.hasAttribute('data-diagnostics') ? ConnectionStatus : OwnerShell
+createApp(view).mount('#app')
 document.getElementById('startup')?.remove()

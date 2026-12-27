@@ -110,6 +110,7 @@ async function pushRequest<T>(options?: RequestInit): Promise<T> {
 }
 
 export function usePush(options: {
+  disabled?: boolean
   settingsOpen: Ref<boolean>
   replies: Ref<Reply[]>
   unreadReplies: Ref<Reply[]>
@@ -119,7 +120,7 @@ export function usePush(options: {
   openReply: (id: string) => void
 }) {
   const { settingsOpen, replies, unreadReplies, feedRevision, pollReplies, refreshAfterPush, openReply } = options
-  const supported = window.isSecureContext && 'serviceWorker' in navigator &&
+  const supported = !options.disabled && window.isSecureContext && 'serviceWorker' in navigator &&
     'PushManager' in window && 'Notification' in window && typeof ServiceWorkerRegistration !== 'undefined' &&
     'showNotification' in ServiceWorkerRegistration.prototype
   const enabled = ref(readSetting() === 'on')
@@ -367,7 +368,7 @@ export function usePush(options: {
   }
 
   function requestSurfaceUpdate() {
-    if (!mounted || !('serviceWorker' in navigator) || (enabled.value && !feedRevision.value)) return
+    if (options.disabled || !mounted || !('serviceWorker' in navigator) || (enabled.value && !feedRevision.value)) return
     if (updatingSurface) {
       surfaceQueued = true
       return
@@ -412,6 +413,7 @@ export function usePush(options: {
   watch(settingsOpen, open => { if (open) void prepare() })
   watch([seen, feedRevision], () => { requestSync(); requestSurfaceUpdate() })
   onMounted(() => {
+    if (options.disabled) return
     mounted = true
     navigator.serviceWorker?.addEventListener('message', onMessage)
     window.addEventListener('storage', onStorage)
@@ -420,6 +422,7 @@ export function usePush(options: {
     requestSurfaceUpdate()
   })
   onBeforeUnmount(() => {
+    if (options.disabled) return
     mounted = false
     navigator.serviceWorker?.removeEventListener('message', onMessage)
     window.removeEventListener('storage', onStorage)

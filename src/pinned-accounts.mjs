@@ -1,0 +1,62 @@
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { lstat, realpath } from 'node:fs/promises';
+import { isAbsolute, normalize } from 'node:path';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+const threadId = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+const maxIds = 500;
+
+async function databaseIdentity(path) {
+  const stat = await lstat(path, { bigint: true });
+  if (!stat.isFile() || stat.nlink !== 1n || await realpath(path) !== path) return;
+  return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+}
+
+export function createAllowedPins(config) {
+  const { database, accounts } = config ?? {};
+  if (typeof database !== 'string' || !isAbsolute(database) || normalize(database) !== database ||
+      database.includes('\0') || !Array.isArray(accounts) || accounts.length < 2 || accounts.length > 3) return;
+  const hashes = new Set(accounts);
+  if (hashes.size !== accounts.length || [...hashes].some(value =>
+    typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value))) return;
+
+  return async ids => {
+    const allowed = new Set();
+    if (!Array.isArray(ids) || !ids.length || ids.length > maxIds) return allowed;
+    const requested = new Set(ids);
+    for (const id of requested) {
+      if (typeof id !== 'string' || !threadId.test(id)) return allowed;
+    }
+    // Only validated UUIDs can enter the SQL literals.
+    const literals = [...requested].map(id => "'" + id + "'").join(',');
+    const sql = `SELECT id, creator_user_id, creator_account_id FROM threads
+      WHERE id IN (${literals}) AND archived = 0
+        AND thread_section_id = '01984de2-8f74-7c91-a3b2-5c5e937cf318'
+        AND attached_thread_parent_id IS NULL
+        AND source IN ('vscode', 'cli', 'exec')
+      LIMIT ${requested.size + 1}`;
+    try {
+      const before = await databaseIdentity(database);
+      if (!before) return allowed;
+      const { stdout, stderr } = await run('/usr/bin/sqlite3', [
+        '-batch', '-bail', '-init', '/dev/null', '-readonly', '-json', database, sql
+      ], { timeout: 3000, maxBuffer: 1024 * 1024 });
+      if (stderr || !stdout || await databaseIdentity(database) !== before) return allowed;
+      const rows = JSON.parse(stdout);
+      const seen = new Set();
+      for (const { id, creator_user_id, creator_account_id } of rows) {
+        if (!requested.has(id) || seen.has(id)) return new Set();
+        seen.add(id);
+        const identity = [creator_user_id, creator_account_id];
+        if (!identity.every(value => typeof value === 'string' && value.trim())) continue;
+        const hash = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+        if (hashes.has(hash)) allowed.add(id);
+      }
+      return allowed;
+    } catch {
+      return new Set();
+    }
+  };
+}

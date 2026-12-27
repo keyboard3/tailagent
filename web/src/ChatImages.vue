@@ -3,10 +3,13 @@ import { computed, ref, watch } from 'vue'
 import { X, ZoomIn, ZoomOut } from 'lucide-vue-next'
 
 type Picture = { url: string; alt: string }
-const props = defineProps<{ threadId: string; images?: Picture[] }>()
-const sources = computed(() => (props.images ?? []).filter(image =>
-  image.url.startsWith('/api/threads/' + props.threadId + '/images/') &&
-  /^[a-zA-Z0-9_-]{32}$/.test(image.url.slice(('/api/threads/' + props.threadId + '/images/').length))))
+const props = defineProps<{ threadId: string; scope?: string; images?: Picture[] }>()
+const sources = computed(() => (props.images ?? []).filter(image => {
+  const prefix = '/api/threads/' + props.threadId + '/images/'
+  const suffix = props.scope ? '?scope=' + encodeURIComponent(props.scope) : ''
+  if (!image.url.startsWith(prefix) || !image.url.endsWith(suffix)) return false
+  return /^[a-zA-Z0-9_-]{32}$/.test(image.url.slice(prefix.length, image.url.length - suffix.length))
+}))
 const dialog = ref<HTMLDialogElement>()
 const current = ref<Picture>()
 const zoom = ref(false)
@@ -46,7 +49,7 @@ watch(sources, list => {
 .chat-pictures { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; margin-top: 8px; max-width: 100%; }
 .chat-thumbnail { display: block; width: fit-content; max-width: 100%; border: 1px solid var(--line); padding: 0; border-radius: 12px; overflow: hidden; background: #f5f6f2; cursor: zoom-in; }
 .chat-thumbnail img { display: block; max-width: 100%; max-height: 54dvh; object-fit: contain; }
-.image-error { font-size: 13px; color: #626a65; overflow-wrap: anywhere; }
+.image-error { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .picture-preview { width: 100%; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); color: white; background: #111715; }
 .picture-preview[open] { display: flex; flex-direction: column; }
 .picture-controls { display: flex; align-items: center; padding: 6px 12px; gap: 4px; }

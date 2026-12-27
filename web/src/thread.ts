@@ -1,9 +1,12 @@
+import type { Question } from './QuestionCard.vue'
+
 export type Thread = {
   id: string
   title: string
   project: string
   updatedAt: number
   pinned?: boolean
+  sharedPin?: boolean
   canPin?: boolean
   projectKey?: string
 }
@@ -12,4 +15,59 @@ export function titleOf(thread: Thread) { return thread.title || '未命名会�
 
 export function projectLabel(value: string) {
   return value.split(/[\\/]/).filter(Boolean).at(-1) || value || '未分配项目'
+}
+
+export type Item = {
+  id: string
+  kind: 'user' | 'progress' | 'answer'
+  text: string
+  automation?: boolean
+  clientId?: string
+  questions?: Question[]
+  images?: { url: string; alt: string }[]
+  files?: string[]
+  replies?: { key?: string; question: string; answer: string }[]
+}
+export type Activity = {
+  total: number; running: number; failed: number; thinking: boolean; waiting: boolean
+  groups: { kind: string; total: number; running: number; failed: number }[]
+}
+export type Turn = { id: string; status: string; items: Item[]; activity?: Activity }
+export type ThreadSettings = { model: string | null; reasoningEffort: string | null }
+export type SettingsChange = {
+  key: string; model: string; effort: string; deadline: number
+  state: 'waiting' | 'applying' | 'confirmed' | 'expired' | 'stopped' | 'unknown'
+}
+export type HistoryPage = {
+  turns: Turn[]
+  nextCursor: string | null
+  writable: boolean
+  reason: string
+  settings?: ThreadSettings
+  settingsChange?: SettingsChange | null
+}
+export type ListPage = { sharedRoot?: boolean; pinNotice?: string; threads: Thread[]; nextCursor: string | null }
+
+export function threadUrl(id: string) { return '/api/threads/' + encodeURIComponent(id) }
+export function cursorQuery(cursor: string | null) { return cursor ? '?cursor=' + encodeURIComponent(cursor) : '' }
+
+export function newOlderTurns(current: Turn[], older: Turn[]) {
+  const known = new Set(current.map(turn => turn.id))
+  return older.filter(turn => !known.has(turn.id))
+}
+
+export function questionReplies(turns: Turn[]) {
+  const replies = new Map<string, Map<string, string>>()
+  for (const turn of turns) {
+    for (const item of turn.items) {
+      if (item.kind !== 'user') continue
+      for (const reply of item.replies ?? []) {
+        if (!reply.key) continue
+        const titles = replies.get(reply.key) ?? new Map<string, string>()
+        titles.set(reply.question, reply.answer)
+        replies.set(reply.key, titles)
+      }
+    }
+  }
+  return replies
 }
