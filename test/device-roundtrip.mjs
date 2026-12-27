@@ -69,6 +69,16 @@ try{
   await w.locator('.account-trigger').tap()
   await button(w,'检查当前会话').tap()
   await w.getByText(/发现 3 个浏览器工具/).waitFor()
+  const panel=w.locator('.account-panel[open]')
+  assert.ok(await panel.evaluate(el=>Math.abs(el.getBoundingClientRect().bottom-innerHeight)<1))
+  for(const [width,height] of [[1440,900],[2067,475]]){
+    await w.setViewportSize({width,height})
+    const box=await panel.boundingBox()
+    assert.ok(Math.abs(box.x+box.width/2-width/2)<1)
+    assert.ok(Math.abs(box.y+box.height/2-height/2)<1)
+    assert.ok(box.y>0&&box.y+box.height<height)
+  }
+  await w.setViewportSize({width:360,height:780})
   await button(w,'关闭账号与用量').tap()
   await menu(w,'设备管理')
   await w.locator('.device').filter({hasText:'MacBook'}).tap()

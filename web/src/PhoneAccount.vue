@@ -244,6 +244,15 @@ onBeforeUnmount(() => { ++request })
 }
 .account-panel[open] { display: flex; flex-direction: column; }
 .account-panel::backdrop { background: #080c1259; }
+@media (width > 700px) {
+  .account-panel {
+    inset: 0;
+    margin: auto;
+    border-block-end: 1px solid var(--line);
+    border-radius: 22px;
+    box-shadow: 0 12px 42px #0003;
+  }
+}
 .account-header, .usage-header, .usage-row {
   display: flex;
   align-items: center;
