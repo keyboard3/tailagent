@@ -78,7 +78,7 @@ try {
   await page.locator('.markdown strong').waitFor();
   const modelSummary=page.locator('.model-summary');
   await modelSummary.getByText('fixture-model · 高思考',{exact:true}).waitFor();
-  assert.equal(await modelSummary.evaluate(el=>el.matches('button,[role=button],[aria-expanded]') || !!el.querySelector('svg')),false);
+  assert.equal(await modelSummary.evaluate(el=>el.matches('button,[role=button],[aria-expanded]')),false);
   await modelSummary.tap();
   assert.equal(await page.locator('#model-details').count(),0);
   assert.equal(await page.locator('.markdown img,.markdown script').count(),0);

@@ -11,6 +11,12 @@ const browser = await chromium.launch({ channel: 'chrome' })
 const errors = []
 const choices = '此前已完成部署。\n\n下一步建议\n\n- **A1** 检查现有会话\n- **D1-C** 只快进更新 main 并推送'
 const question = { key: 'q', title: '部署前做什么？', options: ['检查会话', '提交并推送改动'] }
+const second = { key: 'next', title: '是否部署？', options: ['部署'] }
+function packet(questions, answers) {
+  return '<send_user_message_question_reply>\n' + JSON.stringify(questions.map((q, index) => ({
+    questionItemId: JSON.stringify(['request_user_input_async', 'msg', index]), question: q.title, answer: answers[index],
+  }))) + '\n</send_user_message_question_reply>'
+}
 async function scene(answer, desktop = false, live = false) {
   const profile = desktop ? { viewport: { width: 1200, height: 850 } } : devices['Pixel 7']
   const page = await browser.newPage({ ...profile, deviceScaleFactor: 1, serviceWorkers: 'block' })
@@ -22,11 +28,13 @@ async function scene(answer, desktop = false, live = false) {
     { id: 'answer', kind: 'user', text: '', replies: [{ key: 'prev', question: '之前的选择？', answer: '保留全部项目' }] },
     { id: 'msg', kind: 'answer', text: '', ...answer },
   ] }
+  if (answer.questions && answer.followup) turn.items.push(answer.followup)
   const turns = [turn]
   const request = { id: 'question', kind: 'question', title: '部署前选择操作', detail: '上次已提交',
     questions: [{ id: 'q1', question: '下一步？', other: true, options: [
       { label: '执行', description: '推送到主分支' }, { label: '检查会话', description: '只读查看记录' },
     ] }] }
+  if (live === 'multiple') request.questions.push({ id: 'q2', question: '是否部署？', options: [{ label: '部署' }] })
   if (live === 'approval') Object.assign(request, { kind: 'approval', title: '允许测试操作？', questions: undefined })
   if (live) turn.status = 'inProgress'
   page.setDefaultTimeout(5000)
@@ -65,80 +73,38 @@ async function scene(answer, desktop = false, live = false) {
   const measure = async locator => locator.evaluate(el => parseFloat(getComputedStyle(el).fontSize))
   const sizes = [await measure(group.locator('.question-replies dd')), await measure(group.getByText('普通用户消息'))]
   console.log(desktop ? 'desktop' : 'mobile', 'selected/normal text', sizes)
-  assert.deepEqual(sizes, [13, 14])
+  assert.deepEqual(sizes, [13, desktop ? 15 : 14])
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false)
   const check = async text => {
     await page.getByText('已收到选择', { exact: true }).waitFor()
     assert.equal(calls.length, 1)
-    assert.equal(calls[0].text, text)
+    assert.equal(await page.locator('.confirm-reply').count(), 0)
+    if (typeof text === 'string') assert.equal(calls[0].text, text)
+    else assert.deepEqual(calls[0].answers, text)
     assert.equal(await draft.inputValue(), '不要覆盖这条草稿')
     await page.close()
   }
   return { page, calls, check }
 }
 try {
-  {
-    const { page, calls, check } = await scene({ text: '我建议先检查记录。检查通过后推送主分支。' })
-    await page.locator('.quick-agree').click()
-    await page.locator('section.confirm-reply').getByText(/推送主分支/).waitFor()
-    assert.equal(calls.length, 0)
-    await page.getByRole('button', { name: '确认发送' }).click()
-    await check('同意')
-  }
-  {
-    const { page, calls, check } = await scene({ text: '是否删除旧备份？\n请选择\nA1：检查后执行\nA2：检查记录' })
+  for (const [text, expected] of [
+    ['我建议先检查记录。检查通过后推送主分支。', '同意'],
+    ['是否删除旧备份？\n请选择\nA1：检查后执行\nA2：检查记录', 'A1 检查后执行'],
+    ['我建议下一步补充测试。', '同意'],
+    ['请选择\nA1：继续\nA2：检查记录', 'A1 继续'],
+    ['是否删除旧备份？\n' + '这是说明\n'.repeat(12) +
+      '请选择\nA1：执行迁移\n仅在演练环境，先备份\nA2：稍后处理', 'A1 执行迁移\n仅在演练环境，先备份'],
+  ]) {
+    const { page, check } = await scene({ text })
     await page.locator('.quick-agree').first().click()
-    await page.locator('section.confirm-reply').waitFor()
-    assert.equal(calls.length, 0)
-    await page.locator('.quick-agree').last().click()
-    await check('A2 检查记录')
+    await check(expected)
   }
-  {
-    const { page, check } = await scene({ text: choices })
+  for (const desktop of [false, true]) {
+    const { page, check } = await scene({ text: choices }, desktop)
     const buttons = page.locator('.quick-agree')
     assert.equal(await buttons.count(), 2)
-    await buttons.first().evaluate(el => { el.click(); el.click() })
-    await check('A1 检查现有会话')
-  }
-  {
-    const { page, check, calls } = await scene({ text: choices }, true)
-    const risky = page.locator('.quick-agree').last()
-    await risky.click()
-    await page.locator('.suggestion-actions .confirm-reply').waitFor()
-    assert.equal(await page.getByRole('dialog').count(), 0)
-    await page.getByRole('button', { name: '取消', exact: true }).click()
-    assert.equal(calls.length, 0)
-    await risky.click()
-    const draft = page.getByLabel('会话草稿', { exact: true })
-    await draft.fill('已修改的草稿')
-    await page.locator('.confirm-reply').waitFor({ state: 'detached' })
-    await draft.fill('不要覆盖这条草稿')
-    await risky.click()
-    await page.getByRole('button', { name: '确认发送' }).evaluate(el => { el.click(); el.click() })
-    await check('D1-C 只快进更新 main 并推送')
-  }
-  {
-    const { page, check, calls } = await scene({ questions: [question] })
-    await page.getByText(question.options[1], { exact: true }).click()
-    await page.locator('.phone-questions .confirm-reply').waitFor()
-    assert.equal(await page.getByRole('dialog').count(), 0)
-    assert.equal(calls.length, 0)
-    await page.getByRole('button', { name: '确认发送' }).click()
-    await check('<send_user_message_question_reply>\n' + JSON.stringify([{
-      questionItemId: JSON.stringify(['request_user_input_async', 'msg', 0]), question: question.title, answer: question.options[1],
-    }]) + '\n</send_user_message_question_reply>')
-  }
-  {
-    const { page, check } = await scene({ text: '我建议下一步补充测试。' })
-    await page.locator('.quick-agree').click()
-    await check('同意')
-  }
-  {
-    const { page, calls } = await scene({ text: '请选择\nA1：继续\nA2：检查记录' })
-    await page.locator('.quick-agree').first().click()
-    await page.locator('.suggestion-actions .confirm-reply').waitFor()
-    assert.equal(calls.length, 0)
-    await page.close()
+    await buttons.nth(desktop ? 1 : 0).evaluate(el => { el.click(); el.click() })
+    await check(desktop ? 'D1-C 只快进更新 main 并推送' : 'A1 检查现有会话')
   }
   {
     const { page } = await scene({ text: '> 我建议提交代码。\n\n~~~\nA1 推送\n~~~' })
@@ -146,45 +112,49 @@ try {
     await page.close()
   }
   {
-    const { page, calls } = await scene({ text: '等待选择' }, false, true)
-    const risky = page.locator('.phone-answer-option input').first()
-    await risky.click()
-    const inline = page.locator('.phone-request .confirm-reply')
-    await inline.getByText(/推送到主分支/).waitFor()
-    assert.equal(await page.getByRole('dialog').count(), 0)
-    await page.getByPlaceholder('或填写其他回答').fill('检查记录')
-    await inline.waitFor({ state: 'detached' })
-    await risky.click()
-    assert.equal(calls.length, 0)
-    await page.getByRole('button', { name: '确认发送' }).click()
-    await page.getByText('已收到选择', { exact: true }).waitFor()
-    assert.equal(calls.length, 1)
-    assert.deepEqual(calls[0].answers, { q1: '执行' })
-    await page.close()
-  }
-  {
-    const { page, check } = await scene({ text: '是否删除旧备份？\n' + '这是说明\n'.repeat(12) +
-      '请选择\nA1：执行迁移\n仅在演练环境，先备份\nA2：稍后处理' })
-    await page.locator('.quick-agree').first().click()
-    await page.locator('.suggestion-actions .confirm-reply').getByText(/仅在演练环境/).waitFor()
-    await page.getByRole('button', { name: '确认发送' }).click()
-    await check('A1 执行迁移\n仅在演练环境，先备份')
-  }
-  {
     const { page, check } = await scene({ questions: [question] })
-    await page.locator('.phone-choice').last().click()
-    await page.locator('.phone-choice').first().click()
-    await check('<send_user_message_question_reply>\n' + JSON.stringify([{
-      questionItemId: JSON.stringify(['request_user_input_async', 'msg', 0]), question: question.title, answer: question.options[0],
-    }]) + '\n</send_user_message_question_reply>')
+    await page.locator('.phone-choice').last().evaluate(el => { el.click(); el.click() })
+    await check(packet([question], [question.options[1]]))
   }
-  {
-    const { page, calls } = await scene({ text: '等待选择' }, false, true)
-    await page.locator('.phone-answer-option input').last().click()
-    await page.getByText('已收到选择', { exact: true }).waitFor()
-    assert.equal(calls.length, 1)
-    assert.deepEqual(calls[0].answers, { q1: '检查会话' })
+  for (const followup of [
+    { id: 'next', kind: 'answer', text: '已完成' },
+    { id: 'next', kind: 'user', text: '已回答' },
+  ]) {
+    const { page, calls } = await scene({ questions: [question], followup })
+    await page.locator('.phone-questions').waitFor()
+    assert.equal(await page.locator('.phone-choice').count(), 0)
+    assert.equal(calls.length, 0)
     await page.close()
+  }
+  for (const custom of [false, true]) {
+    const questions = [question, second]
+    const { page, check, calls } = await scene({ questions })
+    if (custom) await page.getByPlaceholder('或填写其他回答').first().fill(question.options[1])
+    else await page.locator('.phone-choice').nth(1).click()
+    assert.equal(calls.length, 0)
+    await page.locator('.phone-choice').last().click()
+    if (custom) {
+      assert.equal(calls.length, 0)
+      await page.getByRole('button', { name: '提交回答' }).click()
+    }
+    await check(packet(questions, [question.options[1], '部署']))
+  }
+  for (const [index, answer] of ['执行', '检查会话'].entries()) {
+    const { page, check } = await scene({ text: '等待选择' }, false, true)
+    await page.locator('.phone-answer-option input').nth(index).click()
+    await check({ q1: answer })
+  }
+  for (const custom of [false, true]) {
+    const { page, check, calls } = await scene({ text: '等待选择' }, false, 'multiple')
+    if (custom) await page.getByPlaceholder('或填写其他回答').fill('执行')
+    else await page.locator('.phone-answer-option input').first().click()
+    assert.equal(calls.length, 0)
+    await page.locator('.phone-answer-option input').last().click()
+    if (custom) {
+      assert.equal(calls.length, 0)
+      await page.getByRole('button', { name: '提交回答' }).click()
+    }
+    await check({ q1: '执行', q2: '部署' })
   }
   for (const accept of [true, false]) {
     const { page, calls } = await scene({ text: '测试审批' }, false, 'approval')
@@ -211,7 +181,7 @@ try {
       return ['p', 'td', 'pre code', 'svg text'].map(size)
     })
     console.log(desktop ? 'desktop' : 'mobile', 'body/table/diagram/mermaid', sizes)
-    assert.ok(sizes.slice(1).every(size => size === sizes[0] - 2))
+    assert.deepEqual(sizes, [15, 13, 13, 13])
     const density = await scope.evaluate(root => {
       const table = root.querySelector('table')
       const svg = root.querySelector('svg')
@@ -238,7 +208,7 @@ try {
     await page.close()
   }
   assert.deepEqual(errors, [])
-  console.log('PASS suggestion cards, cancellation, confirmation, draft, sizing and duplicate guard')
+  console.log('PASS direct card replies, custom answers, approval, draft, sizing and duplicate guard')
 } finally {
   if (errors.length) console.error(errors[0])
   await browser.close()

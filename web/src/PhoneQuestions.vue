@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import ConfirmReply from './ConfirmReply.vue'
-import { needsConfirmation } from './suggestion'
+import { computed, ref } from 'vue'
 import { Check } from 'lucide-vue-next'
+import type { QuestionChoice } from './thread'
 import type { Question } from './QuestionCard.vue'
 
 const props = defineProps<{
@@ -10,9 +9,8 @@ const props = defineProps<{
   replies: ReadonlyMap<string, ReadonlyMap<string, string>>
   current: boolean
   disabled: boolean
-  draft: string
 }>()
-const emit = defineEmits<{ submit: [choices: { index: number; answer: string }[]] }>()
+const emit = defineEmits<{ submit: [choices: QuestionChoice[]] }>()
 const picks = ref<Record<string, string>>({})
 const custom = ref<Record<string, boolean>>({})
 const rows = computed(() => props.questions.map((q, index) => ({
@@ -23,26 +21,11 @@ const ready = computed(() => open.value.length && open.value.every(row => picks.
 const manual = computed(() => open.value.some(row => !row.options.length || custom.value[row.key]))
 function choose(key: string, option: string) {
   if (props.disabled || !props.current) return
-  confirmation.value = ''
   custom.value[key] = false
   picks.value[key] = option
   if (!manual.value) submit()
 }
-const confirmation = ref('')
-const preview = computed(() => open.value.map(row => [row.title, picks.value[row.key]].join('\n')).join('\n\n'))
-watch(() => [props.disabled, props.current, props.draft, JSON.stringify(open.value), preview.value],
-  () => { confirmation.value = '' }, { flush: 'sync' })
-function confirm() {
-  const message = confirmation.value
-  confirmation.value = ''
-  if (message && preview.value === message) send()
-}
 function submit() {
-  if (!props.current || props.disabled || !ready.value) return
-  if (open.value.some(row => needsConfirmation(picks.value[row.key], row.title))) confirmation.value = preview.value
-  else send()
-}
-function send() {
   if (!props.current || props.disabled || !ready.value) return
   emit('submit', open.value.map(row => ({ index: row.index, answer: picks.value[row.key].trim() })))
 }
@@ -55,17 +38,16 @@ function send() {
       <p v-if="q.answered != null">已回答 · {{ q.answered }}</p>
       <template v-else-if="current">
         <button v-for="(option, i) in q.options" :key="i" type="button" class="phone-choice"
-          :aria-pressed="picks[q.key] === option" @click="choose(q.key, option)">
-          <span>{{ option }}</span><Check v-if="picks[q.key] === option" :size="16" aria-hidden="true" />
+          :aria-pressed="!custom[q.key] && picks[q.key] === option" @click="choose(q.key, option)">
+          <span>{{ option }}</span><Check v-if="!custom[q.key] && picks[q.key] === option" :size="16" aria-hidden="true" />
         </button>
         <textarea rows="1" :aria-label="'其他回答，' + q.title" :placeholder="q.options.length ? '或填写其他回答' : '填写你的回答'"
           :value="custom[q.key] ? picks[q.key] : ''"
-          @input="confirmation = ''; custom[q.key] = true; picks[q.key] = ($event.target as HTMLTextAreaElement).value"></textarea>
+          @input="custom[q.key] = true; picks[q.key] = ($event.target as HTMLTextAreaElement).value"></textarea>
       </template>
       <ul v-else><li v-for="(option, i) in q.options" :key="i">{{ option }}</li></ul>
     </fieldset>
     <button v-if="current && open.length && manual" type="submit" :disabled="disabled || !ready" class="submit-choice">提交回答</button>
-    <ConfirmReply v-if="confirmation" :key="confirmation" :message="confirmation" @cancel="confirmation = ''" @send="confirm" />
   </form>
 </template>
 

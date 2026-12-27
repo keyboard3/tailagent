@@ -68,6 +68,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
       automatic:auto,phase:auto&&visible?job.phase:undefined,message:auto&&visible?job.message:undefined,
       cancellable:mode==='waiting'&&visible&&(!job||job.cancellable),
       scope:mode==='phone'&&(mine||shared)?scope:undefined,changing:transitioning,
+      activityRevision:shared?session?.activityRevision:undefined,
       activeCount:visible?session?.active.size??0:undefined}
   }
   function legacy(req,res){
@@ -324,6 +325,12 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
     }
     activeCalls++
     try{
+      const readId=data!==undefined&&/^\/threads\/([0-9a-f-]{36})\/read$/.exec(path)?.[1]
+      if(readId){
+        check(workspace(ctx),'请在本机或同账号的 Web 工作区中确认已读。',403)
+        await recheckSession()
+        return await session.markRead(readId,data)
+      }
       // Reserve the writer before awaiting identity checks, including for a second browser.
       if(data!==undefined&&path==='/threads'){
         if(creating)throw Object.assign(problem('上一项新建会话操作仍在确认，请勿重复提交。'),{uncertain:true})
@@ -343,7 +350,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
       }
       if(ctx.principal?.key)await recheckSession()
       if(data===undefined){
-        if(path==='/threads')return await session.list()
+        if(path==='/threads')return await session.list(workspace(ctx))
         if(path==='/projects')return await session.projects()
         const creation=path.startsWith('/creations/')?path.slice('/creations/'.length):''
         if(uuid.test(creation))return await session.creation(creation)
@@ -357,7 +364,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
             check(session===current,'已交还控制权。')
           })
         }
-        if(id)return await session.detail(id)
+        if(id)return await session.detail(id,workspace(ctx))
       }else if(path==='/projects'){
         return await session.manageProject(data)
       }
@@ -409,12 +416,12 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
         activeCalls++
         try{
           const desktop=mode==='desktop'
-          const rows=desktop?(await gateway.list(null)).threads:(await session.list()).threads
+          const rows=desktop?(await gateway.list(null)).threads:(await session.list(false)).threads
           const owned=rows.filter(row=>!row.sharedPin)
           check(permitted()&&generation===target.generation,'设备授权已变化。',403)
           if(!thread)return {threads:owned.map(({id,title,project,updatedAt,pinned})=>({id,title,project,updatedAt,pinned}))}
           check(owned.some(row=>row.id===thread),'该会话不在当前设备列表内。',404)
-          const view=desktop?await gateway.history(thread,null,{currentOnly:true}):await session.detail(thread)
+          const view=desktop?await gateway.history(thread,null,{currentOnly:true}):await session.detail(thread,false)
           check(permitted()&&generation===target.generation,'设备授权已变化。',403)
           return {turns:view.turns.map(({id,status,items})=>({id,status,
             items:items.filter(i=>i.text&&['user','answer'].includes(i.kind)).map(({id,kind,text})=>

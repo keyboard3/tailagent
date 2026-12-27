@@ -271,6 +271,15 @@ function publicItem(item, status, lastMessage, automation) {
   }
 }
 
+export function finalReplyId(items) {
+  const item = lastVisibleAgentMessage({ items });
+  if (!item?.id || typeof item.id !== 'string' || !item.id.isWellFormed() ||
+      item.hidden || item.restricted || (item.status != null && item.status !== 'completed') ||
+      (item.phase != null && item.phase !== 'final_answer')) return;
+  const entry = publicItem(item, 'completed', item, turnHeartbeat(item, 'completed'));
+  if (entry?.kind === 'answer' && !entry.automation && (entry.text.trim() || entry.questions?.length)) return item.id;
+}
+
 export async function publicTurn(turn, publishImage, threadId) {
   const status = statuses.has(turn.status) ? turn.status : 'unknown';
   const items = [];

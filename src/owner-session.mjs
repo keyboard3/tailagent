@@ -10,6 +10,7 @@ import {publicTurn,threadSummary} from './gateway.mjs'
 import {orderedRows,setOwnerPin} from './owner-pins.mjs'
 import {completedActivity} from './owner-activity.mjs'
 import {createOwnerLive} from './owner-live.mjs'
+import {OwnerTurns} from './owner-replies.mjs'
 import {ownerCreation} from './owner-create.mjs'
 import {changePreview} from './change-preview.mjs'
 import {ownerAccount} from './owner-account.mjs'
@@ -48,8 +49,9 @@ export async function ownedRows(client,account,id,home=homedir()) {
 
 export function createOwnerSession({client,account,host,lookup=ownedRows,verify=identity,projectOptions,uploadStore=createUploadStore(),
   directory=localPath('owner-submissions'),legacy=localPath('submissions')}){
-  const active=new Map(), requests=new Map(), loaded=new Set(), ambiguous=new Set()
-  const ended=new Set()
+  const active=new OwnerTurns(), requests=new Map(), loaded=new Set(), ambiguous=new Set()
+  const {ended}=active
+  const newerTurns=new Map()
   const live=createOwnerLive()
   let choices
   const rpc=(method,params)=>client.request(method,params)
@@ -62,18 +64,24 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
     if(!row)throw problem('当前账号无法访问该会话。',404)
     return row
   }
-  async function list(){
+  async function list(shared=true){
     await authorize()
     const rows=await lookup(client,account,null)
     await authorize()
-    return {threads:orderedRows(rows).map(row=>{
+    const threads=orderedRows(rows).map(row=>{
       const summary=threadSummary({...row,name:row.name||row.preview?.split('\n')[0]})
       if(isScratch(row.cwd)){summary.project='';delete summary.projectKey}
       if(loaded.has(row.id)&&row.status?.type==='idle')
         summary.canPin=threadSummary({...row,status:{type:'notLoaded'}}).canPin
-      if(active.has(row.id))summary.canPin=false
+      if(active.has(row.id)){
+        summary.canPin=false
+        if(shared)summary.running=true
+      }
+      const unreadReply=shared&&active.unread(row.id)
+      if(unreadReply)summary.unreadReply=unreadReply
       return summary
-    })}
+    })
+    return shared?{threads,activityRevision:active.revision}:{threads}
   }
   async function listen(id,res,check){
     async function validate(){
@@ -105,7 +113,9 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
     return {models:choices}
   }
   const meta=async id=>(await rpc('thread/read',{threadId:id,includeTurns:false})).thread
-  const history=async id=>(await rpc('thread/turns/list',{threadId:id,sortDirection:'desc',itemsView:'full',limit:12})).data
+  const historyPage=(id,cursor)=>rpc('thread/turns/list',{threadId:id,sortDirection:'desc',itemsView:'full',limit:12,
+    ...(cursor?{cursor}:{})})
+  const history=async id=>(await historyPage(id)).data
   // Sending needs the turn identity and status, not the preceding transcript.
   const latest=async id=>{
     const page=await rpc('thread/turns/list',{threadId:id,sortDirection:'desc',itemsView:'summary',limit:1})
@@ -141,7 +151,8 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
   async function snapshot(id,light=false){
     const info=await meta(id)
     requireOk(info?.id===id&&!info.ephemeral,'无法确认原会话。')
-    const turns=light?await latest(id):await history(id)
+    const page=light?{data:await latest(id)}:await historyPage(id)
+    const turns=page.data
     const head=turns[0]
     const queued=await rpc('thread/queue/list',{threadId:id,limit:1})
     const unresolved=await pending(id,light?undefined:turns)
@@ -149,13 +160,34 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
     const blocked=unresolved?'上次提交仍待核对，请勿重复发送。':
       queued.data.length||queued.nextCursor?'电脑仍有排队消息，请先在电脑上处理。':
       !busy && (info.status?.type==='active'||(head&&!done.has(head.status)))?'上一轮状态未确认，暂不可发送。':''
-    return {info,turns,head,blocked,unresolved}
+    return {info,turns,nextCursor:page.nextCursor,head,blocked,unresolved}
   }
-  async function detail(id){
+  async function includeUnread(id,{turns,nextCursor}){
+    const target=active.unread(id)?.turnId
+    if(!target||!nextCursor||turns.length<12)return turns
+    const seen=new Set(turns.map(turn=>turn.id))
+    // The completion notification can arrive before history catches up.
+    if(seen.has(target)||(!seen.has(newerTurns.get(id))&&!seen.has(active.get(id))))return turns
+    const cursors=new Set(),extra=[]
+    while(nextCursor&&cursors.size<4&&!cursors.has(nextCursor)&&active.unread(id)?.turnId===target){
+      cursors.add(nextCursor)
+      const page=await historyPage(id,nextCursor)
+      for(const turn of page.data){
+        if(seen.has(turn.id))continue
+        seen.add(turn.id)
+        extra.push(turn)
+        if(turn.id===target)return [...turns,...extra]
+      }
+      nextCursor=page.nextCursor
+    }
+    return turns
+  }
+  async function detail(id,shared=true){
     await authorize()
     await rowFor(id)
     const s=await snapshot(id)
-    const turns=await Promise.all([...s.turns].reverse().map(async t=>{
+    const historyTurns=shared?await includeUnread(id,s):s.turns
+    const turns=await Promise.all([...historyTurns].reverse().map(async t=>{
       const view=await publicTurn(t,()=>undefined,id)
       ownerItems(view,t,id)
       const activity=completedActivity(t)
@@ -165,18 +197,37 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
       return view
     }))
     await authorize()
-    return {turns,settings:{model:s.info.model??null,reasoningEffort:s.info.reasoningEffort??null},
+    const unreadReply=shared&&active.unread(id)
+    return {turns,...(shared?{activityRevision:active.revision}:{}),...(unreadReply?{unreadReply}:{}),
+      settings:{model:s.info.model??null,reasoningEffort:s.info.reasoningEffort??null},
       activeId:active.get(id)??null,requests:[...requests.values()].filter(v=>v.threadId===id).map(v=>v.view),
       blocked:s.blocked||undefined,uncertain:s.unresolved}
+  }
+  async function markRead(id,reply){
+    await authorize()
+    await rowFor(id)
+    await authorize()
+    const result=active.markRead(id,reply)
+    if(result.cleared)newerTurns.delete(id)
+    return result
   }
   function event(method,p){
     const id=p?.threadId,turn=p?.turn
     if(!loaded.has(id))return
-    if(method==='turn/started'&&turn?.id)active.set(id,turn.id)
+    if(method==='turn/started'&&typeof turn?.id==='string'&&turn.id){
+      if(active.has(id)||ended.has(turn.id)||done.has(turn.status))return
+      active.set(id,turn.id)
+    }
+    if(method==='item/completed'&&active.has(id)&&active.get(id)===p.turnId)active.item(id,p.item)
     if(method==='thread/closed'||(active.has(id)&&active.get(id)===(p.turnId??turn?.id)))live.event(method,p)
     if(method==='turn/completed'&&turn?.id&&done.has(turn.status)){
-      ended.add(turn.id)
-      if(active.get(id)===turn.id)active.delete(id)
+      const current=active.get(id)===turn.id
+      active.complete(id,turn)
+      if(current){
+        const unread=active.unread(id)
+        if(unread&&unread.turnId!==turn.id)newerTurns.set(id,turn.id)
+        else newerTurns.delete(id)
+      }
       for(const [k,r] of requests)if(r.threadId===id&&r.turnId===turn.id){requests.delete(k);r.reject(problem('任务已结束。'))}
     }
     if(method==='thread/closed'&&!active.has(id))loaded.delete(id)
@@ -337,6 +388,8 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
   }
   function dispose(){
     live.dispose()
+    active.dispose()
+    newerTurns.clear()
     for(const q of requests.values())q.reject(problem('会话已关闭。'))
     requests.clear()
   }
@@ -347,5 +400,6 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
       const value=await readFile(pendingFile(id),'utf8').catch(()=>null)
       if(value===key)await unlink(pendingFile(id)).catch(()=>{})
     }})
-  return {create,creation,projects,manageProject,list,detail,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active}
+  return {create,creation,projects,manageProject,list,detail,markRead,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active,
+    get activityRevision(){return active.revision}}
 }

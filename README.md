@@ -17,9 +17,10 @@ Same sample conversation, text size and starting point. In Edge touch emulation 
 ## Continue from your phone
 
 - Browse projects and pinned threads, read Markdown, Mermaid diagrams and images, and add the web app to your home screen.
+- During Web control, running threads (spinner) and unread replies (dot) appear above pinned threads, in that order. A thread returns to its usual position when the new reply comes into view. Direct browsers on the same Relay share read status until handback or restart.
 - On supported Windows setups, take control from the sidebar, create a thread, choose a model, steer or interrupt a running task, then hand control back. See the [Windows guide](WINDOWS.md).
 - Open the local address on the host or use a verified browser on the same Tailscale account. Click **接管电脑** once to wait for idle tasks and hand control to the Web workspace. No code is needed. These browsers can then read and write together. Other local users may also have access. Use a trusted personal computer. Cross-host pairing remains separate.
-- Start or steer a conversation with images and files on the host’s direct page. Recognized suggestions can be sent with one click. Check the choice before sending. The UI asks for confirmation when it detects sensitive actions such as pushing code. Tool approvals remain separate.
+- Start or steer a conversation with images and files on the host’s direct page. Clicking a suggestion sends it immediately, including suggestions to push code or deploy. Selecting the last answer sends all choices together. For typed answers, click Submit answers. These actions preserve your draft. Tool approvals remain separate.
 
 ## Local platform switching (experimental)
 

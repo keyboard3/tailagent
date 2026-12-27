@@ -120,6 +120,8 @@
 .phone-previous small, .phone-thread small, .phone-thread time { color: var(--phone-muted); font-size: 11px; }
 .phone-thread-list { padding: 0 8px max(10px, env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; }
 .phone-thread { color: var(--phone-muted); }
+.phone-running, .phone-unread { flex: none; color: var(--green); }
+.phone-unread { width: 8px; height: 8px; margin-inline: 4px; border-radius: 50%; background: currentColor; }
 .phone-thread[aria-current] { border-color: var(--line); background: var(--control-active); color: var(--green); }
 .phone-thread-copy { flex: 1; }
 .phone-thread-copy strong { color: var(--ink); font-size: 13px; font-weight: 650; }

@@ -22,12 +22,13 @@ import ConnectionStatus from './ConnectionStatus.vue'
 import { useImmersiveConversation } from './immersive'
 import PinButton from './PinButton.vue'
 import QuestionCard from './QuestionCard.vue'
+import PhoneQuestions from './PhoneQuestions.vue'
 import TaskCenter from './TaskCenter.vue'
 import ThreadRow from './ThreadRow.vue'
 import ThreadLoading from './ThreadLoading.vue'
 import DesktopControls from './DesktopControls.vue'
 import {
-  cursorQuery, newOlderTurns, questionReplies, threadUrl, titleOf,
+  cursorQuery, newOlderTurns, questionReplies, questionReply, type QuestionChoice, threadUrl, titleOf,
   type HistoryPage, type ListPage, type Thread, type ThreadSettings, type Turn, type SettingsChange,
 } from './thread'
 import { pushThreadId, usePush } from './usePush'
@@ -1589,20 +1590,32 @@ const suggestion = computed(() => suggestionFor(latest.value))
 const suggestionErrors = reactive(new Map<string, string>())
 function agree(turn: string, item: string, text: string) {
   if (latest.value?.id !== turn || suggestion.value?.itemId !== item || !suggestion.value.actions.some(a => a.text === text) || !readiness.value.allowed) return
-  void dispatchMessage(text, [], item)
+  void dispatchMessage(text, [], text)
+}
+function submitChoices(turn: string, itemId: string, choices: QuestionChoice[]) {
+  if (latest.value?.id !== turn || !readiness.value.allowed || !selected.value) return
+  const item = latest.value.items.at(-1)
+  if (item?.id !== itemId) return
+  const reply = questionReply(item, choices, repliesByQuestionKey.value)
+  if (!reply) return
+  if (reply.text.length > 100000) {
+    suggestionErrors.set(selected.value.id, '回答过长，请缩短后提交。')
+    return
+  }
+  void dispatchMessage(reply.text, [], reply.draft)
 }
 async function send() {
   if (canSend.value) await dispatchMessage(draft.value, attachments.value)
 }
-async function dispatchMessage(text: string, files: DraftAttachment[], suggestionId?: string) {
+async function dispatchMessage(text: string, files: DraftAttachment[], cardPreview?: string) {
   const id = selected.value?.id
   if (!id || !readiness.value.allowed) return
   const clientId = crypto.randomUUID()
   const url = threadUrl(id) + '/messages'
   sendErrors.value[id] = ''
   suggestionErrors.delete(id)
-  if (!suggestionId) submitted.set(clientId, { text, textVersion: textDraftVersions.get(id), attachmentIds: new Set(files.map(file => file.id)) })
-  const preview = scope ? [text.trim(), ...files.map(file => file.file.name)].filter(Boolean).join('\n') : undefined
+  if (!cardPreview) submitted.set(clientId, { text, textVersion: textDraftVersions.get(id), attachmentIds: new Set(files.map(file => file.id)) })
+  const preview = scope ? [cardPreview ?? text.trim(), ...files.map(file => file.file.name)].filter(Boolean).join('\n') : undefined
   setDelivery(id, { clientId, state: 'sending', preview, progress: files.length ? null : undefined })
   if (preview) void scrollToBottom()
   try {
@@ -1614,7 +1627,7 @@ async function dispatchMessage(text: string, files: DraftAttachment[], suggestio
       : await json<SendResult>(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Mobile-Request': '1' },
-        body: JSON.stringify({ text, clientId, ...(suggestionId ? { expectedTurnId: latest.value?.id } : {}) }),
+        body: JSON.stringify({ text, clientId, ...(cardPreview ? { expectedTurnId: latest.value?.id } : {}) }),
       })
     if (disposed || delivery.value[id]?.clientId !== clientId) return
     setDelivery(id, { clientId, state: result.state === 'accepted' ? 'accepted' : 'unknown', message: result.message, preview })
@@ -1625,7 +1638,7 @@ async function dispatchMessage(text: string, files: DraftAttachment[], suggestio
     if (error instanceof RequestError && (error.rejected || (error.status >= 400 && error.status < 500 && error.status !== 408))) {
       submitted.delete(clientId)
       setDelivery(id)
-      if (suggestionId) suggestionErrors.set(id, error.message)
+      if (cardPreview) suggestionErrors.set(id, error.message)
       else sendErrors.value[id] = error.message
     } else {
       setDelivery(id, { clientId, state: 'unknown', preview })
@@ -1978,10 +1991,13 @@ onBeforeUnmount(() => {
                   <div class="answer-body">
                     <span class="sr-only">Codex</span>
                     <p v-if="item.text.trim()" class="question-preface">{{ item.text }}</p>
-                    <QuestionCard :questions="item.questions" :replies="repliesByQuestionKey"
-                      :desktop="!!scope" @desktop="controlPanel?.show()"
-                      :can-draft="!!scope && turn.id === latest?.id && !draft && !pending && !controlling && !attachments.length"
-                      @draft="text => { if (!draft && !pending) editDraft(text) }" />
+                    <template v-if="turn.id === latest?.id && latest.items.at(-1)?.id === item.id && item.questions.some(q => !repliesByQuestionKey.get(q.key)?.has(q.title))">
+                      <PhoneQuestions :questions="item.questions" :replies="repliesByQuestionKey" current
+                        :disabled="!readiness.allowed" @submit="submitChoices(turn.id, item.id, $event)" />
+                      <p v-if="suggestionErrors.get(selected.id)" role="alert">{{ suggestionErrors.get(selected.id) }}</p>
+                    </template>
+                    <QuestionCard v-else :questions="item.questions" :replies="repliesByQuestionKey"
+                      :desktop="!!scope" @desktop="controlPanel?.show()" />
                   </div>
                 </article>
                 <article v-else-if="item.kind === 'answer'" class="answer-message"

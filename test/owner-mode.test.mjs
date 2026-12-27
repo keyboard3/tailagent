@@ -12,7 +12,8 @@ function fixture(platform='win32'){
     verify:async()=>f.account,now:()=>f.now,
     makeClient:opts=>f.client={alive:true,start:async()=>{},async close(){this.alive=false;opts.onExit()}},
     platforms:{busy:()=>false,close:async()=>{},request:async(path,data,principal)=>({principal})},
-    makeSession:()=>({loaded:new Set(),active:new Map(),list:async()=>['ok'],dispose(){},
+    makeSession:()=>({loaded:new Set(),active:new Map(),get activityRevision(){return f.revision},
+      markRead:async(id,key)=>f.markRead(id,key),list:async()=>['ok'],dispose(){},
       action:async(...args)=>f.action(...args),listen:async(...args)=>f.listen(...args),
       canRelease:async()=>{if(f.active)throw Error('active')}})
   })
@@ -195,4 +196,37 @@ test('maintenance waits for desktop writes, reservations and phone turns, keepin
   await assert.rejects(f.owner.request('/threads',undefined,{...f.phone,generation:(await f.status()).generation}))
   await closing
   assert.equal(f.client.alive,false)
+})
+
+test('only a current direct workspace browser acknowledges a reply, independently of send',async()=>{
+  const f=fixture()
+  f.running=false
+  f.revision=2
+  let verified=true
+  const principal={key:'owner',recheck:async()=>verified}
+  f.phone.principal=principal
+  await f.post('/claim')
+  await f.post('/take')
+  const {generation}=await f.status()
+  const id='00000000-0000-4000-8000-000000000000'
+  const route='/threads/'+id+'/read'
+  const key={turnId:'turn',itemId:'answer'}
+  const read=ctx=>f.owner.request(route,key,{generation,...ctx})
+  const received=[]
+  f.markRead=(thread,reply)=>{received.push([thread,reply]);f.revision++;return {cleared:true}}
+  assert.equal((await f.status(f.desktop)).activityRevision,2)
+  await assert.rejects(read({}),{statusCode:403})
+  await assert.rejects(read({local:true,generation:'old'}),{statusCode:409})
+  await assert.rejects(read({principal:{key:'other',recheck:async()=>true}}),{statusCode:403})
+  verified=false
+  await assert.rejects(read({principal}),{statusCode:403})
+  verified=true
+  const grant=f.owner.grantDevice({...f.phone,generation},'control',()=>true)
+  await assert.rejects(grant(route,key,{principal,generation}),{statusCode:403})
+  assert.deepEqual(received,[])
+  assert.deepEqual(await read({principal}),{cleared:true})
+  assert.equal((await f.status(f.desktop)).activityRevision,3)
+  assert.deepEqual(received,[[id,key]])
+  await f.post('/release',{},f.desktop)
+  await assert.rejects(read(f.desktop))
 })

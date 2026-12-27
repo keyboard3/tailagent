@@ -1,38 +1,19 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
 import { ArrowUp } from 'lucide-vue-next'
 import type { Suggestion } from './suggestion'
-import ConfirmReply from './ConfirmReply.vue'
 
-const props = defineProps<{ actions: Suggestion[]; draft?: string }>()
+defineProps<{ actions: Suggestion[] }>()
 const emit = defineEmits<{ agree: [text: string] }>()
-const pending = ref<Suggestion>()
-watch(() => [props.draft, JSON.stringify(props.actions)], () => { pending.value = undefined }, { flush: 'sync' })
-function choose(choice: Suggestion) {
-  pending.value = choice.confirm ? choice : undefined
-  if (!choice.confirm) emit('agree', choice.text)
-}
-function confirm() {
-  const choice = pending.value
-  pending.value = undefined
-  if (choice && props.actions.some(a => a.confirm && a.text === choice.text && a.label === choice.label)) emit('agree', choice.text)
-}
 </script>
 
 <template>
   <div class="suggestion-actions" role="group" aria-label="建议的下一步">
-    <template v-for="action in actions" :key="action.id">
-      <button type="button" class="quick-agree"
-        :class="{ 'choice-card': action.id }" :aria-expanded="action.confirm ? pending?.id === action.id : undefined"
-        :title="action.confirm ? '确认后发送选择' : '发送选择并保留草稿'" @click.stop="choose(action)">
-        <template v-if="action.id"><strong>{{ action.id }}</strong><span>{{ action.label }}</span></template>
-        <template v-else>同意</template>
-        <ArrowUp :size="15" aria-hidden="true" />
-      </button>
-      <ConfirmReply v-if="pending && pending.id === action.id" :key="pending.text"
-        :message="pending.id ? pending.text : pending.label + '\n\n将发送「同意」'"
-        @cancel="pending = undefined" @send="confirm" />
-    </template>
+    <button v-for="action in actions" :key="action.id" type="button" class="quick-agree"
+      :class="{ 'choice-card': action.id }" title="发送选择并保留草稿" @click.stop="emit('agree', action.text)">
+      <template v-if="action.id"><strong>{{ action.id }}</strong><span>{{ action.label }}</span></template>
+      <template v-else>同意</template>
+      <ArrowUp :size="15" aria-hidden="true" />
+    </button>
   </div>
 </template>
 

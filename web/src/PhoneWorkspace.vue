@@ -9,7 +9,7 @@ import {
 } from 'lucide-vue-next'
 import AgreeButton from './AgreeButton.vue'
 import ConfirmReply from './ConfirmReply.vue'
-import { needsConfirmation, suggestionFor } from './suggestion'
+import { suggestionFor } from './suggestion'
 import PhoneQuestions from './PhoneQuestions.vue'
 import ToolActivity from './ToolActivity.vue'
 import PhoneActivity from './PhoneActivity.vue'
@@ -26,7 +26,8 @@ import { useImmersiveConversation } from './immersive'
 import { mergeLive, usePhoneLive } from './phoneLive'
 import ChatImages from './ChatImages.vue'
 import MessageBody from './MessageBody.vue'
-import { projectLabel, questionReplies, titleOf, type Thread, type ThreadSettings, type Turn } from './thread'
+import { projectLabel, questionReplies, questionReply, type QuestionChoice, titleOf, type Thread, type ThreadSettings, type Turn, type UnreadReply } from './thread'
+import { observeReply } from './observeReply'
 import './phone-workspace.css'
 
 type Model = { id: string; displayName: string; efforts: string[] }
@@ -46,7 +47,9 @@ type PhoneRequest = {
 type Detail = {
   turns: Turn[]
   settings: ThreadSettings
+  activityRevision?: number
   activeId: string | null
+  unreadReply?: UnreadReply
   requests: PhoneRequest[]
   blocked?: string
   uncertain?: boolean
@@ -57,6 +60,7 @@ type Action = 'settings' | 'send' | 'steer' | 'interrupt' | 'answer'
 const props = defineProps<{
   base?: string
   generation: string
+  activityRevision?: number
   host: string
   scope: string
   api: (path: string, body?: Record<string, unknown>) => Promise<any>
@@ -107,6 +111,7 @@ const lastSend = ref<{ total: number; relay?: number; first?: number }>()
 let firstOutput: { thread: string; turn: string; start: number } | undefined
 const action = ref<Action>()
 const answers = ref<Record<string, string>>({})
+const customAnswers = ref(new Set<string>())
 const listLoading = ref(true)
 const loading = ref(Boolean(selectedId.value))
 const syncError = ref('')
@@ -125,9 +130,11 @@ const isNarrow = ref(narrow.matches)
 
 let destroyed = false
 let detailRead = 0
-let detailInFlight: { id: string; read: number; result: Promise<boolean> } | undefined
+let detailInFlight: { id: string; read: number; result: Promise<boolean>; refresh?: boolean } | undefined
 let listInFlight = false
+let listQueued = false
 let listRevision = 0
+const listActivityRevision = ref(0)
 const pinning = ref('')
 const pinError = ref('')
 let modelsInFlight = false
@@ -169,11 +176,27 @@ function newInProject(rows: Thread[]) {
   projectTarget.value = threads.value.filter(t => keys.has(t.projectKey)).map(t => t.id)
   composeNew()
 }
-const groups = computed(() => [
-  { name: '已置顶', rows: threads.value.filter(t => t.pinned) },
-  { name: '项目', rows: [] as Thread[] },
-  { name: '最近会话', rows: threads.value.filter(t => !t.pinned) },
-].filter(group => group.name === '项目' ? projects.value.length : group.rows.length))
+const currentActivity = computed(() => {
+  const snapshot = detail.value
+  if (snapshot && (snapshot.activityRevision ?? 0) >= listActivityRevision.value) return snapshot
+})
+const groups = computed(() => {
+  const running: Thread[] = [], unread: Thread[] = [], pinned: Thread[] = [], recent: Thread[] = []
+  for (const thread of threads.value) {
+    const current = thread.id === selectedId.value ? currentActivity.value : undefined
+    if (current ? current.activeId : thread.running) running.push(thread)
+    else if (current ? current.unreadReply : thread.unreadReply) unread.push(thread)
+    else if (thread.pinned) pinned.push(thread)
+    else recent.push(thread)
+  }
+  return [
+    { name: '处理中', rows: running },
+    { name: '未读回复', rows: unread },
+    { name: '已置顶', rows: pinned },
+    { name: '项目', rows: [] as Thread[] },
+    { name: '最近会话', rows: recent },
+  ].filter(group => group.name === '项目' ? projects.value.length : group.rows.length)
+})
 const replies = computed(() => questionReplies(detail.value?.turns ?? []))
 const activeId = computed(() => detail.value?.activeId ?? null)
 const liveRequests = computed(() => detail.value?.requests ?? [])
@@ -268,19 +291,16 @@ function holdPending(value: Pending | null) {
   store('pending', value ? JSON.stringify(value) : '', selectedId.value)
 }
 
-function submitChoices(itemId: string, choices: { index: number; answer: string }[]) {
-  if (!writeAllowed.value || liveRequests.value.length || !choices.length) return
-  const item = detail.value?.turns.at(-1)?.items.find(entry => entry.id === itemId)
-  if (!item?.questions) return
-  const rows = []
-  for (const { index, answer } of choices) {
-    const q = item.questions[index]
-    if (!q || !answer.trim() || replies.value.get(q.key)?.has(q.title)) return
-    rows.push({ questionItemId: JSON.stringify(['request_user_input_async', item.id, index]), question: q.title, answer })
-  }
-  const text = '<send_user_message_question_reply>\n' + JSON.stringify(rows) + '\n</send_user_message_question_reply>'
+function submitChoices(turn: string, itemId: string, choices: QuestionChoice[]) {
+  const latest = detail.value?.turns.at(-1)
+  if (!writeAllowed.value || liveRequests.value.length || latest?.id !== turn) return
+  const item = latest.items.at(-1)
+  if (item?.id !== itemId) return
+  const reply = questionReply(item, choices, replies.value)
+  if (!reply) return
+  const { text, draft } = reply
   if (text.length > 100000) { actionError.value = '回答过长，请缩短后提交。'; return }
-  const submission = { clientId: requestClientId(), draft: rows.map(r => r.question + '\n' + r.answer).join('\n\n'), card: true }
+  const submission = { clientId: requestClientId(), draft, card: true }
   void perform(activeId.value ? 'steer' : 'send', { text, clientId: submission.clientId, turnId: activeId.value }, submission)
 }
 
@@ -298,13 +318,19 @@ async function togglePin(thread: Thread) {
     pinning.value = ''
   }
 }
-async function readList(force = false) {
-  if (listInFlight && !force) return
+async function readList(force = false, refresh = false) {
+  if (listInFlight && !force) {
+    if (refresh) listQueued = true
+    return
+  }
+  listQueued = false
   const revision = ++listRevision
   listInFlight = true
   try {
-    const result = await props.api('/threads') as { threads: Thread[] }
+    const result = await props.api('/threads') as { threads: Thread[]; activityRevision?: number }
     if (destroyed || revision !== listRevision) return
+    for (const thread of result.threads) filterReceipt(thread.id, thread)
+    listActivityRevision.value = result.activityRevision ?? 0
     threads.value = result.threads
     listError.value = ''
   } catch (error) {
@@ -313,6 +339,7 @@ async function readList(force = false) {
     if (revision === listRevision) {
       listLoading.value = false
       listInFlight = false
+      if (!destroyed && listQueued) void readList()
     }
   }
 }
@@ -330,15 +357,21 @@ async function readModels() {
     modelsInFlight = false
   }
 }
-function readDetail() {
+function readDetail(refresh = false) {
   const id = selectedId.value
   if (!id) return Promise.resolve(false)
-  if (detailInFlight?.id === id && detailInFlight.read === detailRead) return detailInFlight.result
+  if (detailInFlight?.id === id && detailInFlight.read === detailRead) {
+    if (refresh) detailInFlight.refresh = true
+    return detailInFlight.result
+  }
   const read = ++detailRead
   const result = readThread(id, read)
   detailInFlight = { id, read, result }
   void result.finally(() => {
-    if (detailInFlight?.read === read) detailInFlight = undefined
+    if (detailInFlight?.read !== read) return
+    const queued = detailInFlight.refresh
+    detailInFlight = undefined
+    if (queued && !destroyed && id === selectedId.value) void readDetail()
   })
   return result
 }
@@ -346,6 +379,7 @@ async function readThread(id: string, read: number) {
   try {
     const result = await props.api(threadPath(id)) as Detail
     if (destroyed || read !== detailRead) return false
+    filterReceipt(id, result)
     const resume = !detail.value && !!restore('reading', id)
     detail.value = result
     syncError.value = ''
@@ -449,6 +483,7 @@ function select(id: string) {
   draft.value = restore('draft', id)
   pending.value = resumePending(id)
   answers.value = {}
+  customAnswers.value.clear()
   detail.value = undefined
   syncError.value = ''
   actionError.value = ''
@@ -584,28 +619,21 @@ function hasAnswers(request: PhoneRequest) {
     answers.value[answerKey(request, question)]?.trim()))
 }
 function manualAnswer(request: PhoneRequest) {
-  return request.questions?.some(q => !q.options?.length ||
-    (answers.value[answerKey(request, q)] && !q.options.some(o => o.label === answers.value[answerKey(request, q)])))
+  return request.questions?.some(q => !q.options?.length || customAnswers.value.has(answerKey(request, q)))
 }
 function chooseAnswer(request: PhoneRequest, question: Question, option: string) {
-  if (!writeAllowed.value) return
-  answerConfirmation.value = undefined
-  answers.value[answerKey(request, question)] = option
+  if (!writeAllowed.value || !liveRequests.value.includes(request)) return
+  const key = answerKey(request, question)
+  customAnswers.value.delete(key)
+  answers.value[key] = option
   if (hasAnswers(request) && !manualAnswer(request)) respond(request, true)
 }
-const answerConfirmation = ref<{ key: string; message: string; id: string; approval: boolean }>()
-function selectedAnswer(request: PhoneRequest, q: Question) {
-  const answer = answers.value[answerKey(request, q)]?.trim()
-  const description = q.options?.find(o => o.label === answer)?.description
-  return [answer, description].filter(Boolean).join('\n')
-}
+const answerConfirmation = ref<{ key: string; message: string; id: string }>()
 function responseSummary(request: PhoneRequest) {
-  const rows = request.questions?.map(q => [q.question, selectedAnswer(request, q)].join('\n')) ?? []
-  return [request.title, request.detail, ...rows].filter(Boolean).join('\n\n')
+  return [request.title, request.detail].filter(Boolean).join('\n\n')
 }
 function responseKey(request: PhoneRequest) {
-  if (request.kind === 'approval') return JSON.stringify([selectedId.value, activeId.value, request.id, request.kind, responseSummary(request)])
-  return JSON.stringify([selectedId.value, activeId.value, request, responseSummary(request)])
+  return JSON.stringify([selectedId.value, activeId.value, request.id, request.kind, responseSummary(request)])
 }
 function confirmAnswer() {
   const pendingAnswer = answerConfirmation.value
@@ -615,21 +643,15 @@ function confirmAnswer() {
     respond(request, true, pendingAnswer.key)
   }
 }
-watch([selectedId, activeId, liveRequests, answers, writeAllowed], () => {
+watch([selectedId, activeId, liveRequests], () => {
   const current = answerConfirmation.value
-  if (current && ((!current.approval && !writeAllowed.value) || !liveRequests.value.some(r => responseKey(r) === current.key))) answerConfirmation.value = undefined
+  if (current && !liveRequests.value.some(r => responseKey(r) === current.key)) answerConfirmation.value = undefined
 }, { deep: true, flush: 'sync' })
-watch(draft, () => {
-  if (!answerConfirmation.value?.approval) answerConfirmation.value = undefined
-}, { flush: 'sync' })
 function respond(request: PhoneRequest, accept: boolean, confirmedKey?: string) {
-  if (!writeAllowed.value) return
+  if (!writeAllowed.value || !liveRequests.value.includes(request)) return
   if (request.kind === 'question' && !hasAnswers(request)) return
-  const approval = request.kind === 'approval'
-  const confirm = approval || request.questions?.some(q =>
-    needsConfirmation(selectedAnswer(request, q), [request.title, request.detail, q.question].join('\n')))
-  if (accept && confirm && confirmedKey !== responseKey(request)) {
-    answerConfirmation.value = { key: responseKey(request), message: responseSummary(request), id: request.id, approval }
+  if (accept && request.kind === 'approval' && confirmedKey !== responseKey(request)) {
+    answerConfirmation.value = { key: responseKey(request), message: responseSummary(request), id: request.id }
     return
   }
   const payload: Record<string, unknown> = { requestId: request.id, accept, turnId: activeId.value }
@@ -645,11 +667,80 @@ function setViewport() {
   viewportHeight.value = window.visualViewport?.height
 }
 function updateNarrow(event: MediaQueryListEvent) { isNarrow.value = event.matches }
+function refreshActivity() {
+  void readList(false, true)
+  void readDetail(true)
+}
+watch(() => props.activityRevision, () => {
+  if (direct && !document.hidden) refreshActivity()
+})
+
+const unreadTarget = computed(() => {
+  const reply = detail.value?.unreadReply
+  if (!direct || !reply || props.busy || syncError.value || (isNarrow.value && drawerOpen.value)) return
+  if (!currentActivity.value && selected.value && !sameReply(selected.value.unreadReply, reply)) return
+  const turn = detail.value?.turns.find(t => t.id === reply.turnId)
+  const item = turn?.items.find(i => i.id === reply.itemId)
+  if (turn?.status !== 'completed' || item?.kind !== 'answer' || item.automation) return
+  if (item.text.trim() || item.questions?.length) return reply
+})
+function sameReply(a: UnreadReply | undefined, b: UnreadReply) {
+  return a?.turnId === b.turnId && a.itemId === b.itemId
+}
+const reads = new Set<string>()
+const receipts = new Set<string>()
+function replyKey(id: string, reply: UnreadReply) {
+  return JSON.stringify([id, reply.turnId, reply.itemId])
+}
+function filterReceipt(id: string, snapshot: { unreadReply?: UnreadReply }) {
+  if (snapshot.unreadReply && receipts.has(replyKey(id, snapshot.unreadReply))) delete snapshot.unreadReply
+}
+watch(() => {
+  const reply = unreadTarget.value
+  return reply && replyKey(selectedId.value, reply)
+}, (key, _, cleanup) => {
+  const id = selectedId.value
+  const reply = unreadTarget.value
+  if (!key || !reply || receipts.has(key)) return
+  const article = timeline.value?.querySelector<HTMLElement>('[data-unread-reply]')
+  if (!article) return
+  let retry = 0
+  const observer = observeReply(article, async () => {
+    if (reads.has(key) || receipts.has(key) || retry) return
+    reads.add(key)
+    try {
+      const result = await props.api(threadPath(id) + '/read', { turnId: reply.turnId, itemId: reply.itemId })
+      if (destroyed) return
+      // A snapshot started before this receipt can still show the same unread reply.
+      if (result.cleared === true) {
+        receipts.add(key)
+        const thread = threads.value.find(t => t.id === id)
+        if (thread && sameReply(thread.unreadReply, reply)) delete thread.unreadReply
+        if (id === selectedId.value && detail.value && sameReply(detail.value.unreadReply, reply)) {
+          delete detail.value.unreadReply
+        }
+      }
+      refreshActivity()
+    } catch {
+      // Retry only after a delay and another visibility check.
+      if (article.isConnected) retry = window.setTimeout(() => {
+        retry = 0
+        observer.check()
+      }, 15000)
+    } finally {
+      reads.delete(key)
+    }
+  })
+  cleanup(() => {
+    observer.stop()
+    window.clearTimeout(retry)
+  })
+}, { flush: 'post' })
+
 function visibilityChanged() {
   if (document.hidden) saveReading()
   if (!document.hidden && !props.busy && !action.value && !checking.value) {
-    void readList()
-    void readDetail()
+    refreshActivity()
   }
 }
 function onKey(event: KeyboardEvent) {
@@ -750,7 +841,7 @@ onBeforeUnmount(() => {
         <p v-else-if="listLoading" class="phone-list-note" role="status">正在读取会话…</p>
         <p v-else-if="!threads.length" class="phone-list-note">暂无最近会话。</p>
         <p v-if="pinError" class="phone-list-note" role="alert">{{ pinError }}</p>
-        <section v-for="group in groups" :key="group.name" class="phone-group">
+        <section v-for="group in groups" :key="group.name" class="phone-group" :data-group="group.name">
           <h3>{{ group.name }}</h3>
           <template v-if="group.name === '项目'">
             <div v-for="p in projectRows" :key="p.key" class="phone-folder">
@@ -778,10 +869,12 @@ onBeforeUnmount(() => {
               {{ showAll ? '收起项目' : '查看全部 ' + projects.length + ' 个项目' }}
             </button>
           </template>
-          <div v-for="thread in (group.name === '已置顶' && !showPins ? group.rows.slice(0, 5) : group.rows)" :key="thread.id" class="phone-row">
+          <div v-for="thread in (group.name === '已置顶' && !showPins ? group.rows.slice(0, 5) : group.rows)" :key="thread.id" class="phone-row" :data-thread-id="thread.id">
             <button class="phone-thread" type="button"
               :aria-current="thread.id === selectedId ? 'true' : undefined" :disabled="!!action || checking" @click="select(thread.id)">
-              <Pin v-if="thread.pinned" :size="16" aria-hidden="true" /><MessageSquare v-else :size="16" aria-hidden="true" />
+              <LoaderCircle v-if="group.name === '处理中'" class="phone-running phone-spin" :size="16" aria-hidden="true" />
+              <span v-else-if="group.name === '未读回复'" class="phone-unread" aria-hidden="true"></span>
+              <Pin v-else-if="thread.pinned" :size="16" aria-hidden="true" /><MessageSquare v-else :size="16" aria-hidden="true" />
               <span class="phone-thread-copy">
                 <strong>{{ titleOf(thread) }}</strong>
                 <small v-if="thread.project">{{ projectLabel(thread.project) }}</small>
@@ -824,7 +917,9 @@ onBeforeUnmount(() => {
               <MessageSquare :size="25" aria-hidden="true" /><p>这段会话还没有可见消息。</p>
             </div>
             <section v-for="turn in renderedTurns" :key="turn.id" class="phone-turn">
-              <article v-for="item in turn.items" :key="item.id" class="phone-message" :data-message="item.id" :class="['phone-message--' + item.kind, { 'phone-streaming': activeMessage?.id === item.id }]">
+              <article v-for="item in turn.items" :key="item.id" class="phone-message" :data-message="item.id"
+                :data-unread-reply="unreadTarget?.turnId === turn.id && unreadTarget?.itemId === item.id ? '' : undefined"
+                :class="['phone-message--' + item.kind, { 'phone-streaming': activeMessage?.id === item.id }]">
                 <p v-if="item.automation" class="phone-byline">自动化提醒</p>
                 <p v-else-if="item.kind === 'progress' && (!item.text || item.questions?.length)" class="phone-byline">进度</p>
                 <span v-else-if="item.kind === 'user' || item.kind === 'answer'" class="sr-only">{{ item.kind === 'user' ? '你' : 'Codex' }}</span>
@@ -840,11 +935,11 @@ onBeforeUnmount(() => {
                 <MessageBody v-else-if="item.text" :class="{ 'phone-user-bubble': item.kind === 'user' }"
                   :text="item.text" :compact="item.kind === 'user'" />
                 <PhoneQuestions v-if="item.questions?.length" :questions="item.questions" :replies="replies"
-                  :current="turn.id === detail?.turns.at(-1)?.id && !liveRequests.length"
-                  :disabled="!writeAllowed" :draft="draft" @submit="submitChoices(item.id, $event)" />
+                  :current="turn.id === detail?.turns.at(-1)?.id && turn.items.at(-1)?.id === item.id && !liveRequests.length"
+                  :disabled="!writeAllowed" @submit="submitChoices(turn.id, item.id, $event)" />
                 <ChatImages v-if="direct && item.images?.length" :thread-id="selectedId" :scope="scope" :images="item.images" />
                 <AgreeButton v-if="settingsAllowed && turn.id === detail?.turns.at(-1)?.id && suggestion?.itemId === item.id"
-                  :key="turn.id + item.id" :actions="suggestion.actions" :draft="draft" @agree="agree(turn.id, item.id, $event)" />
+                  :key="turn.id + item.id" :actions="suggestion.actions" @agree="agree(turn.id, item.id, $event)" />
                 <ul v-if="item.files?.length" class="sent-files" aria-label="已发文件">
                   <li v-for="(file, index) in item.files" :key="index" class="sent-file"><FileText :size="15" />{{ file }}</li>
                 </ul>
@@ -880,24 +975,21 @@ onBeforeUnmount(() => {
                     <template v-if="question.options?.length">
                       <label v-for="option in question.options" :key="option.label" class="phone-answer-option">
                         <input type="radio" :name="answerKey(request, question)" :value="option.label"
-                          :checked="answers[answerKey(request, question)] === option.label"
+                          :checked="!customAnswers.has(answerKey(request, question)) && answers[answerKey(request, question)] === option.label"
                           @click="chooseAnswer(request, question, option.label)" />
                         <span>{{ option.label }}<small v-if="option.description">{{ option.description }}</small></span>
                       </label>
                     </template>
                     <textarea v-if="question.other && question.options?.length"
-                      :value="question.options.some(o => o.label === answers[answerKey(request, question)]) ? '' : answers[answerKey(request, question)] ?? ''"
+                      :value="customAnswers.has(answerKey(request, question)) ? answers[answerKey(request, question)] : ''"
                       :aria-label="'其他回答，' + question.question" rows="2" placeholder="或填写其他回答"
-                      @input="answers[answerKey(request, question)] = ($event.target as HTMLTextAreaElement).value"></textarea>
+                      @input="customAnswers.add(answerKey(request, question)); answers[answerKey(request, question)] = ($event.target as HTMLTextAreaElement).value"></textarea>
                     <textarea v-else-if="!question.options?.length" v-model="answers[answerKey(request, question)]" rows="2" placeholder="填写你的回答"
                       :aria-label="question.question"></textarea>
                   </fieldset>
                   <div v-if="manualAnswer(request)" class="phone-request-actions">
                     <button class="phone-primary" type="submit" :disabled="!writeAllowed || !hasAnswers(request)">提交回答</button>
                   </div>
-                  <ConfirmReply v-if="answerConfirmation?.id === request.id && !answerConfirmation.approval"
-                    :key="answerConfirmation.key" :message="answerConfirmation.message"
-                    @cancel="answerConfirmation = undefined" @send="confirmAnswer" />
                 </form>
               </article>
             </section>
@@ -947,7 +1039,7 @@ onBeforeUnmount(() => {
         </div>
       </template>
     </main>
-    <ConfirmReply v-if="answerConfirmation?.approval" approval :message="answerConfirmation.message"
+    <ConfirmReply v-if="answerConfirmation" :message="answerConfirmation.message"
       @cancel="answerConfirmation = undefined" @send="confirmAnswer" />
   </div>
 </template>

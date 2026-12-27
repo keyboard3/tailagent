@@ -19,7 +19,7 @@ const namespace=(scope:string)=>device?device.id+':'+scope:scope
 type Status = {
   delegated?:boolean; role?:'read'|'control'
   platforms?:boolean; host:string; mode:'desktop'|'waiting'|'phone'|'blocked'; generation:string
-  local:boolean; paired:boolean; claimed?:boolean; workspace?:boolean; trusted:boolean; changing:boolean; scope?:string; activeCount?:number
+  local:boolean; paired:boolean; claimed?:boolean; workspace?:boolean; trusted:boolean; changing:boolean; scope?:string; activeCount?:number; activityRevision?:number
   phase?:'checking'|'busy'|'quitting'|'starting'|'failed'
   message?:string; automatic?:boolean; cancellable?:boolean
 }
@@ -320,7 +320,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEvent
   <RemoteLibrary v-else-if="device&&state&&(state.mode==='desktop'||state.role==='read')" :key="state.generation" :name="device.name"
     :api="api" :control="state.role==='control'" @take="openDialog" @home="emit('home')"/>
   <PhoneWorkspace v-else-if="state?.scope && canEnterWorkspace(state)" :key="state.generation" :generation="state.generation" :host="label" :scope="namespace(state.scope)" :base="base"
-    :initial-id="initialNew ? undefined : initialId" :initial-new="initialNew" :busy="busy||disconnected||state.changing" :api="api"
+    :activity-revision="state.activityRevision" :initial-id="initialNew ? undefined : initialId" :initial-new="initialNew" :busy="busy||disconnected||state.changing" :api="api"
     @refresh="refresh()" @selected="id => phoneSelected = id || undefined" @release="openRelease" />
   <main v-else-if="automaticWaiting" class="control-landing automatic-landing">
     <section class="progress-panel" aria-labelledby="progress-title">

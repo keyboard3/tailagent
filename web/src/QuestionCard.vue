@@ -9,9 +9,8 @@ const props = defineProps<{
   questions: Question[]
   replies: ReadonlyMap<string, ReadonlyMap<string, string>>
   desktop?: boolean
-  canDraft?: boolean
 }>()
-defineEmits<{ desktop: []; draft: [text: string] }>()
+defineEmits<{ desktop: [] }>()
 
 const cards = computed(() => props.questions.map(question => {
   const answer = props.replies.get(question.key)?.get(question.title)
@@ -37,8 +36,6 @@ const needsDesktop = computed(() => cards.value.some(card => card.answer === und
           <li v-for="(option, optionIndex) in question.options" :key="optionIndex" class="question-option"
             :class="{ 'is-selected': question.answer === option }">
             <span>{{ option }}</span>
-            <button v-if="canDraft && question.answer === undefined" class="text-button" type="button"
-              @click="$emit('draft', option)">填入草稿</button>
             <span v-if="question.answer === option" class="question-selected">已选</span>
           </li>
         </ul>
@@ -50,7 +47,7 @@ const needsDesktop = computed(() => cards.value.some(card => card.answer === und
       </li>
     </ol>
     <p v-if="needsDesktop" class="question-desktop-note">
-      {{ canDraft ? '选项仅填入当前浏览器的草稿，仍需在电脑上回答。' : '请在电脑上查看或回答。' }}
+      请在电脑上查看或回答。
       <button v-if="desktop" type="button" class="text-button" @click="$emit('desktop')">会话控制</button>
     </p>
   </div>

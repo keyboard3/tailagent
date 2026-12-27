@@ -1,10 +1,14 @@
 import type { Question } from './QuestionCard.vue'
 
+export type UnreadReply = { turnId: string; itemId: string }
+
 export type Thread = {
   id: string
   title: string
   project: string
   updatedAt: number
+  running?: boolean
+  unreadReply?: UnreadReply
   pinned?: boolean
   sharedPin?: boolean
   canPin?: boolean
@@ -71,4 +75,19 @@ export function questionReplies(turns: Turn[]) {
     }
   }
   return replies
+}
+
+export type QuestionChoice = { index: number; answer: string }
+
+export function questionReply(item: Item, choices: QuestionChoice[], replies: ReturnType<typeof questionReplies>) {
+  if (!item.questions || !choices.length) return
+  const rows = []
+  for (const { index, answer } of choices) {
+    const q = item.questions[index]
+    if (!q || !answer.trim() || replies.get(q.key)?.has(q.title)) return
+    rows.push({ questionItemId: JSON.stringify(['request_user_input_async', item.id, index]), question: q.title, answer })
+  }
+  const text = '<send_user_message_question_reply>\n' + JSON.stringify(rows) + '\n</send_user_message_question_reply>'
+  const draft = rows.map(r => r.question + '\n' + r.answer).join('\n\n')
+  return { text, draft }
 }
