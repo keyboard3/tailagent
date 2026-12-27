@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Menu, ArrowUp, ArrowDown, Square, SquarePen, RefreshCw, ChevronLeft, X, LoaderCircle, Unplug } from 'lucide-vue-next'
+import { Menu, ArrowUp, ArrowDown, Square, SquarePen, RefreshCw, ChevronLeft, ChevronDown, X, LoaderCircle, Unplug } from 'lucide-vue-next'
 import PlatformMenu from './PlatformMenu.vue'
 import { composerKeys } from './composer'
 import QuickSwitch from './QuickSwitch.vue'
@@ -10,8 +10,10 @@ import MessageBody from './MessageBody.vue'
 import HermesReport, { hermesNotice } from '../../../web/src/HermesReport.vue'
 import { useImmersiveConversation } from './immersive'
 
-type Row = {id:string; title:string; project:string; running:boolean; pinned?:boolean}
-type Detail = Row & {revision:number; messages:{role:'user'|'answer';text:string}[]; partial:boolean
+type Row = {id:string; title:string; project:string; projectKey?:string; updatedAt?:number; running:boolean; pinned?:boolean}
+type Message = {role:'user'|'answer'|'tool';text:string}
+type Page = {id:string; messages:Message[]; partial:boolean; historyCursor?:string}
+type Detail = Row & Page & {revision:number
   tools:number; phase:string; notice:string; stop?:string; runId?:string; desktop?:boolean
   activity?: {name:string;state:string}[] }
 const props = defineProps<{name:External;scope:string;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
@@ -26,14 +28,81 @@ const desktop = ref(false)
 const fallback = ref(false)
 const runningCount = computed(()=>list.value.filter(r=>r.running).length)
 const current = ref<Detail>()
-const transcript = computed(() => current.value?.messages.map(m => ({
-  ...m, notice:props.name === 'hermes' ? hermesNotice(m.text) : ''
-})))
+const dates = new Intl.DateTimeFormat('zh-CN', {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
+function localDate(seconds?:number){
+  const date = new Date((seconds ?? 0)*1000)
+  return seconds && Number.isFinite(date.getTime()) ? dates.format(date) : ''
+}
+const collapsed = ref(new Set<string>())
+const expanded = ref(new Set<string>())
+function toggle(keys:Set<string>,key:string){
+  if(keys.has(key))keys.delete(key)
+  else keys.add(key)
+}
+function byActivity<T>(items:T[],time:(item:T)=>number|undefined){
+  // Keep undated entries in the positions returned by the platform.
+  const dated = items.filter(item=>time(item)).sort((a,b)=>(time(b)??0)-(time(a)??0))
+  let index=0
+  return items.map(item=>time(item) ? dated[index++] : item)
+}
+const groups = computed(()=>{
+  if(props.name!=='deepseek')return [{key:'',label:'',suffix:'',rows:list.value,hidden:0}]
+  const projects = new Map<string,Row[]>()
+  for(const row of list.value){
+    const key = row.projectKey || 'project:'+row.project
+    if(!projects.has(key))projects.set(key,[])
+    projects.get(key)!.push(row)
+  }
+  const ordered = byActivity([...projects],([,rows])=>Math.max(...rows.map(row=>row.updatedAt??0)))
+  const labels = ordered.map(([,rows])=>rows[0].project || '未分组')
+  const seen = new Set<string>()
+  const duplicates = new Set<string>()
+  for(const label of labels){
+    if(seen.has(label))duplicates.add(label)
+    seen.add(label)
+  }
+  return ordered.map(([key,items],i)=>{
+    const rows = byActivity(items,row=>row.updatedAt)
+    const name = labels[i]
+    const suffix = duplicates.has(name) ? key.slice(0,6) : ''
+    const limit = collapsed.value.has(key) ? 0 : expanded.value.has(key) ? rows.length : 6
+    const visible = rows.filter((row,index)=>index<limit || row.id===current.value?.id)
+    return {key,label:name,suffix,rows:visible,hidden:rows.length-visible.length}
+  })
+})
+
+function newHistory(cursor?:string){
+  return {cursor, messages:[] as Message[], visited:new Set<string>(), loading:false, error:'', partial:false, reset:false}
+}
+const history = ref(newHistory())
+const transcript = computed(()=>{
+  const items: (Message & {index:number;notice:string;tools:string[]})[] = []
+  const older = history.value.messages
+  const messages = [...older, ...(current.value?.messages ?? [])]
+  for(const [i,m] of messages.entries()){
+    const last = items.at(-1)
+    if(m.role==='tool' && last?.role==='tool'){
+      last.index=i-older.length
+      last.tools.push(m.text)
+      continue
+    }
+    const notice = props.name==='hermes' && m.role!=='tool' ? hermesNotice(m.text) : ''
+    // Keep the newest page's indices stable when older messages are prepended.
+    items.push({...m,index:i-older.length,notice,tools:m.role==='tool'?[m.text]:[]})
+  }
+  return items
+})
 const connecting = ref(false)
 const acting = ref(false)
 const sending = ref(false)
 const sendKeys = composerKeys()
 let reading: Promise<unknown> | undefined
+async function read(path:string,body?:Record<string,unknown>){
+  const request=props.api(path,body)
+  reading=request
+  try{return await request}
+  finally{if(reading===request)reading=undefined}
+}
 const stopped = ref(false)
 const error = ref('')
 const epoch = ref('')
@@ -57,13 +126,26 @@ function updateDraft(value:string){
   draft.value=value
   if(current.value)localSet(prefix+'draft:'+current.value.id,value)
 }
-function remember(){
+function readingPosition(){
   const el=timeline.value
   if(!el?.clientHeight||!current.value||drawer.value&&small.value)return
   const top=el.getBoundingClientRect().top+(small.value&&!immersive.value?(header.value?.offsetHeight||0):0)
   const nodes=Array.from(el.querySelectorAll<HTMLElement>('[data-index]'))
   const first=nodes.find(n=>n.getBoundingClientRect().bottom>top)
-  if(first)localSet(prefix+'pos:'+current.value.id,latest.value?'':JSON.stringify([first.dataset.index,first.getBoundingClientRect().top-top]))
+  if(first)return [Number(first.dataset.index),first.getBoundingClientRect().top-top] as const
+}
+function remember(){
+  const position=readingPosition()
+  if(position && current.value)localSet(prefix+'pos:'+current.value.id,latest.value?'':JSON.stringify(position))
+}
+function scrollToPosition(index:number,dy:number){
+  const el=timeline.value
+  const node=el?.querySelector<HTMLElement>('[data-index="'+index+'"]')
+  if(!el||!node||!Number.isFinite(dy))return false
+  const inset=small.value&&!immersive.value?(header.value?.offsetHeight||0):0
+  el.scrollTop+=node.getBoundingClientRect().top-el.getBoundingClientRect().top-inset-dy
+  onScroll()
+  return true
 }
 function onScroll(){
   const el=timeline.value
@@ -78,24 +160,56 @@ async function restore(){
   const id=current.value?.id
   await nextTick()
   if(gone||!timeline.value||current.value?.id!==id)return
-  const el=timeline.value
   try{
     const [index,dy]=JSON.parse(localGet(prefix+'pos:'+id))
-    const node=el.querySelector<HTMLElement>('[data-index="'+Number(index)+'"]')
-    if(node&&Number.isFinite(dy)){
-      el.scrollTop+=node.getBoundingClientRect().top-el.getBoundingClientRect().top-(small.value?(header.value?.offsetHeight||0):0)-dy
-      onScroll()
-      return
-    }
+    if(scrollToPosition(Number(index),dy))return
   }catch{ /* New thread or stale bookmark. */ }
   follow()
 }
 function accept(view:Detail){
+  if(current.value?.id!==view.id || current.value.historyCursor!==view.historyCursor){
+    const reset = current.value?.id===view.id && (history.value.visited.size>0 || history.value.loading || history.value.reset)
+    history.value=newHistory(view.historyCursor)
+    history.value.reset=reset
+  }
   current.value=view
-  const {id,title,project,running,pinned}=view
+  const {id,title,project,projectKey,updatedAt,running,pinned}=view
   const i=list.value.findIndex(row=>row.id===id)
-  if(i<0)list.value.unshift({id,title,project,running,pinned})
-  else list.value[i]={id,title,project,running,pinned}
+  const row = {id,title,project,running,pinned,
+    projectKey:projectKey ?? list.value[i]?.projectKey,updatedAt:updatedAt ?? list.value[i]?.updatedAt}
+  if(i<0)list.value.unshift(row)
+  else list.value[i]=row
+}
+async function loadOlder(){
+  const page = history.value
+  const {cursor} = page
+  const id = current.value?.id
+  if(!id||!cursor||page.loading||unavailable.value)return
+  page.loading=true
+  page.error=''
+  try{
+    while(reading)await reading.catch(()=>{})
+    if(gone||history.value!==page||unavailable.value)return
+    const result:Page=await read(base+'/'+id,{action:'older',epoch:epoch.value,cursor})
+    if(gone||history.value!==page)return
+    if(result.id!==id||!Array.isArray(result.messages)||result.historyCursor===cursor||
+       (result.historyCursor && page.visited.has(result.historyCursor))){
+      throw new Error('历史记录已变化，请重试。')
+    }
+    const position=readingPosition()
+    page.reset=false
+    page.visited.add(cursor)
+    page.messages=[...result.messages,...page.messages]
+    page.cursor=result.historyCursor
+    page.partial ||= result.partial
+    await nextTick()
+    if(position && !gone && history.value===page)scrollToPosition(...position)
+  }catch(e){
+    if(!gone && history.value===page)page.error=e instanceof Error ? e.message : '加载失败，请重试。'
+  }finally{
+    page.loading=false
+    schedule()
+  }
 }
 function schedule(){
   clearTimeout(timer)
@@ -104,14 +218,11 @@ function schedule(){
   if(current.value?.running||current.value?.desktop)timer=window.setTimeout(refresh,current.value.running?240:2700)
 }
 async function refresh(){
-  if(!current.value||gone||document.hidden||unavailable.value)return
+  if(!current.value||gone||document.hidden||unavailable.value||reading)return
   const n=++serial
   const {id,revision}=current.value
   try{
-    if(reading)return
-    const request=props.api(base+'/'+id+'/'+revision)
-    reading=request
-    const view=await request.finally(()=>{ if(reading===request)reading=undefined })
+    const view=await read(base+'/'+id+'/'+revision)
     if(gone||n!==serial)return
     error.value=''
     if(!view.unchanged){
@@ -142,31 +253,36 @@ async function enter(id?:string){
   finally{acting.value=false;schedule()}
 }
 async function connect(next=false,quiet=false){
-  if(acting.value||connecting.value)return
+  if(acting.value||connecting.value||(reading&&quiet))return
   remember()
   connecting.value=!quiet;error.value='';stopped.value=false
   const n=++serial
   let restoreId=''
   try{
-    if(reading&&quiet)return
     await reading?.catch(()=>{})
     if(gone||n!==serial)return
-    const request=props.api(base,{action:next?'more':'connect',epoch:epoch.value})
-    reading=request
-    const result=await request.finally(()=>{ if(reading===request)reading=undefined })
+    const result=await read(base,{action:next?'more':'connect',epoch:epoch.value})
     if(gone||n!==serial)return
     list.value=result.rows;more.value=result.more
     desktop.value=!!result.desktop;fallback.value=!!result.fallback
-    if(!next&&(!current.value||result.epoch!==epoch.value)){
+    if(result.epoch!==epoch.value || (!next&&!current.value)){
       current.value=undefined
+      history.value=newHistory()
+      collapsed.value.clear()
+      expanded.value.clear()
       const last=requested || localGet(prefix+'last')
       if(!quiet&&list.value.some(row=>row.id===last))restoreId=last
       else if(requested){ drawer.value=true;error.value='该会话不在当前列表，请刷新或加载更多。' }
       requested=''
     }
+    if(props.name==='deepseek' && current.value && !more.value && !list.value.some(row=>row.id===current.value?.id)){
+      current.value=undefined
+      history.value=newHistory()
+      drawer.value=true
+    }
     epoch.value=result.epoch
-  }catch(e){if(!gone)showError(e)}
-  finally{connecting.value=false;schedule()}
+  }catch(e){if(!gone&&n===serial)showError(e)}
+  finally{connecting.value=false;if(n===serial)schedule()}
   if(restoreId&&!gone)await enter(restoreId)
 }
 async function act(action:'send'|'cancel'){
@@ -191,10 +307,14 @@ async function disconnect(){
   if(unavailable.value)return
   remember();++serial;acting.value=true
   try{
+    await reading?.catch(()=>{})
+    if(gone)return
     await props.api(base,{action:'disconnect',epoch:epoch.value})
+    if(gone)return
+    history.value=newHistory()
     list.value=[];epoch.value='';current.value=undefined;error.value='';stopped.value=true;drawer.value=true
     localSet('mobidesk:active:'+props.scope,'codex')
-  }catch(e){showError(e)}
+  }catch(e){if(!gone)showError(e)}
   finally{acting.value=false;schedule()}
 }
 function pollList(){
@@ -234,16 +354,31 @@ onBeforeUnmount(()=>{
         <small v-if="runningCount" class="live-count">{{ runningCount }} 条执行中</small>
         <button aria-label="刷新会话" :disabled="connecting||acting" @click="connect()"><RefreshCw :size="16"/></button>
       </div>
-      <p v-if="!desktop" class="ext-help">{{ name==='deepseek'?'仅列出可恢复的会话。继续后保留上下文，原平台不回放此前正文。':fallback?'桌面网关暂不可用，目前只显示 ACP 会话。断开再连接可重新检测。':'这里显示当前配置下的 ACP 会话。' }}</p>
+      <p v-if="!desktop" class="ext-help">{{ name==='deepseek'?'仅列出可恢复的会话。':fallback?'桌面网关暂不可用，目前只显示 ACP 会话。断开再连接可重新检测。':'这里显示当前配置下的 ACP 会话。' }}</p>
       <nav aria-label="平台会话">
         <p v-if="connecting" role="status"><LoaderCircle class="spinning" :size="16"/> 正在连接 {{ names[name] }}</p>
         <p v-else-if="error" role="alert">{{ error }}</p>
         <p v-else-if="stopped">已断开，刷新列表可重新连接。</p>
         <p v-else-if="!list.length">暂无可恢复会话，可新建会话。</p>
-        <button v-for="row in list" :key="row.id" :aria-current="current?.id===row.id?'true':undefined"
-          :disabled="unavailable" class="ext-row" @click="enter(row.id)">
-          <strong>{{ row.title }}</strong><small><span v-if="row.running" class="running-dot">执行中 · </span>{{ row.pinned?'已置顶 · ':'' }}{{ row.project }}</small>
-        </button>
+        <section v-for="group in groups" :key="group.key">
+          <button v-if="group.key" type="button" class="ext-project" :aria-expanded="!collapsed.has(group.key)"
+            @click="toggle(collapsed,group.key)">
+            <ChevronDown :size="15"/><strong :title="group.label">{{ group.label }}</strong>
+            <small v-if="group.suffix">{{ group.suffix }}</small><small>{{ group.rows.length+group.hidden }}</small>
+          </button>
+          <button v-for="row in group.rows" :key="row.id" :aria-current="current?.id===row.id?'true':undefined"
+            :disabled="unavailable" class="ext-row" @click="enter(row.id)">
+            <strong :title="row.title">{{ row.title || '未命名会话' }}</strong>
+            <small v-if="row.running || row.pinned || row.updatedAt || (name==='hermes' && row.project)">
+              <span v-if="row.running" class="running-dot">执行中</span>
+              <span v-if="row.pinned">已置顶</span>
+              <span v-if="name==='hermes' && row.project" class="ext-row-project" :title="row.project">{{ row.project }}</span>
+              <time v-if="row.updatedAt">{{ localDate(row.updatedAt) }}</time>
+            </small>
+          </button>
+          <button v-if="group.hidden && !collapsed.has(group.key)" type="button" class="ext-more"
+            @click="expanded.add(group.key)">展开更多（{{ group.hidden }}）</button>
+        </section>
         <button v-if="more && epoch" :disabled="unavailable" @click="connect(true)">更多会话</button>
       </nav>
       <button v-if="epoch" class="ext-disconnect" :disabled="unavailable || (!desktop&&list.some(row=>row.running))" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
@@ -251,7 +386,13 @@ onBeforeUnmount(()=>{
     <main v-show="!small || !drawer" class="external-main" :aria-label="names[name]">
       <header ref="header" :inert="immersive" class="external-bar">
         <button v-if="small" aria-label="会话列表" @click="openList"><Menu :size="20"/></button>
-        <strong>{{ names[name] }}</strong>
+        <strong v-if="!history.reset">{{ names[name] }}</strong>
+        <div v-else class="ext-reset" role="status">
+          历史已更新
+          <button v-if="history.cursor" type="button" :disabled="unavailable || history.loading" @click="loadOlder">
+            {{ history.loading ? '正在加载…' : '重新加载早期消息' }}
+          </button>
+        </div>
         <button v-if="!latest" aria-label="最新消息" @click="follow"><ArrowDown :size="17"/></button>
         <button aria-label="刷新正文" :disabled="unavailable" @click="refresh"><RefreshCw :size="16"/></button>
       </header>
@@ -262,11 +403,21 @@ onBeforeUnmount(()=>{
         <div class="ext-transcript">
           <p v-if="!current">请选择或新建会话。</p>
           <template v-else>
-            <p v-if="current.partial" class="ext-help">仅显示当前连接可见的内容，之前的记录请在原平台查看。</p>
-            <p v-if="!current.messages.length && !current.partial && !sending">可以发送第一条消息了。</p>
-            <article v-for="(m,i) in transcript" :key="current.id+':'+i" class="phone-message" :data-index="i"
+            <p v-if="current.partial || history.partial" class="ext-help">部分历史消息缺失或已截断。</p>
+            <div v-if="name==='hermes' && history.cursor" class="ext-history">
+              <button type="button" class="ext-older" :disabled="unavailable || history.loading" @click="loadOlder">
+                {{ history.loading ? '正在加载…' : '加载更早消息' }}
+              </button>
+              <p v-if="history.error" role="alert">{{ history.error }}</p>
+            </div>
+            <p v-if="!transcript.length && !current.partial && !history.cursor && !sending">可以发送第一条消息了。</p>
+            <article v-for="m in transcript" :key="current.id+':'+m.index" class="phone-message" :data-index="m.index"
               :class="'phone-message--'+(m.notice?'notice':m.role)" :aria-label="m.notice || (m.role==='user'?'你':names[name])">
-              <HermesReport v-if="m.notice" :text="m.text" :label="m.notice" v-slot="{body}">
+              <details v-if="m.role==='tool'" class="ext-tools">
+                <summary>工具调用 · {{ m.tools.length }} 次</summary>
+                <p v-for="(text,i) in m.tools" :key="i">{{ text }}</p>
+              </details>
+              <HermesReport v-else-if="m.notice" :text="m.text" :label="m.notice" v-slot="{body}">
                 <MessageBody :text="body" />
               </HermesReport>
               <MessageBody v-else :text="m.text" :compact="m.role==='user' && name!=='hermes'" :class="{'phone-user-bubble':m.role==='user'}" />
@@ -315,7 +466,20 @@ onBeforeUnmount(()=>{
 .external nav, .ext-timeline { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .external .ext-row { width: 100%; align-items: flex-start; gap: 4px; flex-direction: column; text-align: left; padding-block: 11px; }
 .ext-row > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.ext-row small { display:flex; align-items:center; gap:6px; font-size:12px; }
+.ext-row small > * { flex-shrink:0; }
+.ext-row .ext-row-project { flex-shrink:1; overflow:hidden; text-overflow:ellipsis; }
 .ext-row[aria-current] { background: var(--control-active); }
+.external .ext-project { width:100%; justify-content:flex-start; text-align:left; }
+.ext-project strong { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ext-project[aria-expanded="false"] svg { transform:rotate(-90deg); }
+.external .ext-more,.external .ext-older { color:var(--green); font-size:13px; }
+.ext-history { text-align:center; margin-bottom:12px; }
+.ext-reset { display:flex; flex:1; align-items:center; gap:4px; font-size:12px; color:var(--muted); }
+.ext-reset button { font-size:12px; padding-inline:4px; color:var(--green); }
+.ext-tools { border:1px solid var(--line); border-radius:13px; padding-inline:12px; font-size:13px; }
+.ext-tools summary { cursor:pointer; color:var(--muted); padding-block:12px; }
+.ext-tools p { white-space:pre-wrap; overflow-wrap:anywhere; }
 .external .live-count,.running-dot,.phase { color:var(--green); font-weight:600; }
 .progress { padding:10px 13px; background:var(--surface); border-radius:14px; font-size:13px; }
 .phase,.tool { display:flex; align-items:center; gap:8px; line-height:1.9; }

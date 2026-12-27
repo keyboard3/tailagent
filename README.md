@@ -38,9 +38,13 @@ Expand **代码变更** to inspect completed file edits recorded by Codex for th
 
 ### Local agents
 
-Open the sidebar and tap the current platform to select Codex, Hermes or DeepSeek Harness when detected. Choosing an external platform starts its local ACP service. A view change keeps running tasks alive. The Codex handoff controls stay independent. Drafts and reading positions are scoped per platform and session.
+Open the sidebar and tap the current platform to select Codex, Hermes or DeepSeek Harness when detected. Choosing an external platform connects to its local service. A view change keeps running tasks alive. The Codex handoff controls stay independent. Drafts and reading positions are scoped per platform and session.
 
-[Hermes](https://hermesagent.com/docs/developer-guide/acp-internals) lists ACP-visible sessions and can replay their messages. [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/acp-app/README.md) resumes eligible sessions without replaying previous messages. The mobile view supports text prompts, updates, tool counts and cancellation. Permission requests are declined and surfaced to the user. The selected agent's local settings and billing apply. New chats use separate private working folders. Windows launchers have been checked in isolated profiles. macOS CLI discovery still needs a device test. This feature needs the new Relay backend.
+- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/acp-app/README.md) groups sessions by project and shows six per group by default. Native ACP replay takes priority. When ACP only supports resuming, Relay can preview titles, timestamps and visible dialogue from local v3/v4 logs. Both the session ID and working directory must match the current ACP listing. A successful preview defers resuming the session until you send a message.
+- Compressed history requires built-in Node.js Zstandard decompression. Previews keep up to 400 recent messages and 800,000 UTF-16 code units, excluding reasoning and raw tool records. On Node.js 20 or with oversized or unverifiable logs, only resume may be available. Titles for large logs may update after opening.
+- [Hermes](https://hermesagent.com/docs/developer-guide/acp-internals) supports loading earlier messages through its local desktop gateway. Expand groups of tool calls to see categories and known statuses. Tool arguments and outputs stay off the page. In ACP fallback mode the session list and replay depend on ACP capabilities.
+
+The web interface supports text prompts, updates and cancellation. Permission requests are declined and surfaced to the user. The selected agent's local settings and billing apply. New chats use separate private working folders. Update the web interface and the corresponding Relay backend together.
 
 This unofficial, self-hosted beta is for one trusted user. Keep your computer online. The interface is in Simplified Chinese. This project is independent of OpenAI.
 

@@ -1,5 +1,6 @@
 """Narrow, local adapter to the installed Hermes desktop gateway. No credential or storage access."""
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -26,21 +27,66 @@ def category(name):
             return label
     return '调用工具'
 
+def tool_summary(row):
+    label = category(row.get('name') or row.get('tool_name'))
+    # Most Hermes tool rows omit the result. Never render names, args, context or output.
+    result = row.get('content')
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except (ValueError, RecursionError):
+            result = None
+    success = False
+    for fields in (row, row.get('display_metadata'), result):
+        if not isinstance(fields, dict):
+            continue
+        code = fields.get('exit_code')
+        status = fields.get('status')
+        if (fields.get('is_error') or fields.get('error') or fields.get('success') is False
+                or status in ('failed', 'error') or (type(code) is int and code != 0)):
+            return label + '失败'
+        if fields.get('success') is True or status in ('success', 'succeeded') or (type(code) is int and code == 0):
+            success = True
+    return label + '成功' if success else label
+
 def project(rows):
     messages = []
-    size = 0
-    for r in reversed(rows):
-        role = r.get('role')
-        text = r.get('text')
-        if r.get('row_kind') != 'message' or role not in ('user', 'assistant') or not isinstance(text, str) or not text.strip():
+    for row in rows:
+        if row.get('row_kind') != 'message' or row.get('display_kind') == 'hidden':
             continue
-        if not messages and len(text) > 700000:
-            return [dict(role='user' if role == 'user' else 'answer', text=text[-700000:])], True
-        if size + len(text) > 700000 or len(messages) == 400:
-            return messages[::-1], True
-        size += len(text)
-        messages.append(dict(role='user' if role == 'user' else 'answer', text=text))
-    return messages[::-1], False
+        role = row.get('role')
+        if role == 'tool':
+            messages.append(dict(role='tool', text=tool_summary(row)))
+        elif role in ('user', 'assistant'):
+            text = row.get('display_content', row.get('text'))
+            if isinstance(text, str) and text.strip():
+                messages.append(dict(role='user' if role == 'user' else 'answer', text=text))
+    return messages
+
+async def transcript_page(g, sid, cursor=None):
+    # Hermes returns each latest-first page in chronological order. Re-read from
+    # the same edge when necessary: slicing a page would skip rows at next_cursor.
+    limit = 400
+    args = {'cursor': cursor} if cursor else {}
+    while True:
+        page = await g.rpc('session.transcript', session_id=sid, order='latest', limit=limit, **args)
+        if cursor and page.get('reset'):
+            return None
+        rows = page['rows']
+        messages = project(rows)
+        size = sum(len(message['text']) for message in messages)
+        if size <= 700000 or limit == 1:
+            break
+        limit //= 2
+    partial = any(row.get('truncated') for row in rows)
+    if size > 700000:
+        # A single very large row has no intermediate gateway cursor.
+        messages[0]['text'] = messages[0]['text'][-700000:]
+        partial = True
+    edge = page.get('next_cursor')
+    first = rows[0] if rows else {}
+    boundary = (edge, first.get('row_id'), first.get('row_kind'))
+    return messages, partial, boundary
 
 class View:
     def __init__(self, snapshot):
@@ -51,6 +97,8 @@ class View:
         self.waiting = bool(snapshot.get('prompts'))
         self.messages = []
         self.partial = False
+        self.boundary = None
+        self.cursors = {}
         self.rev = 1
         self.mine = None
         self.unconfirmed = None
@@ -142,25 +190,60 @@ class View:
                 self.delta = ''
         if self.dirty:
             before = self.rev
-            t = await g.rpc('session.transcript', session_id=self.sid, order='latest', limit=400)
-            messages, partial = project(t['rows'])
-            if messages != self.messages:
-                self.messages = messages
-                self.rev += 1
-                before += 1
-            self.partial = partial or bool(t.get('next_cursor'))
+            await self.refresh_history(g)
             self.dirty = self.rev != before
         return self
 
-    def result(self):
+    async def refresh_history(self, g):
+        messages, partial, boundary = await transcript_page(g, self.sid)
+        if boundary != self.boundary:
+            self.cursors.clear()
+        if (messages, partial, boundary) != (self.messages, self.partial, self.boundary):
+            self.messages, self.partial, self.boundary = messages, partial, boundary
+            self.rev += 1
+
+    def history_cursor(self, sid, edge):
+        if not edge:
+            return {}
+        key = (sid, edge)
+        if key not in self.cursors:
+            self.cursors[key] = uuid.uuid4().hex
+        return {'historyCursor': self.cursors[key]}
+
+    async def older(self, g, sid, token):
+        edge = next((edge for (owner, edge), value in self.cursors.items()
+                     if owner == sid and value == token), None)
+        if not edge or self.gap or self.unconfirmed:
+            return {'conflict': True}
+        # Another client may have changed the latest page since this view was read.
+        # Check without replacing a freshly submitted message that is not yet stored.
+        _, _, latest = await transcript_page(g, self.sid)
+        if latest != self.boundary:
+            return self.history_conflict()
+        page = await transcript_page(g, self.sid, edge)
+        if self.gap or page is None or page[2][0] == edge:
+            return self.history_conflict()
+        messages, partial, boundary = page
+        return dict(sessionId=sid, messages=messages, partial=partial,
+                    **self.history_cursor(sid, boundary[0]))
+
+    def history_conflict(self):
+        self.cursors.clear()
+        self.boundary = None
+        self.dirty = True
+        self.rev += 1
+        return {'conflict': True}
+
+    def result(self, sid=None):
         activity = [{'name':v[0],'state':v[1]} for v in self.tools.values()]
         active = [v for v in activity if v['state']=='running']
         phase = ('等待在 Hermes 中确认' if self.waiting else '正在'+active[-1]['name'] if active else
                  '正在回答' if self.delta else '正在处理')
-        messages = self.messages[-400:]
+        messages = self.messages
         if self.delta:
             messages = messages + [dict(role='answer', text=self.delta)]
-        return dict(messages=messages, partial=self.partial, running=self.running, revision=self.rev,
+        cursor = self.history_cursor(sid or self.sid, self.boundary[0]) if self.boundary else {}
+        return dict(messages=messages, partial=self.partial, running=self.running, revision=self.rev, **cursor,
                     phase=phase if self.running else '', tools=len(activity), activity=activity[-12:],
                     stop=self.stop, owned=bool(self.mine), waiting=self.waiting, unconfirmed=bool(self.unconfirmed))
 
@@ -194,8 +277,10 @@ class Gateway:
             if not r.get('message_count') and not r.get('running') and sid not in self.views:
                 continue
             title = str(r.get('title') or r.get('preview') or 'Hermes 会话').strip().splitlines()
+            cwd = r.get('cwd') or ''
             rows[sid] = dict(sessionId=sid, title=(title or ['Hermes 会话'])[0][:110],
-                project=Path(r.get('cwd') or '').name[:80] or 'Hermes', running=bool(r.get('running')),
+                project=Path(cwd).name[:80] or 'Hermes', running=bool(r.get('running')),
+                projectKey=hashlib.sha256(cwd.encode()).hexdigest() if cwd else '',
                 pinned=bool(r.get('pinned')), ts=r.get('last_active_at') or r.get('started_at') or 0)
         self.rows = rows
         return dict(rows=sorted(rows.values(), key=lambda r:(not r['running'],not r['pinned'],-r['ts'])),
@@ -210,6 +295,11 @@ class Gateway:
         if method == 'catalog':
             return await self.listing(p.get('cursor'))
         sid = p.get('sid')
+        if method == 'older':
+            view = self.views.get(sid)
+            if not view:
+                return {'conflict': True}
+            return await view.older(g, sid, p.get('cursor'))
         if method == 'new':
             if len(self.views)>=20:
                 raise RuntimeError('limit')
@@ -293,7 +383,7 @@ class Gateway:
             v.rev += 1
             # A subsequent history read must never turn a confirmed submit into
             # an ambiguous failure. The next poll reconciles the transcript.
-            return dict(sessionId=sid, **v.result())
+            return dict(sessionId=sid, **v.result(sid))
         elif method == 'cancel':
             if not v.mine:
                 return {'conflict':True}
@@ -314,7 +404,7 @@ class Gateway:
         await v.read(g)
         if method=='read' and v.rev==p.get('revision'):
             return {'unchanged':True}
-        return dict(sessionId=sid, **v.result())
+        return dict(sessionId=sid, **v.result(sid))
 
 async def main():
     root = Path(os.environ['ProgramFiles'])/'WindowsApps'

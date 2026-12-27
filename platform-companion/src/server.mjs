@@ -7,7 +7,7 @@ import {createPlatforms} from './platforms.mjs'
 const limit=400000
 const route=/^\/api\/platforms(?:\/(hermes|deepseek)(?:\/([\w-]{43})(?:\/(\d{1,12}))?)?)?$/
 const actions=new Set(['connect','more','new','disconnect'])
-const sessionActions=new Set(['open','send','cancel'])
+const sessionActions=new Set(['open','older','send','cancel'])
 
 export function createCompanion({host,identify=createServeIdentity(host),platforms=createPlatforms(),assets=createWebAssets({dist:fileURLToPath(new URL('../dist/',import.meta.url)),windows:true})}){
   if(!/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:10444$/.test(host))throw Error('Invalid private host')

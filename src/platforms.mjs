@@ -5,13 +5,19 @@ import {mkdir} from 'node:fs/promises'
 import {localPath} from './install-root.mjs'
 import {discoverPlatforms} from './platform-discovery.mjs'
 import {createOwnerClient} from './owner-client.mjs'
+import {createDeepSeekHistory} from './deepseek-history.mjs'
 
 const names=['hermes','deepseek']
 const fail=(message,statusCode=409)=>{throw Object.assign(new Error(message),{publicMessage:message,statusCode})}
 const key=(...values)=>createHash('sha256').update(JSON.stringify(values)).digest('base64url')
 const valid=value=>typeof value==='string'&&value.length>0&&value.length<=1024&&!/[\x00-\x1f]/.test(value)
 const root=localPath('workspaces')
-const summary=s=>({id:s.id,title:s.title,project:basename(s.cwd),running:!!s.run})
+const summary=s=>({id:s.id,title:s.title,project:basename(s.cwd),projectKey:key('project',s.cwd),
+  updatedAt:s.updatedAt,running:!!s.run})
+function enrich(row,metadata){
+  if(valid(metadata?.title))row.title=metadata.title.slice(0,120)
+  if(Number.isFinite(metadata?.updatedAt))row.updatedAt=metadata.updatedAt
+}
 const snapshot=s=>({...summary(s),messages:s.messages,revision:s.revision,notice:s.notice,
   phase:s.run?s.phase:'',tools:s.tools.size,partial:s.partial,stop:s.stop,runId:s.runId})
 function append(s,role,text){
@@ -49,7 +55,7 @@ function update(s,u){
   s.revision++
 }
 
-export function createPlatforms({discover=discoverPlatforms,makeClient=createOwnerClient,workspace=root,home=homedir()}={}){
+export function createPlatforms({discover=discoverPlatforms,makeClient=createOwnerClient,makeHistory=createDeepSeekHistory,workspace=root,home=homedir()}={}){
   const instances=new Map()
   let closed=false,config,discovery,expires=0
   async function installed(force){
@@ -60,7 +66,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
   async function connect(name,entry){
     const cwd=join(workspace,name)
     await mkdir(cwd,{recursive:true,mode:0o700})
-    const p={cwd,name,rows:new Map(),sessions:new Map(),epoch:randomUUID()}
+    const p={cwd,name,rows:new Map(),sessions:new Map(),previews:new Map(),revision:0,epoch:randomUUID()}
     if(name==='hermes'&&entry.desktop){
       const bridge=makeClient({...entry.desktop,cwd,onExit(){if(p.client===bridge)p.dead=true}})
       try{
@@ -100,6 +106,10 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       p.replay=caps.loadSession===true
       p.canList=!!caps.sessionCapabilities?.list
       p.canResume=!!caps.sessionCapabilities?.resume
+      if(name==='deepseek'&&p.canList&&!p.replay){
+        const dir=entry.env?.DSH_HOME||join(home,'.dsh')
+        if(isAbsolute(dir))p.history=makeHistory(dir)
+      }
       return p
     }catch(error){void client.close().catch(()=>{});throw error}
   }
@@ -120,10 +130,10 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       const page=p.firstPage??await p.client.request('catalog',{cursor:more?p.cursor:undefined})
       p.firstPage=undefined
       const rows=new Map()
-      for(const {sessionId,title,project,running,pinned} of page.rows){
+      for(const {sessionId,title,project,projectKey,running,pinned,ts} of page.rows){
         if(!valid(sessionId))continue
         const id=key(p.name,'gateway',sessionId)
-        rows.set(id,{id,sessionId,title,project,running,pinned})
+        rows.set(id,{id,sessionId,title,project,projectKey,running,pinned,updatedAt:ts})
       }
       for(const [id,s] of p.sessions){
         if(s.run&&!rows.get(id)?.running){
@@ -143,12 +153,19 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     if(p.canList&&(!more||p.cursor)){
       const page=await p.client.request('session/list',more?{cursor:p.cursor}:{})
       if(!Array.isArray(page?.sessions))fail('平台会话列表格式异常。')
-      for(const raw of page.sessions.slice(0,200)){
-        const row=describe(p,raw)
-        if(row)rows.set(row.id,row)
+      const batch=page.sessions.slice(0,200).map(raw=>describe(p,raw)).filter(Boolean)
+      // The active platform selects eligible IDs and workspaces. Disk cannot add a session.
+      const unique=new Map()
+      for(const row of batch)unique.set(row.sessionId,unique.has(row.sessionId)?null:row)
+      const extras=p.history?await p.history.metadata([...unique.values()].filter(Boolean)).catch(()=>null):null
+      for(const row of batch){
+        if(unique.get(row.sessionId))enrich(row,extras?.get(row.sessionId))
+        rows.set(row.id,row)
       }
       p.cursor=valid(page.nextCursor)?page.nextCursor:undefined
     }
+    // ACP omits attached sessions. A detached disk preview is never a membership grant.
+    for(const id of p.previews.keys())if(!rows.has(id))p.previews.delete(id)
     for(const s of p.sessions.values())rows.set(s.id,s)
     p.rows=rows
     return {epoch:p.epoch,replay:p.replay,more:!!p.cursor,rows:[...rows.values()].map(summary),fallback:p.fallback}
@@ -160,6 +177,13 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     let s=p.sessions.get(id)
     if(!s&&!['new','open'].includes(what))fail('请重新打开会话。')
     if(!s&&p.sessions.size>=20)fail('已打开 20 条会话，请在手机任务结束后断开再连接。')
+    if(what==='older'){
+      if(!valid(data.cursor))fail('请重新打开会话再加载历史。',400)
+      const page=await p.client.request('older',{sid:row.sessionId,cursor:data.cursor})
+      if(page.conflict||page.sessionId!==row.sessionId||!Array.isArray(page.messages))
+        fail('Hermes 历史已更新，请重新打开会话。')
+      return {id,messages:page.messages,historyCursor:page.historyCursor,partial:page.partial}
+    }
     if(what==='send'){
       if(typeof data.text!=='string'||!data.text.trim()||data.text.length>60000)fail('请输入 1 至 60000 个字符。',400)
       if(s.run||s.unknown||s.revision!==data.revision)fail('请刷新核对会话状态。')
@@ -204,10 +228,23 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     s.revision=view.revision
     s.row.running=view.running
     if(what==='send'&&s.created&&s.row.title==='新会话')s.row.title=data.text.trim().slice(0,55)
-    return {id,title:s.row.title,project:s.row.project,pinned:s.row.pinned,...view,desktop:true,runId:s.runId,
+    return {id,title:s.row.title,project:s.row.project,projectKey:s.row.projectKey,updatedAt:s.row.updatedAt,
+      pinned:s.row.pinned,...view,desktop:true,runId:s.runId,
       stop:s.unknown?'unknown':view.stop,notice:s.unknown?'提交结果待核对，未自动重发。':view.waiting?'请在 Hermes 桌面端处理待确认事项。':''}
   }
-  async function open(p,row){
+  async function preview(p,row){
+    const history=await p.history.read(row).catch(()=>null)
+    if(!history)return
+    enrich(row,history)
+    const signature=key(history)
+    const last=p.previews.get(row.id)
+    const revision=last?.signature===signature?last.revision:++p.revision
+    // Retain only a change detector. Subsequent reads revalidate the file.
+    p.previews.set(row.id,{revision,signature})
+    return {...summary(row),messages:history.messages,revision,tools:0,phase:'',notice:'',
+      partial:history.partial||!history.messages.length}
+  }
+  async function open(p,row,prior){
     if(row&&p.sessions.has(row.sessionId)){
       const loaded=p.sessions.get(row.sessionId)
       if(loaded.id!==row.id)fail('工作目录已变化，请刷新会话列表。')
@@ -221,23 +258,33 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       p.rows.set(row.id,row)
       row.created=true
     }
-    const s={...row,revision:1,messages:[],tools:new Set(),length:0,
+    const s={...row,revision:prior?.revision??1,messages:[],tools:new Set(),length:0,
       partial:!row.created&&!p.replay,notice:'',replaying:!row.created}
     p.sessions.set(s.sessionId,s)
     try{
       if(!row.created){
         if(!p.replay&&!p.canResume)fail('此版本无法恢复已有会话。')
         await p.client.request(p.replay?'session/load':'session/resume',{sessionId:s.sessionId,cwd:s.cwd,mcpServers:[]})
+        if(prior&&!s.messages.length){
+          s.messages=prior.messages
+          s.length=s.messages.reduce((n,m)=>n+m.text.length,0)
+          s.partial=prior.partial
+        }
+        p.previews.delete(row.id)
       }
       s.replaying=false;s.separate=true;s.tools.clear()
       return snapshot(s)
     }catch(e){p.sessions.delete(s.sessionId);throw e}
   }
-  function send(p,s,data){
+  function checkText(data){
     if(typeof data.text!=='string'||!data.text.trim()||data.text.length>60000)fail('请输入 1 至 60000 个字符。',400)
+  }
+  function send(p,s,data){
+    checkText(data)
     if(s.run||data.revision!==s.revision||s.stop==='unknown')fail('会话状态已变化，请核对后再发送。')
     s.run=true;s.runId=randomUUID();s.stop='';s.notice='';s.phase='正在处理';s.tools.clear()
     s.separate=true;append(s,'user',data.text);s.revision++
+    if(p.history)s.updatedAt=Math.floor(Date.now()/1000)
     if(s.created&&s.title==='新会话')s.title=data.text.trim().slice(0,55)
     void p.client.request('session/prompt',{sessionId:s.sessionId,prompt:[{type:'text',text:data.text}]})
       .then(result=>{
@@ -291,13 +338,27 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         return {}
       }
       if(p.desktop){
-        if(data!==undefined&&(!['new','open','send','cancel'].includes(action)||(action==='new')!==!id||version!==undefined))
+        if(data!==undefined&&(!['new','open','older','send','cancel'].includes(action)||(action==='new')!==!id||version!==undefined))
           fail('当前操作不可用。',400)
         return await desktopView(p,id,version,data)
       }
       if(action==='new')return await open(p)
       const row=p.rows.get(id)
       if(!row)fail('该会话不在当前平台列表中。',404)
+      if(p.history&&!p.sessions.has(row.sessionId)){
+        const known=p.previews.get(id)
+        if(action==='send'&&known){
+          checkText(data)
+          if(!p.canResume||data.revision!==known.revision)fail('请重新打开会话核对后再发送。')
+          const current=await preview(p,row)
+          if(!current||current.revision!==data.revision)fail('历史记录已变化，请刷新核对后再发送。')
+          await open(p,row,current)
+        }else if(action==='open'||(!data&&known)){
+          const current=await preview(p,row)
+          if(current)return !data&&String(current.revision)===version?{unchanged:true}:current
+          if(known)fail('暂时无法读取这段历史，请刷新列表。')
+        }
+      }
       if(action==='open')return await open(p,row)
       const s=p.sessions.get(row.sessionId)
       if(!s||s.id!==id||s.replaying)fail('请重新打开会话。')

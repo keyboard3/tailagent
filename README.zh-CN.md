@@ -41,9 +41,10 @@ Web 主控时，打开 **新建会话 → 选择项目**，可以使用最近项
 打开侧栏，点当前平台即可查看本机检测到的 **Codex、Hermes、DeepSeek Harness**。在列表里选择平台后才启动相应的本地服务。切换视图会保留原任务，电脑主控和 Web 主控仍是 Codex 自己的设置。请只在受信任的个人设备上使用。
 
 - 每个平台分别恢复上次的会话、草稿和阅读位置。可新建会话、发送文字、查看回复和工具计数、请求停止。若工具要求授权，当前版本取消该请求并显示提示。
-- [Hermes](https://hermesagent.com/docs/developer-guide/acp-internals) 的列表限于 ACP 可见会话，打开后可回放历史。[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/acp-app/README.md) 可续聊符合条件的会话，恢复时不会回放原文。工具执行与费用由所选平台的本机配置决定。
-- 连接使用原会话的工作目录，新会话使用本项目私有目录下的独立工作区。断开连接前先等任务结束。只发现程序不会发起模型请求。
-- Windows 使用已安装的 Hermes 应用别名和 DeepSeek Harness 内置启动器。macOS 按常见 CLI 目录检测，尚未实机核验。首次更新需要加载新版 Relay 执行端。
+- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/acp-app/README.md) 按项目分组，每组默认显示 6 条，可展开更多。优先用 ACP 原生回放。若 ACP 只支持续聊，Relay 仅为当前连接列出且会话 ID、工作目录完全匹配的记录，从本机 v3/v4 压缩日志补充标题、时间和可见对话。预览成功后，发送时才恢复原会话。
+- 压缩历史需要 Node.js 内置的 Zstandard 解压能力。预览最多保留最近 400 条消息和 80 万个 UTF-16 码元，不展示推理和工具原文。Node.js 20、日志过大或记录无法核实时，可能只能续聊。大文件列表中的标题可能在打开后更新。
+- [Hermes](https://hermesagent.com/docs/developer-guide/acp-internals) 连接本机桌面网关时，可以加载更早的消息，展开连续工具调用的分类摘要。仅显示能确认的状态，不转发工具参数或输出。回退到 ACP 时，列表和回放范围以 ACP 为准。
+- 原会话沿用原工作目录，新会话使用独立工作区。断开连接前先等任务结束。工具执行与费用由所选平台的本机配置决定。仅检测程序不会发起模型请求。请同步更新所用网页及其执行端。
 
 这是个人自托管的非官方项目，与 OpenAI 没有隶属关系。电脑需要保持在线。
 
