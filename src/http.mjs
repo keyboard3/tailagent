@@ -1,3 +1,4 @@
+import {threadName} from './thread-name.mjs';
 import {createServer} from 'node:http';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -264,7 +265,7 @@ export function mobileServer(gateway, {
         res.writeHead(200,{'Content-Type':mime,'Content-Length':bytes.length});
         return res.end(bytes);
       }
-      const match=path.match(/^\/api\/threads\/([^/]+)(?:\/(events|messages|pin|control))?$/);
+      const match=path.match(/^\/api\/threads\/([^/]+)(?:\/(events|messages|pin|rename|control))?$/);
       if (!match || !uuid.test(match[1])) return fail(404,'找不到页面。');
       const [,id,action]=match;
       if (windows && action==='control' && req.method==='GET') return json(res,200,await api.controls(id));
@@ -274,7 +275,7 @@ export function mobileServer(gateway, {
           return fail(429,'打开的页面过多，请关闭部分页面。');
         return;
       }
-      if ((!['messages','pin'].includes(action) && !(windows && action==='control')) || req.method!=='POST') return fail(405,'操作不可用。');
+      if ((!['messages','pin','rename'].includes(action) && !(windows && action==='control')) || req.method!=='POST') return fail(405,'操作不可用。');
       const contentType=h['content-type'];
       const mediaType=contentType?.split(';')[0];
       const multipart=action==='messages' && mediaType==='multipart/form-data';
@@ -303,6 +304,10 @@ export function mobileServer(gateway, {
       if (action==='control') {
         if (!validControl(data)) return fail(400,'不支持的桌面操作或参数。');
         return json(res,200,await api.control(id,data));
+      }
+      if (action==='rename') {
+        if (!data || Object.keys(data).length!==1 || !Object.hasOwn(data,'name')) return fail(400,'请输入会话名称。');
+        return json(res,200,await api.rename(id,threadName(data.name)));
       }
       if (action==='pin') {
         if (typeof data?.pinned!=='boolean' || Object.keys(data).length!==1)

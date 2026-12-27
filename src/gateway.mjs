@@ -1,3 +1,4 @@
+import { setThreadName, threadName } from './thread-name.mjs';
 import { createHash } from 'node:crypto';
 import { changePreview } from './change-preview.mjs'
 import { homedir } from 'node:os';
@@ -328,6 +329,7 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
   const taskHistoryTransport = suppliedTransport ?? createTransport(socket, { timeoutMs, historyOnly: true });
   const sending = new Set();
   const movingSections = new Set();
+  const renaming = new Set();
   const historyReads = new Map();
   const historyPaths = new WeakMap();
   const historyWatches = new Set();
@@ -836,6 +838,32 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
         result.pinNotice = '置顶暂时无法同步，请刷新重试。';
       }
       return result;
+    },
+    async rename(value, nextName) {
+      const id = threadId(value);
+      const name = threadName(nextName);
+      async function currentThread() {
+        await readScope(id, false);
+        const thread = await readThread(id);
+        if (!thread || thread.attachedToThreadId != null) throw failure(404, '找不到当前可访问的会话。');
+        return thread;
+      }
+      if (renaming.has(id)) throw failure(409, '该会话正在更新名称。');
+      if (renaming.size >= 16) throw failure(503, unavailable);
+      renaming.add(id);
+      try {
+        if ((await currentThread()).name === name) return { state: 'confirmed', name };
+        const restriction = await verifyDesktop(id);
+        if (restriction) throw failure(409, restriction);
+        const thread = await currentThread();
+        if (thread.name === name) return { state: 'confirmed', name };
+        if (thread.status?.type !== 'notLoaded') throw failure(409, '该会话正在使用，请稍后再修改名称。');
+        return await setThreadName(name,
+          () => transport.request('thread/name/set', { threadId: id, name }),
+          async () => (await currentThread()).name);
+      } finally {
+        renaming.delete(id);
+      }
     },
     async pin(value, pinned) {
       const id = threadId(value);

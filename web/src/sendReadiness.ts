@@ -19,7 +19,7 @@ export function sendReadiness(s: SendState) {
   if (s.connection === 'offline') return stop('网络已断开，联网后自动恢复')
   if (s.error) return stop('暂时无法核对会话状态', true)
   if (s.connection === 'reconnecting') return stop('正在重新连接，草稿会保留', true)
-  if (s.preview || s.connection !== 'live') return stop('正在核对会话和发送权限…')
+  if (s.preview || s.connection !== 'live') return stop()
   if (s.access) return { allowed: true, text: '', retry: false }
   if (s.reason.includes('须确认最近一轮已完成')) {
     if (s.active === '进行中') return stop('电脑正在处理上一条，完成后可发送', true)

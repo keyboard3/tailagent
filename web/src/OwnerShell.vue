@@ -60,6 +60,9 @@ const desktopReturn=ref<{ threadId?:string; scope?:string }>()
 const releasing=ref(false)
 let interval:number|undefined, read=0, checking=false, destroyed=false
 const platform = ref<Platform>('codex')
+const initialScanPending = ref(!!props.initialPlatform && props.initialPlatform !== 'codex')
+const openingJump = computed(() => !!props.initialPlatform && !disconnected.value &&
+  (!state.value || (initialScanPending.value && state.value.platforms)))
 const installed = ref<External[]>([])
 const platformScope = ref('')
 const discoveryError = ref('')
@@ -136,7 +139,12 @@ async function scan() {
     if (id === scanId) discoveryError.value = '暂时无法读取本机平台，请重新检测。'
   }
 }
-watch(() => [state.value?.generation, state.value?.platforms, canEnterWorkspace(state.value), state.value?.mode].join(':'), () => { void scan() })
+watch(() => [state.value?.generation, state.value?.platforms, canEnterWorkspace(state.value), state.value?.mode].join(':'), async () => {
+  const scanning = scan()
+  const id = scanId
+  await scanning
+  if (id === scanId) initialScanPending.value = false
+})
 const remoteThread=ref('')
 watch(()=>[state.value?.generation,state.value?.role,state.value?.mode],()=>{
   const s=state.value
@@ -362,7 +370,11 @@ onMounted(async()=>{
 onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updatedTimer);document.removeEventListener('visibilitychange',visibility)})
 </script>
 <template>
-  <main v-if="device&&!state" class="control-landing">
+  <main v-if="openingJump" class="control-landing" role="status">
+    <LoaderCircle class="spinning" :size="24" />
+    <h1>正在打开会话</h1>
+  </main>
+  <main v-else-if="device&&!state" class="control-landing">
     <Monitor :size="27"/><h1>{{device.name}}</h1>
     <p>{{disconnected?'副端离线、执行端尚未更新或授权已失效。不会自动重发消息。':'正在核对副端连接…'}}</p>
     <button class="mode-alt" @click="emit('home')">返回 Windows</button><button class="mode-alt" @click="emit('devices')">设备管理</button>

@@ -97,7 +97,7 @@ export function useWorkspaceUpdates(device:string,enabled:()=>boolean,canSwitch:
     if(!active||running||document.hidden)return
     if(!enabled()||!navigator.onLine){message.value='';schedule(15000);return}
     running=true
-    let delay=30000
+    let delay=10000
     try{
       if(candidate&&!quiet()){message.value='';delay=2000;return}
       if(!await checkBuild()){delay=6000;return}
@@ -186,7 +186,7 @@ export function useUpdates(scope: string | undefined, capture: () => Resume | st
     active = true
     // Keep the version probe off the initial list request's critical path.
     initial = setTimeout(background, 3500)
-    timer = setInterval(background, 90_000)
+    timer = setInterval(background, 20_000)
     document.addEventListener('visibilitychange', background)
     window.addEventListener('pageshow', background)
     window.addEventListener('online', background)

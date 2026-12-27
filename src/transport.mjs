@@ -3,6 +3,7 @@ import WebSocket from 'ws';
 
 const historyMethods = new Set(['thread/items/read', 'thread/turns/list']);
 const allowedMethods = new Set([
+  'thread/name/set',
   ...historyMethods,
   'model/list',
   'project/list',

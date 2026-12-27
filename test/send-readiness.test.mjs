@@ -14,6 +14,12 @@ test('all stale and busy states keep the gate closed',()=>{
     assert.equal(sendReadiness({...state,connection}).allowed,false)
   assert.equal(sendReadiness({...state,access:false}).allowed,false)
 })
+test('initial checks are silent while connection failures remain visible',()=>{
+  for (const transient of [{preview:true},{connection:'connecting'}])
+    assert.deepEqual(sendReadiness({...state,...transient}),{allowed:false,text:'',retry:false})
+  for (const failure of [{error:true},{connection:'offline'},{connection:'reconnecting'}])
+    assert.ok(sendReadiness({...state,preview:true,...failure}).text)
+})
 test('unknown and running are separate, queue is not a failed delivery',()=>{
   const denied={...state,access:false,reason:'须确认最近一轮已完成后才能发送。'}
   assert.match(sendReadiness(denied).text,/未确认/)

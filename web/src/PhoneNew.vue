@@ -19,7 +19,7 @@ const props = defineProps<{
   direct: boolean
   attachments: OwnerAttachmentDraft
 }>()
-const emit = defineEmits<{ open: [thread: string]; lock: [busy: boolean] }>()
+const emit = defineEmits<{ open: [thread: string] }>()
 const text = ref(props.restore('new-text'))
 const pending = ref(props.restore('new-pending'))
 const sendKeys = composerKeys()
@@ -129,7 +129,6 @@ function handle(result: any) {
     props.store('new-pending-files', '')
     props.store('new-pending', '')
     pending.value = ''
-    emit('lock', false)
     emit('open', result.threadId)
   } else if (result?.state === 'rejected') {
     props.store('new-pending-files', '')
@@ -163,14 +162,13 @@ async function submit() {
   error.value = ''
   attempts = 0
   saving.value = true
-  emit('lock', true)
   try {
     const result = await props.api('/threads', { clientId: key, projectKey: project.value, text: text.value,
       ...(props.attachments.state.items.length ? { files: props.attachments.state.items.map(item => item.file) } : {}),
       ...(model.value ? { model: model.value, effort: effort.value } : {}) })
     handle(result)
   } catch { handle(null) }
-  finally { saving.value = false; emit('lock', false) }
+  finally { saving.value = false }
 }
 onMounted(() => { void load(); if (pending.value) void check() })
 onBeforeUnmount(() => { gone = true; window.clearTimeout(timer) })

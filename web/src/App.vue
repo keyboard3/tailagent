@@ -22,6 +22,7 @@ import ChatImages from './ChatImages.vue'
 import ConnectionStatus from './ConnectionStatus.vue'
 import { useImmersiveConversation } from './immersive'
 import PinButton from './PinButton.vue'
+import RenameThread from './RenameThread.vue'
 import QuestionCard from './QuestionCard.vue'
 import PhoneQuestions from './PhoneQuestions.vue'
 import TaskCenter from './TaskCenter.vue'
@@ -139,6 +140,7 @@ const threadList = ref<HTMLElement>()
 const selected = ref<Thread>()
 const confirmedThread = ref('')
 const mobileView = ref(false)
+const openingTarget = ref(!!quickTarget)
 const sidebarOpen = ref(true)
 const settingsOpen = ref(false)
 const tasksOpen = ref(false)
@@ -312,7 +314,7 @@ watch(theme, value => {
 const conversationChrome = useImmersiveConversation({
   active: computed(() => narrowLayout.value && mobileView.value && !!selected.value),
   blocked: computed(() => drawerOpen.value || pinBusy.value ||
-    attachmentMenuOpen.value || !!attachmentPreview.value || pending.value?.state === 'sending'),
+    attachmentMenuOpen.value || !!attachmentPreview.value),
   timeline,
   header: conversationHeader,
   footer: composerRegion,
@@ -503,7 +505,11 @@ function applyList(page: ListPage, pages: ListPage[]) {
     else if (!page.pinNotice && current.pinned) selected.value = { ...current, pinned: false }
   } else if (first && !handoffLoading.value) {
     const resume = scope && takeResume(scope)
-    if (quickTarget && listedThread(quickTarget)) quickOpen(quickTarget)
+    openingTarget.value = false
+    if (quickTarget) {
+      if (listedThread(quickTarget)) quickOpen(quickTarget)
+      else pinFeedback.value = '无法找到目标会话，请刷新列表。'
+    }
     else if (resume) void resumeAfterUpdate(resume)
     else if (desktop.matches && threads.value.length) void openThread(threads.value[0], false)
   }
@@ -762,6 +768,16 @@ function onDrawerKey(event: KeyboardEvent) {
   }
 }
 
+async function renameThread(id: string, name: string) {
+  const result = await json<{ state: string }>(threadUrl(id) + '/rename', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mobile-Request': '1' },
+    body: JSON.stringify({ name }),
+  })
+  await listRequest
+  await loadThreads()
+  if (result.state !== 'confirmed') throw Error('名称尚未确认，请刷新会话列表。')
+  if (selected.value?.id === id) selected.value = { ...selected.value, title: name }
+}
 async function togglePin(thread: Thread) {
   if (!thread.canPin || pinBusy.value) return
   pinBusy.value = true
@@ -1710,7 +1726,7 @@ onMounted(() => {
       cachedList.value = true
     }
     const last = scope ? previews.last(scope) : undefined
-    if (last && !location.hash && !handoffLoading.value) {
+    if (last && !quickTarget && !location.hash && !handoffLoading.value) {
       autoOpening = last.thread.id
       const current = snapshot?.threads.find(row => row.id === last.thread.id)
       void openThread(current ?? last.thread, true, false, last.bookmark)
@@ -1750,7 +1766,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="workspace" :class="{ 'show-conversation': mobileView, 'sidebar-hidden': !sidebarOpen, 'drawer-open': drawerOpen }"
+  <div class="workspace" :class="{ 'show-conversation': mobileView || (openingTarget && !listError), 'sidebar-hidden': !sidebarOpen, 'drawer-open': drawerOpen }"
     :style="mobileViewportHeight ? { '--mobile-viewport-height': `${mobileViewportHeight}px` } : undefined">
     <div class="reply-announcement" role="status" aria-atomic="true" :inert="drawerOpen">
       <button v-if="replyToast && !drawerOpen" class="reply-toast" type="button" @click="openReply(replyToast.thread.id)">
@@ -1781,7 +1797,7 @@ onBeforeUnmount(() => {
         </button>
       </header>
 
-      <PlatformMenu :disabled="!!attachmentDrafts.size || controlling || pending?.state === 'sending'" />
+      <PlatformMenu :disabled="!!attachmentDrafts.size || controlling" />
       <OwnerSwitch :thread="selected?.id" />
       <OwnerSwitch action="new" />
       <div class="sidebar-mode" role="group" aria-label="侧栏页面">
@@ -1936,6 +1952,7 @@ onBeforeUnmount(() => {
           <div class="conversation-heading">
             <div class="breadcrumb" :title="selected.project"><Folder :size="13" /> <span>{{ selected.project || '未分配项目' }}</span></div>
           </div>
+          <RenameThread v-if="!selected.sharedPin" :key="selected.id" :thread="selected" :save="renameThread" />
           <PinButton :thread="selected" :busy="pinBusy" :waiting="pinBusy && pinActionId === selected.id" @toggle="togglePin" />
           <button class="status-button" type="button" :aria-label="statusLabel + '，重新检查连接'" @click="recover">
             <span class="status-dot" :class="connection"></span><span>{{ statusLabel }}</span>
@@ -2119,7 +2136,7 @@ onBeforeUnmount(() => {
             <div class="composer-caption">
               <QuickSwitch v-if="narrowLayout" :items="quickThreads" :current="selected.id"
                 :storage="scope ? 'mobidesk:desktop:quick:' + scope : ''" :ready="confirmedThread === selected.id && !selected.sharedPin"
-                :disabled="controlling || preparing || pending?.state === 'sending' || handoffLoading" @select="quickOpen" />
+                :disabled="controlling || preparing || handoffLoading" @select="quickOpen" />
               <DesktopControls v-if="scope" :key="selected.id" ref="controlPanel" :thread-id="selected.id"
                 :change="settingsChange" @reservation="settingsChange = $event"
                 :turn-id="latest?.id" :settings="threadSettings" :label="modelLabel" :explain="effortName"
@@ -2140,6 +2157,7 @@ onBeforeUnmount(() => {
           </div>
         </footer>
       </template>
+      <div v-else-if="openingTarget && !listError" class="empty-conversation" role="status">正在打开会话…</div>
       <div v-else class="empty-conversation">
         <button v-if="!sidebarOpen" class="icon-button desktop-control empty-toggle" type="button" aria-label="展开侧栏" @click="sidebarOpen = true"><PanelLeftOpen :size="20" /></button>
         <img src="/mark.svg" width="56" height="56" alt="" />

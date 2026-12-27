@@ -24,6 +24,12 @@ async function scene(mode) {
     turns: [{ id: 'before', status: 'completed', items: [{ id: 'answer', kind: 'answer', text: '上一轮回复' }] }]
   }
   const path = '/api/owner/threads/' + thread.id
+  const other = { ...thread, id: randomUUID(), title: '其他会话' }
+  const otherPath = '/api/owner/threads/' + other.id
+  const webAck = Promise.withResolvers()
+  const webStarted = Promise.withResolvers()
+  const ack = Promise.withResolvers()
+  const started = Promise.withResolvers()
   await page.route('**/*', async route => {
     try {
       const request = route.request()
@@ -35,6 +41,11 @@ async function scene(mode) {
       if (request.method() === 'POST') {
         assert.equal(key, path)
         const body = request.postDataJSON()
+        if (body.action === 'rename') {
+          assert.equal(body.name, '改名后的会话')
+          thread.title = body.name
+          return await reply({ state:'confirmed', name:body.name })
+        }
         posts.push(body)
         if (body.action === 'desktop') {
           detail.desktop = { phase: 'opening', canSend: false, message: '正在打开桌面' }
@@ -46,9 +57,13 @@ async function scene(mode) {
         }
         assert.equal(body.action, 'send')
         if (body.desktop) {
+          started.resolve()
+          await ack.promise
           detail.desktop.canSend = false
           return await reply({ state: 'queued' })
         }
+        webStarted.resolve()
+        await webAck.promise
         detail.turns.push({ id: 'web', status: 'completed', items: [{ id: 'normal', kind: 'user', text: body.text, clientId: body.clientId }] })
         return await reply({ state: 'accepted' })
       }
@@ -56,11 +71,12 @@ async function scene(mode) {
       if (key === '/api/threads') return await reply({ scope: status.scope, threads: [] })
       if (key === '/api/owner/status') return await reply(status)
       if (key === '/api/owner/devices') return await reply({ devices: [], directConnect: true })
-      if (key === '/api/owner/threads') return await reply({ threads: [thread] })
+      if (key === '/api/owner/threads') return await reply({ threads: [thread, other] })
+      if (key === otherPath) return await reply({ activeId: null, requests: [], turns: [], settings: detail.settings })
       if (key === '/api/owner/models') return await reply({ models: [{ id: 'fixture', displayName: '示例模型', efforts: ['high'] }] })
       if (key === '/api/owner/projects') return await reply({ projects: [] })
       if (key === '/api/owner/account') return await reply({ limits: [] })
-      if (key === path + '/live') return await route.fulfill({ contentType: 'application/x-ndjson', body: '{"type":"ready"}\n' })
+      if (key === path + '/live' || key === otherPath + '/live') return await route.fulfill({ contentType: 'application/x-ndjson', body: '{"type":"ready"}\n' })
       assert.equal(key, path)
       return await reply(detail)
     } catch (e) {
@@ -99,7 +115,32 @@ async function scene(mode) {
     await page.getByText(/桌面消息最多/).waitFor()
     await draft.fill('交接不会发送这条草稿')
     await send.click()
+    await started.promise
     const queued = page.getByText(/消息已入队/)
+    const switchTo = async title => {
+      await page.getByRole('button', {name:'最近会话', exact:true}).click()
+      await page.locator('.phone-thread').filter({ hasText: title }).click({ timeout: 2500 })
+    }
+    await draft.fill('等待回执时仍可编辑')
+    assert.ok(await send.isDisabled())
+    assert.ok(await page.getByLabel('快速切换会话').isEnabled())
+    await switchTo(other.title)
+    await draft.fill('其他会话的草稿')
+    await page.locator('.phone-send:enabled').waitFor()
+    await switchTo(thread.title)
+    await page.getByText('桌面可接收文字').waitFor()
+    assert.equal(await draft.inputValue(), '等待回执时仍可编辑')
+    assert.ok(await send.isDisabled())
+    await draft.fill('')
+    await switchTo(other.title)
+    await page.locator('.phone-send:enabled').waitFor()
+    ack.resolve()
+    await page.waitForFunction(id => Object.keys(localStorage).some(key =>
+      key.endsWith(':pending:' + id) && JSON.parse(localStorage.getItem(key))?.queued), thread.id)
+    assert.equal(await draft.inputValue(), '其他会话的草稿')
+    assert.ok(await send.isEnabled())
+    assert.equal(await queued.count(), 0)
+    await switchTo(thread.title)
     await queued.waitFor()
     assert.deepEqual(posts[1], { action: 'send', desktop: true, expectedTurnId: 'before', turnId: null,
       text: '交接不会发送这条草稿', clientId: posts[1].clientId })
@@ -137,10 +178,26 @@ async function scene(mode) {
     assert.equal(posts.length, 3)
     assert.equal(await draft.inputValue(), '下一条草稿')
     await send.click()
+    await webStarted.promise
+    assert.ok(await page.getByLabel('快速切换会话').isEnabled())
+    await switchTo(other.title)
+    assert.equal(await draft.inputValue(), '其他会话的草稿')
+    webAck.resolve()
+    await page.waitForFunction(id => Object.keys(localStorage).some(key =>
+      key.endsWith(':pending:' + id) && JSON.parse(localStorage.getItem(key))?.accepted), thread.id)
+    await switchTo(thread.title)
     await page.locator('.phone-turn').getByText('下一条草稿').waitFor()
+    await page.getByRole('button', { name:'重命名会话' }).click()
+    const dialog = page.getByRole('dialog', { name:'重命名会话' })
+    await dialog.locator('input').fill('改名后的会话')
+    await dialog.getByRole('button', { name:'保存' }).click()
+    await dialog.waitFor({state:'hidden'})
+    await page.locator('.phone-thread').filter({hasText:'改名后的会话'}).waitFor({state:'attached'})
     assert.equal(posts.length, 4)
     assert.equal('desktop' in posts[3], false)
   } finally {
+    ack.resolve()
+    webAck.resolve()
     await page.close()
     assert.deepEqual(errors, [])
   }

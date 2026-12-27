@@ -1,3 +1,4 @@
+import {setThreadName,threadName} from './thread-name.mjs'
 import {randomUUID,createHash,randomBytes,createHmac} from 'node:crypto'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
@@ -373,6 +374,30 @@ export function createOwnerSession({client,account,host,desktopGateway,lookup=ow
     requireOk(!creating.has(id),'新会话仍在创建，请稍候。')
     validateOwnerFiles(data.files)
     if(data.files!==undefined)requireOk(['send','steer'].includes(data.action),'此操作不支持附件。')
+    if(data.action==='rename'){
+      if(Object.keys(data).length!==2 || !Object.hasOwn(data,'name'))throw problem('请输入会话名称。',400)
+      const name=threadName(data.name)
+      const row=await rowFor(id)
+      if(row.attachedToThreadId!=null)throw problem('当前账号无法访问该会话。',404)
+      if(row.name===name)return {state:'confirmed',name}
+      requireOk(!desktop.has(id)&&!active.has(id),'请在 Web 主控下结束当前执行后再修改名称。')
+      requireOk(await desktop.webAllowed(),'无法确认桌面状态，请核对控制权。')
+      const ownedByWeb=loaded.has(id)
+      const writers=await host.owners(id)
+      requireOk(Array.isArray(writers)&&(ownedByWeb
+        ? ['idle','notLoaded'].includes(row.status?.type)&&Number.isSafeInteger(client.pid)&&writers.length===1&&writers[0]===client.pid
+        : row.status?.type==='notLoaded'&&writers.length===0),'无法确认当前会话可修改名称。')
+      await authorize()
+      requireOk(!desktop.has(id)&&!active.has(id)&&loaded.has(id)===ownedByWeb,'会话控制权已变化，请刷新。')
+      return setThreadName(name,
+        ()=>rpc('thread/name/set',{threadId:id,name}),
+        async()=>{
+          await authorize()
+          const updated=await rowFor(id)
+          await authorize()
+          return updated.attachedToThreadId==null ? updated.name : null
+        })
+    }
     if(data.action==='pin'){
       requireOk(!desktop.has(id),'请先接回会话再调整置顶。')
       return setOwnerPin({client,id,pinned:data.pinned,authorize,rowFor,host,loaded,active,webAllowed:desktop.webAllowed})

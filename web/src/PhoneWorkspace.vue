@@ -24,6 +24,7 @@ import QuickSwitch from './QuickSwitch.vue'
 import ChangePreview from './ChangePreview.vue'
 import { activate } from './recent'
 import PinButton from './PinButton.vue'
+import RenameThread from './RenameThread.vue'
 import { useImmersiveConversation } from './immersive'
 import { mergeLive, usePhoneLive } from './phoneLive'
 import ChatImages from './ChatImages.vue'
@@ -113,6 +114,10 @@ const attachmentsFor = useOwnerAttachments()
 const attachments = computed(() => attachmentsFor(selectedId.value))
 const hasContent = computed(() => !!draft.value.trim() || attachments.value.state.items.length > 0)
 const pending = ref(resumePending(selectedId.value))
+// Acknowledgements can arrive after navigation or a live echo.
+const desktopSends = ref(new Map<string, Pending | null>())
+const desktopSending = computed(() => desktopSends.value.has(selectedId.value))
+const desktopErrors = new Map<string, string>()
 const sendKeys = composerKeys()
 const slowSend = useSlowSend(() => pending.value?.clientId)
 const lastSend = ref<{ total: number; relay?: number; first?: number }>()
@@ -214,12 +219,12 @@ const activeId = computed(() => detail.value?.activeId ??
 const liveRequests = computed(() => detail.value?.requests ?? [])
 const blocked = computed(() => detail.value?.blocked?.trim() ?? '')
 const uncertain = computed(() => Boolean(detail.value?.uncertain))
-const awaitingEcho = computed(() => !!pending.value && !actionError.value && (!!action.value || !!pending.value.accepted))
+const awaitingEcho = computed(() => !!pending.value && !actionError.value && (!!action.value || desktopSending.value || !!pending.value.accepted))
 const desktopSupported = computed(() => props.threadDesktop === true && props.base === '/api/owner' && props.host === 'Windows')
 const reclaimWaiting = ref(false)
 const desktopTooLong = computed(() => !!desktop.value && draft.value.length > 16000)
 const blockedNotice = computed(() => !uncertain.value && blocked.value !== desktop.value?.message && blocked.value)
-const ready = computed(() => !!detail.value && !loading.value && !syncError.value && !props.busy && !action.value && !checking.value)
+const ready = computed(() => !!detail.value && !loading.value && !syncError.value && !props.busy && !action.value && !desktopSending.value && !checking.value)
 const canSubmit = computed(() => ready.value && !blocked.value && !uncertain.value && !pending.value)
 const writeAllowed = computed(() => canSubmit.value && !desktop.value)
 const settingsAllowed = computed(() => writeAllowed.value && !activeId.value && !liveRequests.value.length)
@@ -318,9 +323,10 @@ function rememberDraft(value: string) {
   draft.value = value
   store('draft', value, selectedId.value)
 }
-function holdPending(value: Pending | null) {
-  pending.value = value
-  store('pending', value ? JSON.stringify(value) : '', selectedId.value)
+function holdPending(value: Pending | null, id = selectedId.value) {
+  if (id === selectedId.value) pending.value = value
+  if (!value && desktopSends.value.has(id)) desktopSends.value.set(id, null)
+  store('pending', value ? JSON.stringify(value) : '', id)
 }
 
 function submitChoices(turn: string, itemId: string, choices: QuestionChoice[]) {
@@ -336,6 +342,11 @@ function submitChoices(turn: string, itemId: string, choices: QuestionChoice[]) 
   void perform(activeId.value ? 'steer' : 'send', { text, clientId: submission.clientId, turnId: activeId.value }, submission)
 }
 
+async function renameThread(id: string, name: string) {
+  const result = await props.api(threadPath(id), { action: 'rename', name })
+  if (!destroyed) await readList(true)
+  if (result?.state !== 'confirmed') throw Error('名称尚未确认，请刷新会话列表。')
+}
 async function togglePin(thread: Thread) {
   if (pinning.value || checking.value || action.value || !thread.canPin) return
   pinning.value = thread.id
@@ -469,7 +480,7 @@ function saveReading() {
 beforeWebUpdate(()=>{
   const id=selectedId.value
   if(attachmentsFor.hasFiles())return '新版已就绪，发送或移除附件后自动更新'
-  if(props.busy||checking.value||action.value||pinning.value||pending.value||uncertain.value||loading.value)
+  if(props.busy||checking.value||action.value||desktopSends.value.size||pinning.value||pending.value||uncertain.value||loading.value)
     return '新版已就绪，待当前操作确认后自动更新'
   if(liveRequests.value.length||document.querySelector('.phone-questions[data-incomplete]'))
     return '新版已就绪，处理完当前问题后自动更新'
@@ -532,13 +543,14 @@ function select(id: string) {
   emit('selected', id)
   store('selected', id)
   draft.value = restore('draft', id)
-  pending.value = resumePending(id)
+  pending.value = desktopSends.value.has(id) ? desktopSends.value.get(id) ?? null : resumePending(id)
   reclaimWaiting.value = false
   answers.value = {}
   customAnswers.value.clear()
   detail.value = undefined
   syncError.value = ''
-  actionError.value = ''
+  actionError.value = desktopErrors.get(id) ?? ''
+  desktopErrors.delete(id)
   followLatest.value = true
   loading.value = true
   void readDetail()
@@ -568,7 +580,7 @@ async function checkSync() {
   finally { checking.value = false }
 }
 async function clearPendingAfterCheck() {
-  if (!pending.value || pending.value.queued || checking.value || action.value) return
+  if (!pending.value || pending.value.queued || desktopSending.value || checking.value || action.value) return
   checking.value = true
   try {
     if (await readDetail() && !uncertain.value) {
@@ -589,18 +601,54 @@ function requestClientId() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
 
+async function sendDesktop(id: string, submission: Pending, expectedTurnId: string | null) {
+  const current = () => id === selectedId.value
+  const matches = () => !destroyed && desktopSends.value.get(id)?.clientId === submission.clientId && (current() ? pending.value : resumePending(id))?.clientId === submission.clientId
+  function fail(message: string, rejected: boolean) {
+    if (!matches()) return
+    const restoreText = !(current() ? draft.value : restore('draft', id))
+    if (restoreText) {
+      if (current()) rememberDraft(submission.draft)
+      else store('draft', submission.draft, id)
+    }
+    if (rejected) holdPending(null, id)
+    else if (restoreText) holdPending({ ...submission, cleared: false }, id)
+    if (current()) actionError.value = message
+    else desktopErrors.set(id, message)
+  }
+  try {
+    const result = await props.api(threadPath(id), {
+      action: 'send', desktop: true, text: submission.draft, clientId: submission.clientId, expectedTurnId, turnId: null,
+    })
+    if (!matches()) return
+    if (result?.state === 'queued') holdPending({ ...submission, queued: true }, id)
+    else if (result?.state === 'rejected') fail(result.message || '桌面未接收消息。', true)
+    else fail(result?.message || '未确认桌面是否收到消息，请勿重发。', false)
+  } catch (error) {
+    fail(readableError(error, '操作未确认，请重新同步。'), false)
+  } finally {
+    desktopSends.value.delete(id)
+    if (!destroyed && current()) {
+      ++detailRead
+      void readDetail()
+    }
+  }
+}
+
 async function perform(kind: Action, payload: Record<string, unknown>, submission?: Pending) {
   if (kind === 'desktop') {
     if (!canHandoff.value) return
   } else if (kind === 'reclaim') {
     if (!canReclaim.value) return
   } else if (kind === 'send' && payload.desktop === true) {
-    if (!desktop.value || !canSend.value) return
+    if (!desktop.value || !canSend.value || !submission) return
   } else if (!writeAllowed.value) return
   const id = selectedId.value
   const started = performance.now()
   const expectedTurnId = detail.value?.turns.at(-1)?.id ?? null
-  action.value = kind
+  const desktopSend = kind === 'send' && payload.desktop === true
+  if (submission) desktopSends.value.set(id, submission)
+  else action.value = kind
   reclaimWaiting.value = false
   actionError.value = ''
   if (submission) {
@@ -610,6 +658,8 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
     follow()
   }
   ++detailRead
+  if (desktopSend && submission) return sendDesktop(id, submission, expectedTurnId)
+  let rejected = false
   try {
     const result = await props.api(threadPath(id), { action: kind, ...payload, expectedTurnId })
     if (destroyed) return
@@ -618,12 +668,16 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
     }
     if (kind === 'reclaim') reclaimWaiting.value = result.state === 'waiting'
     if (submission) {
-      if (result?.state === 'queued' && payload.desktop === true) {
-        if (pending.value?.clientId === submission.clientId) holdPending({ ...submission, queued: true })
+      if (desktopSends.value.get(id)?.clientId !== submission.clientId) return
+      if (id !== selectedId.value) {
+        rejected = result?.state === 'rejected'
+        if (result?.state !== 'accepted') throw Error(result?.message || '没有收到提交回执。')
+        if (submission.attachmentNames) attachmentsFor(id).clear()
+        holdPending({ ...submission, accepted: true }, id)
         return
       }
-      if (result?.state === 'rejected' && (submission.attachmentNames || payload.desktop === true)) {
-        if (!draft.value) rememberDraft(submission.draft)
+      if (result?.state === 'rejected') {
+        if (!submission.card && !draft.value) rememberDraft(submission.draft)
         holdPending(null)
         actionError.value = result.message || '消息未发送，草稿已保留。'
         return
@@ -638,7 +692,14 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
       if (pending.value?.clientId === submission.clientId) holdPending({ ...submission, accepted: true })
     }
   } catch (error) {
-    if (!destroyed && (!submission || pending.value?.clientId === submission.clientId)) {
+    if (!destroyed && submission && id !== selectedId.value && desktopSends.value.get(id)?.clientId === submission.clientId) {
+      desktopErrors.set(id, readableError(error, '操作未确认，请重新同步。'))
+      if (!submission.card && !restore('draft', id)) {
+        store('draft', submission.draft, id)
+        holdPending({ ...submission, cleared: false }, id)
+      }
+      if (rejected) holdPending(null, id)
+    } else if (!destroyed && (!submission || pending.value?.clientId === submission.clientId)) {
       actionError.value = readableError(error, '操作未确认，请重新同步。')
       if (submission && !submission.card && !draft.value) {
         rememberDraft(submission.draft)
@@ -646,9 +707,12 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
       }
     }
   } finally {
-    if (!destroyed) {
-      // A live refresh may have begun before the handoff or queued send was acknowledged.
-      if (kind === 'desktop' || kind === 'reclaim' || payload.desktop === true) ++detailRead
+    if (submission) {
+      desktopSends.value.delete(id)
+      if (!destroyed && selectedId.value === id) void readDetail(true)
+    } else if (!destroyed) {
+      // A live refresh may have begun before the handoff was acknowledged.
+      if (kind === 'desktop' || kind === 'reclaim') ++detailRead
       await readDetail()
       action.value = undefined
     }
@@ -857,7 +921,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="phone-workspace" :style="viewportHeight ? { '--phone-height': viewportHeight + 'px' } : undefined"
-    :class="{ 'phone-mobile-thread': mobileThread, 'phone-reading': immersive, 'phone-submitting': action === 'send' || action === 'steer' || pending?.accepted }"
+    :class="{ 'phone-mobile-thread': mobileThread, 'phone-reading': immersive, 'phone-submitting': desktopSending || pending?.accepted }"
     @pointerdown.capture="chrome.onPointerDown" @focusin="chrome.onFocus" @focusout="chrome.onBlur"
     @compositionstart="chrome.onCompositionStart" @compositionend="chrome.onCompositionEnd" @keydown="onKey">
     <div ref="phoneTop" class="phone-top" :inert="immersive">
@@ -877,6 +941,7 @@ onBeforeUnmount(() => {
           <button v-else-if="!followLatest" class="phone-latest" type="button" aria-label="最新消息" @click="follow">
             <ArrowDown :size="16" aria-hidden="true" /><span>最新消息</span>
           </button>
+          <RenameThread v-if="selected && !selected.sharedPin && !desktop" :key="selected.id" :thread="selected" :save="renameThread" />
           <button class="phone-sync" type="button" :disabled="checking || !!action"
             :class="{ 'has-error': syncError || (uncertain && !awaitingEcho) }"
             aria-label="重新同步会话" :title="syncLabel" @click="checkSync">
@@ -968,7 +1033,7 @@ onBeforeUnmount(() => {
     <main class="phone-main" :aria-label="selected ? titleOf(selected) : undefined" :inert="isNarrow && drawerOpen">
       <PhoneNew v-if="creating" ref="newPage" :key="projectTarget.join(',')" :sources="projectTarget" :api="api" :models="models" :previous="previousId" :busy="busy"
         :store="store" :restore="restore" :new-id="requestClientId" :direct="direct" :attachments="attachmentsFor('')"
-        @lock="action = $event ? 'send' : undefined" @open="created" />
+        @open="created" />
       <div v-else-if="!selectedId" class="phone-empty">
         <MessageSquare :size="28" aria-hidden="true" />
         <p>选择会话，继续在浏览器中工作。</p>
@@ -1094,12 +1159,13 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="desktop || action === 'desktop'" class="phone-thread-desktop" role="status">
               <Monitor :size="17" aria-hidden="true" />
-              <span><strong v-if="reclaimWaiting">尚未接回。</strong>{{ desktop?.message || (desktop ? '正在核对桌面状态…' : '正在请求桌面打开此会话…') }}</span>
+              <span v-if="desktopSending && desktop?.phase === 'waiting'">桌面模式</span>
+              <span v-else><strong v-if="reclaimWaiting">尚未接回。</strong>{{ desktop?.message || (desktop ? '正在核对桌面状态…' : '正在请求桌面打开此会话…') }}</span>
               <button v-if="desktop && desktopSupported" type="button" class="phone-secondary" :disabled="!canReclaim"
                 @click="perform('reclaim', {})">{{ action === 'reclaim' ? '核对中…' : '核对并接回' }}</button>
             </div>
             <div v-if="pending?.queued" class="phone-byline" role="status">消息已入队，等待桌面处理。请勿重复发送。</div>
-            <div v-else-if="pending && !action && (!pending.accepted || slowSend)" class="phone-byline" role="status">
+            <div v-else-if="pending && !action && !desktopSending && (!pending.accepted || slowSend)" class="phone-byline" role="status">
               <span>{{ pending.accepted ? '等待同步' : '发送结果待核对，请先确认会话中是否已有这条消息。' }}</span>
               <button v-if="!uncertain" class="phone-secondary" type="button"
                 :disabled="checking" @click="clearPendingAfterCheck">已核对会话，恢复操作</button>
@@ -1132,7 +1198,7 @@ onBeforeUnmount(() => {
                   <Square :size="15" aria-hidden="true" />
                 </button>
                 <button class="phone-send" type="submit" :aria-label="sendLabel" :title="sendLabel" :disabled="!canSend">
-                  <LoaderCircle v-if="action === 'send' || action === 'steer' || pending?.accepted" :size="19" class="phone-spin" aria-hidden="true" />
+                  <LoaderCircle v-if="desktopSending || pending?.accepted" :size="19" class="phone-spin" aria-hidden="true" />
                   <ArrowUp v-else :size="20" aria-hidden="true" />
                 </button>
               </div>
