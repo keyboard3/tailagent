@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {fixture} from './device-fixture.mjs'
+import {checkReports} from './hermes-reports.mjs'
 
 const f=await fixture()
 const browser=await chromium.launch({channel:'msedge',headless:true})
@@ -79,6 +80,7 @@ try{
   await menu(w,'Hermes')
   await w.locator('.ext-row').filter({hasText:'MacBook Hermes'}).tap()
   await w.getByText('MacBook Hermes 正文',{exact:true}).waitFor()
+  await checkReports(w)
   assert.ok(live.some(path=>path.startsWith('/api/owner/via/'+mac.id+'/threads/')))
   await button(m,'撤销授权').tap()
   await w.reload()

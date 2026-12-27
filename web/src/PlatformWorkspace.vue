@@ -7,6 +7,7 @@ import QuickSwitch from './QuickSwitch.vue'
 import { activate } from './recent'
 import { type External, names, localGet, localSet } from './platform'
 import MessageBody from './MessageBody.vue'
+import HermesReport, { hermesNotice } from './HermesReport.vue'
 import { useImmersiveConversation } from './immersive'
 
 type Row = {id:string; title:string; project:string; running:boolean; pinned?:boolean}
@@ -24,6 +25,9 @@ const desktop = ref(false)
 const fallback = ref(false)
 const runningCount = computed(()=>list.value.filter(r=>r.running).length)
 const current = ref<Detail>()
+const transcript = computed(() => current.value?.messages.map(m => ({
+  ...m, notice:props.name === 'hermes' ? hermesNotice(m.text) : ''
+})))
 const connecting = ref(false)
 const acting = ref(false)
 const sending = ref(false)
@@ -258,9 +262,12 @@ onBeforeUnmount(()=>{
           <template v-else>
             <p v-if="current.partial" class="ext-help">仅显示当前连接可见的内容，之前的记录请在原平台查看。</p>
             <p v-if="!current.messages.length && !current.partial && !sending">可以发送第一条消息了。</p>
-            <article v-for="(m,i) in current.messages" :key="i" class="phone-message" :data-index="i"
-              :class="'phone-message--'+m.role" :aria-label="m.role==='user'?'你':names[name]">
-              <MessageBody :text="m.text" :compact="m.role==='user' && name!=='hermes'" :class="{'phone-user-bubble':m.role==='user'}" />
+            <article v-for="(m,i) in transcript" :key="current.id+':'+i" class="phone-message" :data-index="i"
+              :class="'phone-message--'+(m.notice?'notice':m.role)" :aria-label="m.notice || (m.role==='user'?'你':names[name])">
+              <HermesReport v-if="m.notice" :text="m.text" :label="m.notice" v-slot="{body}">
+                <MessageBody :text="body" />
+              </HermesReport>
+              <MessageBody v-else :text="m.text" :compact="m.role==='user' && name!=='hermes'" :class="{'phone-user-bubble':m.role==='user'}" />
             </article>
             <article v-if="sending" class="phone-message phone-message--user" aria-label="你">
               <MessageBody :text="draft" :compact="name!=='hermes'" class="phone-user-bubble" />

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import {mobileServer} from '../src/http.mjs'
 import {createOwnerMode} from '../src/owner-mode.mjs'
 import {exchange} from '../src/device-link.mjs'
+import {reports} from './hermes-reports.mjs'
 
 export const thread='00000000-0000-4000-8000-000000000000'
 export const other='00000000-0000-4000-8000-000000000001'
@@ -39,7 +40,7 @@ export async function fixture(){
         if(path==='/platforms')return {installed:['hermes'],scope:'a'.repeat(43)}
         const row={id:'a'.repeat(43),title:name+' Hermes',project:'demo',running:false}
         if(data?.action==='connect')return {epoch:'demo',rows:[row],more:false}
-        if(data?.action==='open')return {...row,revision:1,messages:[{role:'answer',text:name+' Hermes 正文'}]}
+        if(data?.action==='open')return {...row,revision:1,messages:[...reports,{role:'answer',text:name+' Hermes 正文'}]}
         return {unchanged:true}
       }},
       receipts:async()=>true,releaseReadiness:{timeoutMs:100,intervalMs:5},

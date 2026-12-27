@@ -3,6 +3,7 @@ import {chromium} from 'playwright'
 import {readFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import assert from 'node:assert/strict'
+import {reports,checkReports} from './hermes-reports.mjs'
 const origin='https://test-machine.sample.ts.net:10443'
 const browser=await chromium.launch({channel:'msedge',headless:true})
 try {
@@ -29,7 +30,7 @@ try {
      if(path==='/api/platforms')return reply({scope:'e'.repeat(43),installed:['hermes','deepseek']})
      const name=path.split('/')[3],rows=[1,2].map(i=>({id:String(i).repeat(43),title:name+' 会议 '+i,project:'sample',running:false}))
      if(data?.action==='connect')return reply({epoch:'v1',rows,more:false})
-     if(data?.action==='open')return reply({...rows.find(row=>row.id===path.split('/')[4]),revision:1,messages:[{role:'answer',text:'外部会话'}]})
+     if(data?.action==='open')return reply({...rows.find(row=>row.id===path.split('/')[4]),revision:1,messages:reports})
      return reply({unchanged:true})
    }
    if(path.endsWith('/status'))return reply({mode:'phone',host:'Windows',paired:true,trusted:true,generation:'one',scope:'a'.repeat(43)})
@@ -55,6 +56,7 @@ try {
  await button('最近会话').tap()
  await menu('Hermes')
  await page.locator('.ext-row').first().tap()
+ await checkReports(page)
  await page.getByLabel('平台消息').fill('草稿 A')
  await button('会话列表').tap()
  await page.locator('.ext-row').nth(1).tap()
@@ -69,6 +71,8 @@ try {
  await button('最近会话').tap()
  await menu('DeepSeek Harness')
  await page.locator('.ext-row').first().tap()
+ await page.getByLabel('平台消息').waitFor()
+ assert.equal(await page.locator('.hermes-report').count(),0)
  await quick('hermes','hermes 会议 2')
  await page.getByLabel('平台消息').waitFor()
  assert.equal(await page.getByLabel('平台消息').inputValue(),'草稿 B')
