@@ -61,6 +61,22 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     const cwd=join(workspace,name)
     await mkdir(cwd,{recursive:true,mode:0o700})
     const p={cwd,name,rows:new Map(),sessions:new Map(),epoch:randomUUID()}
+    if(name==='hermes'&&entry.desktop){
+      const bridge=makeClient({...entry.desktop,cwd,onExit(){if(p.client===bridge)p.dead=true}})
+      try{
+        const hello=await bridge.start()
+        if(hello?.protocolVersion!==1)fail('Hermes 网关协议版本不兼容。')
+        const page=await bridge.request('catalog',{})
+        if(!Array.isArray(page?.rows))fail('Hermes 目录不可用。')
+        p.firstPage=page
+        p.client=bridge
+        p.desktop=true
+        return p
+      }catch{
+        void bridge.close().catch(()=>{})
+        p.fallback=true
+      }
+    }
     const client=makeClient({...entry,cwd,
       onEvent(method,data){
         if(method!=='session/update')return
@@ -93,7 +109,36 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     return {id,sessionId:raw.sessionId,cwd:raw.cwd,title:valid(raw.title)?raw.title.slice(0,120):
       (basename(raw.cwd)||'会话')+' · '+id.slice(0,6)}
   }
+  function trackAdmission(s,state){
+    s.run=!!(state.running&&state.owned)
+    const admission=s.run&&valid(state.admission)?state.admission:undefined
+    if(!admission||admission!==s.admission)s.runId=admission?randomUUID():undefined
+    s.admission=admission
+  }
   async function list(p,more){
+    if(p.desktop){
+      const page=p.firstPage??await p.client.request('catalog',{cursor:more?p.cursor:undefined})
+      p.firstPage=undefined
+      const rows=new Map()
+      for(const {sessionId,title,project,running,pinned} of page.rows){
+        if(!valid(sessionId))continue
+        const id=key(p.name,'gateway',sessionId)
+        rows.set(id,{id,sessionId,title,project,running,pinned})
+      }
+      for(const [id,s] of p.sessions){
+        if(s.run&&!rows.get(id)?.running){
+          const state=await p.client.request('read',{sid:s.row.sessionId})
+          trackAdmission(s,state)
+          s.row.running=state.running
+          if(rows.has(id))rows.get(id).running=state.running
+        }
+        if(!rows.has(id)&&(s.created||s.run||page.cursor))rows.set(id,s.row)
+        if(rows.has(id))s.row=rows.get(id)
+      }
+      p.rows=rows;p.cursor=page.cursor
+      return {epoch:p.epoch,replay:true,desktop:true,more:!!p.cursor,
+        rows:[...rows.values()].map(({sessionId,...row})=>row)}
+    }
     const rows=more?new Map(p.rows):new Map()
     if(p.canList&&(!more||p.cursor)){
       const page=await p.client.request('session/list',more?{cursor:p.cursor}:{})
@@ -106,7 +151,61 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     }
     for(const s of p.sessions.values())rows.set(s.id,s)
     p.rows=rows
-    return {epoch:p.epoch,replay:p.replay,more:!!p.cursor,rows:[...rows.values()].map(summary)}
+    return {epoch:p.epoch,replay:p.replay,more:!!p.cursor,rows:[...rows.values()].map(summary),fallback:p.fallback}
+  }
+  async function desktopView(p,id,version,data){
+    const what=data?.action??'read'
+    const row=p.rows.get(id)
+    if(what!=='new'&&!row)fail('请刷新 Hermes 会话列表。',404)
+    let s=p.sessions.get(id)
+    if(!s&&!['new','open'].includes(what))fail('请重新打开会话。')
+    if(!s&&p.sessions.size>=20)fail('已打开 20 条会话，请在手机任务结束后断开再连接。')
+    if(what==='send'){
+      if(typeof data.text!=='string'||!data.text.trim()||data.text.length>60000)fail('请输入 1 至 60000 个字符。',400)
+      if(s.run||s.unknown||s.revision!==data.revision)fail('请刷新核对会话状态。')
+    }
+    if(what==='cancel'&&(!s.run||!s.runId||data.runId!==s.runId))fail('只能停止本次手机提交的任务。')
+    let result
+    try{
+      result=await p.client.request(what,{sid:row?.sessionId,revision:data?.revision??Number(version),text:data?.text,
+        expected:what==='cancel'?s.admission:undefined})
+    }catch(e){
+      if(what==='send')s.unknown=true
+      throw e
+    }
+    if(result.conflict)fail('Hermes 状态已变化，请刷新后再操作。')
+    if(result.refusal){
+      const reason={
+        invalid_params:'Hermes 拒绝了消息格式，未发送。',
+        permission_denied:'当前连接没有提交权限，未发送。',
+        not_sent:'Hermes 连接未就绪，未发送。',
+        not_found:'Hermes 找不到这段会话，未发送。',
+        session_busy:'Hermes 会话忙，未发送。',
+        runtime_draining:'Hermes 正在重启，未发送。',
+        voice_stopped:'已退出 Hermes 语音模式，本条消息未提交。'
+      }[result.refusal]
+      fail((reason||'Hermes 未受理。')+' 草稿已保留，请重新核对。')
+    }
+    if(result.unchanged)return result
+    const {sessionId,owned,admission,unconfirmed,...view}=result
+    if(what==='new'){
+      if(!valid(sessionId))fail('未能确认新会话。')
+      id=key(p.name,'gateway',sessionId)
+      if(p.rows.has(id))fail('请刷新核对会话。')
+      p.rows.set(id,{id,title:'新会话',project:'Hermes',sessionId})
+    }else if(row.sessionId!==sessionId)fail('会话已变化，请重新打开。')
+    if(!s){
+      s={created:what==='new',row:p.rows.get(id)}
+      p.sessions.set(id,s)
+    }
+    trackAdmission(s,result)
+    if(s.unknown&&s.run&&unconfirmed===false)s.unknown=false
+    if(unconfirmed)s.unknown=true
+    s.revision=view.revision
+    s.row.running=view.running
+    if(what==='send'&&s.created&&s.row.title==='新会话')s.row.title=data.text.trim().slice(0,55)
+    return {id,title:s.row.title,project:s.row.project,pinned:s.row.pinned,...view,desktop:true,runId:s.runId,
+      stop:s.unknown?'unknown':view.stop,notice:s.unknown?'提交结果待核对，未自动重发。':view.waiting?'请在 Hermes 桌面端处理待确认事项。':''}
   }
   async function open(p,row){
     if(row&&p.sessions.has(row.sessionId)){
@@ -190,6 +289,11 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         await p.client.close()
         instances.delete(name)
         return {}
+      }
+      if(p.desktop){
+        if(data!==undefined&&(!['new','open','send','cancel'].includes(action)||(action==='new')!==!id||version!==undefined))
+          fail('当前操作不可用。',400)
+        return await desktopView(p,id,version,data)
       }
       if(action==='new')return await open(p)
       const row=p.rows.get(id)

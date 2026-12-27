@@ -1,6 +1,7 @@
 import {homedir} from 'node:os'
 import {join} from 'node:path'
-import {access,stat,lstat} from 'node:fs/promises'
+import {fileURLToPath} from 'node:url'
+import {access,stat,lstat,readdir} from 'node:fs/promises'
 import {constants} from 'node:fs'
 
 // Only known install locations. Never launch a command from a browser or workspace.
@@ -27,10 +28,32 @@ export async function discoverPlatforms({platform=process.platform,home=homedir(
     }
   }else if(platform==='darwin'){
     for(const [name,bin,args] of [['hermes','hermes',['acp']],['deepseek','dsh',['--profile','acp']]]){
-      for(const dir of [join(home,'.local','bin'),'/opt/homebrew/bin','/usr/local/bin',join(home,'.hermes','hermes-agent','venv','bin')]){
+      const dirs=[join(home,'.local','bin'),'/opt/homebrew/bin','/usr/local/bin',join(home,'.hermes','hermes-agent','venv','bin')]
+      if(name==='deepseek')dirs.push('/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin')
+      for(const dir of dirs){
         const executable=join(dir,bin)
-        if(await available(executable)){found[name]={executable,acpArgs:args,env:runtime};break}
+        if(await available(executable)){
+          // The bundled shell launcher resolves dirname, readlink and uname via PATH.
+          const env=dir.startsWith('/Applications/DeepSeek Harness.app/')?{...runtime,PATH:'/usr/bin:/bin:/usr/sbin:/sbin'}:runtime
+          found[name]={executable,acpArgs:args,env}
+          break
+        }
       }
+    }
+  }
+  if(platform==='darwin'&&found.hermes){
+    const tools=join(home,'.hermes','tools')
+    const runtimes=(await readdir(tools).catch(()=>[]))
+      .filter(name=>/^python-3\.\d+\.\d+(?:\+\d+)?-darwin-(?:arm64|x86_64)$/.test(name))
+      .sort((a,b)=>b.localeCompare(a,'en',{numeric:true}))
+    const candidates=runtimes.map(name=>join(tools,name,'bin','python3'))
+    candidates.push('/opt/homebrew/bin/python3','/usr/local/bin/python3')
+    for(const python of candidates){
+      if(!await available(python))continue
+      found.hermes.desktop={executable:python,
+        acpArgs:['-I','-B','-X','utf8',fileURLToPath(new URL('./hermes_gateway.py',import.meta.url))],
+        env:{...runtime,HERMES_HOME:env.HERMES_HOME||join(home,'.hermes')}}
+      break
     }
   }
   return found

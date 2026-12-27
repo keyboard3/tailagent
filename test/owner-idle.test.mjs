@@ -56,7 +56,7 @@ async function fixture(t, { events = [opened, finished], owner = 11, goal, index
   }
   const calls = [];
   const stateStub = { login: account, probe: async id => id === threadId && owner ? [owner] : [] };
-  const host = { owners: async id => stateStub.probe(id) };
+  const host = { get platform() { return stateStub.platform; }, owners: async id => stateStub.probe(id) };
   const client = {
     alive: true,
     async request(method, params) {
@@ -205,4 +205,13 @@ test('blocks unavailable writer probes, unsupported lock entries and missing que
   const missing = await fixture(t);
   await rm(missing.queuePath);
   assert.equal((await missing.check()).idle, false);
+});
+
+test('Mac explains an unindexed writer without allowing an automatic quit', async t => {
+  const f = await fixture(t, { indexed: false });
+  f.stateStub.platform = 'darwin';
+  const result = await f.check();
+  assert.equal(result.idle, false);
+  assert.match(result.reason, /缺少索引.*⌘Q/);
+  assert.doesNotMatch(result.reason, /synthetic|11111111/);
 });

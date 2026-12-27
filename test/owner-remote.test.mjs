@@ -149,3 +149,14 @@ test('failed activation restores computer without disclosing raw errors',async t
   const f=create(t);f.broken=true;await f.begin()
   const s=await f.until('failed');assert.equal(f.opened,1);assert.doesNotMatch(s.message,/private detail/)
 })
+test('Mac waiting for an unverified task continues after verified manual exit without sending Quit',async t=>{
+  const f=create(t,'darwin')
+  f.ready=false
+  await f.begin()
+  await f.until('busy')
+  assert.equal(f.launches,0)
+  f.running=false
+  await f.until('phone')
+  assert.equal(f.quits,0)
+  assert.equal(f.launches,1)
+})

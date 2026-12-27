@@ -3,6 +3,7 @@ const macInstance = /^[0-9]+:[1-9][0-9]*:[1-9][0-9]*(?:\.[0-9]+)?$/;
 
 export const validWindowsInstance = value => typeof value === 'string' && windowsInstance.test(value);
 export const validMacInstance = value => typeof value === 'string' && macInstance.test(value);
+export const macBundleIdentifiers = Object.freeze(['com.openai.codex', 'com.openai.chat']);
 
 // Both operations use the same process selection. A same-user app left over
 // from an update, another session, or a helper by itself blocks takeover.
@@ -115,7 +116,7 @@ function run(argv) {
   let target = null;
   for (let index = 0; index < apps.count; index++) {
     const app = apps.objectAtIndex(index);
-    if (ObjC.unwrap(app.bundleIdentifier) !== 'com.openai.chat') continue;
+    if (!${JSON.stringify(macBundleIdentifiers)}.includes(ObjC.unwrap(app.bundleIdentifier))) continue;
     if (target || String(app.processIdentifier) !== pid || app.terminated ||
         ObjC.unwrap(app.bundleURL.path) !== bundlePath ||
         ObjC.unwrap(app.executableURL.path) !== executablePath) return 'unverified';

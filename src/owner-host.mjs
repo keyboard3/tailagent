@@ -7,7 +7,8 @@ import { promisify } from 'node:util';
 import { queryWindowsLock } from './windows-lock.mjs';
 import { checkWorker } from './windows-check-worker.mjs';
 import {
-  inspectMacInstance, requestMacQuit, validMacInstance, validWindowsInstance, windowsInspection, windowsQuitScript
+  inspectMacInstance, macBundleIdentifiers, requestMacQuit, validMacInstance, validWindowsInstance,
+  windowsInspection, windowsQuitScript
 } from './owner-quit.mjs';
 import { windowsTrayQuitScript } from './windows-owner-tray.mjs';
 
@@ -28,7 +29,9 @@ const macApp = '/Applications/ChatGPT.app';
 const macDesktop = macApp + '/Contents/MacOS/ChatGPT';
 const macCodex = macApp + '/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex';
 const macHelper = /^\/Applications\/ChatGPT\.app\/Contents\/Frameworks\/Codex Framework\.framework\/Versions\/[^/]+\/Helpers\/Codex \(Aperitif\)\.app\/Contents\/MacOS\/Codex \(Aperitif\)$/;
-const macSignature = 'anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2"';
+// codesign -R treats an argument without the leading "=" as a requirements file.
+const macSignature = '=anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2"';
+const macAppIdentifiers = macBundleIdentifiers.map(id => `identifier "${id}"`).join(' or ');
 const windowsExecutable = /^[a-z]:\\.+\\OpenAI\.Codex_[^\\]+_2p2nqsd0c76g0\\app\\resources\\codex\.exe$/i;
 
 // Get-AppxPackage without -AllUsers uses the current Windows identity. Scope
@@ -135,7 +138,7 @@ async function verifyMacBundle(run, resolvePath, executableAccess) {
     await executableAccess(executable, constants.X_OK);
   }
   await commandOutput(run, '/usr/bin/codesign', [
-    '--verify', '--strict', '-R', macSignature + ' and identifier "com.openai.chat"', macApp
+    '--verify', '--strict', '-R', `${macSignature} and (${macAppIdentifiers})`, macApp
   ], { timeout: 15_000 });
   await commandOutput(run, '/usr/bin/codesign', [
     '--verify', '--strict', '-R', macSignature, macCodex

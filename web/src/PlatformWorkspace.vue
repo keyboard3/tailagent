@@ -8,9 +8,10 @@ import { type External, names, localGet, localSet } from './platform'
 import MessageBody from './MessageBody.vue'
 import { useImmersiveConversation } from './immersive'
 
-type Row = {id:string; title:string; project:string; running:boolean}
+type Row = {id:string; title:string; project:string; running:boolean; pinned?:boolean}
 type Detail = Row & {revision:number; messages:{role:'user'|'answer';text:string}[]; partial:boolean
-  tools:number; phase:string; notice:string; stop?:string; runId?:string}
+  tools:number; phase:string; notice:string; stop?:string; runId?:string; desktop?:boolean
+  activity?: {name:string;state:string}[] }
 const props = defineProps<{name:External;scope:string;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
 const base = '/platforms/' + props.name
 let requested = activate(props.name, props.scope)
@@ -19,10 +20,15 @@ const drawer = ref(true)
 const list = ref<Row[]>([])
 const query = ref('')
 const more = ref(false)
+const desktop = ref(false)
+const fallback = ref(false)
+const runningCount = computed(()=>list.value.filter(r=>r.running).length)
 const visible = computed(() => list.value.filter(row => (row.title+' '+row.project).toLowerCase().includes(query.value.trim().toLowerCase())))
 const current = ref<Detail>()
 const connecting = ref(false)
 const acting = ref(false)
+const sending = ref(false)
+let reading: Promise<unknown> | undefined
 const stopped = ref(false)
 const error = ref('')
 const epoch = ref('')
@@ -37,7 +43,7 @@ const chrome = useImmersiveConversation({active:computed(()=>small.value && !dra
   blocked:computed(()=>drawer.value),timeline,header,footer})
 const { immersive } = chrome
 const unavailable = computed(()=>acting.value || connecting.value || !epoch.value)
-let gone = false, serial = 0, timer = 0
+let gone = false, serial = 0, timer = 0, listTimer = 0
 const height = ref<number>()
 function fitViewport(){height.value=window.visualViewport?.height}
 function resize(){small.value=narrow.matches}
@@ -81,21 +87,25 @@ async function restore(){
 }
 function accept(view:Detail){
   current.value=view
-  const {id,title,project,running}=view
+  const {id,title,project,running,pinned}=view
   const i=list.value.findIndex(row=>row.id===id)
-  if(i<0)list.value.unshift({id,title,project,running})
-  else list.value[i]={id,title,project,running}
+  if(i<0)list.value.unshift({id,title,project,running,pinned})
+  else list.value[i]={id,title,project,running,pinned}
 }
 function schedule(){
   clearTimeout(timer)
-  if(!gone&&current.value?.running&&!error.value)timer=window.setTimeout(refresh,200)
+  if(gone||error.value||document.hidden)return
+  if(desktop.value&&drawer.value&&small.value)return
+  if(current.value?.running||current.value?.desktop)timer=window.setTimeout(refresh,current.value.running?240:2700)
 }
 async function refresh(){
-  if(!current.value||gone||document.hidden||unavailable.value)return
+  if(!current.value||gone||document.hidden||unavailable.value||reading)return
   const n=++serial
   const {id,revision}=current.value
   try{
-    const view=await props.api(base+'/'+id+'/'+revision)
+    const request=props.api(base+'/'+id+'/'+revision)
+    reading=request
+    const view=await request.finally(()=>{ if(reading===request)reading=undefined })
     if(gone||n!==serial)return
     error.value=''
     if(!view.unchanged){
@@ -112,6 +122,8 @@ async function enter(id?:string){
   const n=++serial
   acting.value=true;error.value=''
   try{
+    await reading?.catch(()=>{})
+    if(gone||n!==serial)return
     const view=await props.api(id?base+'/'+id:base,{action:id?'open':'new',epoch:epoch.value})
     if(gone||n!==serial)return
     accept(view)
@@ -123,56 +135,66 @@ async function enter(id?:string){
   }catch(e){if(!gone)showError(e)}
   finally{acting.value=false;schedule()}
 }
-async function connect(next=false){
-  if(acting.value||connecting.value)return
+async function connect(next=false,quiet=false){
+  if(acting.value||connecting.value||(reading&&quiet))return
   remember()
-  connecting.value=true;error.value='';stopped.value=false
+  connecting.value=!quiet;error.value='';stopped.value=false
   const n=++serial
   let restoreId=''
   try{
-    const result=await props.api(base,{action:next?'more':'connect',epoch:epoch.value})
+    await reading?.catch(()=>{})
+    if(gone||n!==serial)return
+    const request=props.api(base,{action:next?'more':'connect',epoch:epoch.value})
+    reading=request
+    const result=await request.finally(()=>{ if(reading===request)reading=undefined })
     if(gone||n!==serial)return
     list.value=result.rows;more.value=result.more
+    desktop.value=!!result.desktop;fallback.value=!!result.fallback
     if(!next&&(!current.value||result.epoch!==epoch.value)){
       current.value=undefined
       const last=requested || localGet(prefix+'last')
-      if(list.value.some(row=>row.id===last))restoreId=last
+      if(!quiet&&list.value.some(row=>row.id===last))restoreId=last
       else if(requested){ drawer.value=true;error.value='该会话不在当前列表，请刷新或加载更多。' }
       requested=''
     }
     epoch.value=result.epoch
-  }catch(e){if(!gone)showError(e)}
-  finally{connecting.value=false;schedule()}
+  }catch(e){if(!gone&&n===serial)showError(e)}
+  finally{connecting.value=false;if(n===serial)schedule()}
   if(restoreId&&!gone)await enter(restoreId)
 }
 async function act(action:'send'|'cancel'){
   const view=current.value
   if(!view||unavailable.value||error.value)return
   if(action==='send'&&(!draft.value.trim()||view.running||view.stop==='unknown'))return
-  acting.value=true
+  acting.value=true;sending.value=action==='send'
   const n=++serial
   try{
+    await reading?.catch(()=>{})
+    if(gone||n!==serial)return
     const result=await props.api(base+'/'+view.id,{epoch:epoch.value,action,revision:view.revision,
       runId:view.runId,text:action==='send'?draft.value:undefined})
     if(gone||n!==serial)return
     accept(result)
     if(action==='send'){updateDraft('');await nextTick(follow)}
   }catch(e){if(!gone)showError(e)}
-  finally{acting.value=false;schedule()}
+  finally{sending.value=false;acting.value=false;schedule()}
 }
 async function disconnect(){
   if(unavailable.value)return
   remember();++serial;acting.value=true
   try{
     await props.api(base,{action:'disconnect',epoch:epoch.value})
-    list.value=[];epoch.value='';current.value=undefined;error.value='';stopped.value=true
+    list.value=[];epoch.value='';current.value=undefined;error.value='';stopped.value=true;drawer.value=true
     localSet('mobidesk:active:'+props.scope,'codex')
   }catch(e){showError(e)}
   finally{acting.value=false;schedule()}
 }
-function openList(){remember();chrome.reveal();drawer.value=true}
-function back(){drawer.value=false;void restore()}
-function visibleAgain(){if(!document.hidden)void refresh();else remember()}
+function pollList(){
+  if(desktop.value&&drawer.value&&!document.hidden&&!error.value&&epoch.value&&!gone&&!more.value)void connect(false,true)
+}
+function openList(){remember();chrome.reveal();drawer.value=true;pollList()}
+function back(){drawer.value=false;void restore();void refresh()}
+function visibleAgain(){if(document.hidden)remember();else if(drawer.value&&desktop.value)pollList();else void refresh()}
 onMounted(()=>{
   fitViewport()
   window.visualViewport?.addEventListener('resize',fitViewport)
@@ -180,9 +202,10 @@ onMounted(()=>{
   window.addEventListener('pagehide',remember)
   document.addEventListener('visibilitychange',visibleAgain)
   void connect()
+  listTimer=window.setInterval(pollList,5000)
 })
 onBeforeUnmount(()=>{
-  remember();gone=true;serial++;clearTimeout(timer)
+  remember();gone=true;serial++;clearTimeout(timer);clearInterval(listTimer)
   window.visualViewport?.removeEventListener('resize',fitViewport)
   narrow.removeEventListener('change',resize)
   window.removeEventListener('pagehide',remember)
@@ -200,10 +223,11 @@ onBeforeUnmount(()=>{
       </div>
       <button class="ext-new" :disabled="unavailable" @click="enter()"><SquarePen :size="17"/>新建会话</button>
       <input v-model="query" aria-label="搜索会话" placeholder="搜索会话或项目" type="search" />
-      <div class="external-bar"><strong>会话</strong>
+      <div class="external-bar"><strong>{{ desktop?'桌面会话 · '+list.length:'会话' }}</strong>
+        <small v-if="runningCount" class="live-count">{{ runningCount }} 条执行中</small>
         <button aria-label="刷新会话" :disabled="connecting||acting" @click="connect()"><RefreshCw :size="16"/></button>
       </div>
-      <p class="ext-help">{{ name==='deepseek'?'仅列出可恢复的会话。继续后保留上下文，原平台不回放此前正文。':'这里显示当前配置下的 ACP 会话。' }}</p>
+      <p v-if="!desktop" class="ext-help">{{ name==='deepseek'?'仅列出可恢复的会话。继续后保留上下文，原平台不回放此前正文。':fallback?'桌面网关暂不可用，目前只显示 ACP 会话。断开再连接可重新检测。':'这里显示当前配置下的 ACP 会话。' }}</p>
       <nav aria-label="平台会话">
         <p v-if="connecting" role="status"><LoaderCircle class="spinning" :size="16"/> 正在连接 {{ names[name] }}</p>
         <p v-else-if="error" role="alert">{{ error }}</p>
@@ -211,11 +235,11 @@ onBeforeUnmount(()=>{
         <p v-else-if="!visible.length">{{ query ? '未找到会话' : '暂无可恢复会话，可新建会话。' }}</p>
         <button v-for="row in visible" :key="row.id" :aria-current="current?.id===row.id?'true':undefined"
           :disabled="unavailable" class="ext-row" @click="enter(row.id)">
-          <strong>{{ row.title }}</strong><small>{{ row.project }}{{ row.running?' · 执行中':'' }}</small>
+          <strong>{{ row.title }}</strong><small><span v-if="row.running" class="running-dot">执行中 · </span>{{ row.pinned?'已置顶 · ':'' }}{{ row.project }}</small>
         </button>
         <button v-if="more && epoch" :disabled="unavailable" @click="connect(true)">更多会话</button>
       </nav>
-      <button v-if="epoch" class="ext-disconnect" :disabled="unavailable || list.some(row=>row.running)" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
+      <button v-if="epoch" class="ext-disconnect" :disabled="unavailable || (!desktop&&list.some(row=>row.running))" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
     </aside>
     <main v-show="!small || !drawer" class="external-main" :aria-label="names[name]">
       <header ref="header" :inert="immersive" class="external-bar">
@@ -235,23 +259,31 @@ onBeforeUnmount(()=>{
             <p v-if="!current.messages.length && !current.partial">可以发送第一条消息了。</p>
             <article v-for="(m,i) in current.messages" :key="i" class="phone-message" :data-index="i"
               :class="'phone-message--'+m.role" :aria-label="m.role==='user'?'你':names[name]">
-              <MessageBody :text="m.text" :compact="m.role==='user'" :class="{'phone-user-bubble':m.role==='user'}" />
+              <MessageBody :text="m.text" :compact="m.role==='user' && name!=='hermes'" :class="{'phone-user-bubble':m.role==='user'}" />
             </article>
-            <p v-if="current.running" role="status">{{ current.phase }}{{ current.tools?' · 已调用 '+current.tools+' 个工具':'' }}</p>
+            <div v-if="current.running" class="progress" role="status">
+              <div class="phase"><LoaderCircle class="spinning" :size="15"/>{{ current.phase }}<span v-if="current.tools">工具调用 {{ current.tools }} 次</span></div>
+              <div v-for="(tool,i) in current.activity?.slice(-4)" :key="i" class="tool">
+                {{ tool.name }}<span>{{ tool.state==='running'?'执行中':tool.state==='failed'?'未成功':'已完成' }}</span>
+              </div>
+            </div>
             <p v-else-if="current.stop==='cancelled'">已停止</p>
             <p v-if="current.notice" role="status">{{ current.notice }}</p>
           </template>
         </div>
       </div>
       <footer ref="footer" :inert="immersive">
-        <p v-if="error" role="alert">{{ error }}<button @click="openList"><ChevronLeft :size="16"/>返回列表</button></p>
+        <p v-if="error" role="alert">{{ error }}<button v-if="current" type="button" :disabled="unavailable" @click="enter(current.id)">重新核对</button><button v-else @click="openList"><ChevronLeft :size="16"/>返回列表</button></p>
+        <p v-else-if="sending" role="status">正在发送…</p>
+        <p v-else-if="current?.stop==='unknown'" role="status">发送结果待核对，草稿已保留。<button type="button" :disabled="unavailable" @click="enter(current.id)">重新核对</button></p>
         <form v-if="current" @submit.prevent="act('send')">
           <QuickSwitch v-if="small" :items="list" :current="current.id" :storage="prefix+'quick'"
             :ready="!!epoch" :disabled="unavailable" @select="enter" />
           <textarea :value="draft" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
             :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="2" maxlength="60000"></textarea>
-          <button v-if="current.running" type="button" :disabled="unavailable" aria-label="停止当前轮次" @click="act('cancel')"><Square :size="16"/></button>
-          <button v-else type="submit" :disabled="unavailable||!!error||!draft.trim()||current.stop==='unknown'" aria-label="发送"><ArrowUp :size="21"/></button>
+          <button v-if="current.running&&current.runId" type="button" :disabled="unavailable" aria-label="停止当前轮次" @click="act('cancel')"><Square :size="16"/></button>
+          <span v-else-if="current.running" class="watching">同步中</span>
+          <button v-else type="submit" :disabled="unavailable||!!error||!draft.trim()||current.stop==='unknown'" aria-label="发送"><LoaderCircle v-if="sending" class="spinning" :size="19"/><ArrowUp v-else :size="21"/></button>
         </form>
       </footer>
     </main>
@@ -272,6 +304,12 @@ onBeforeUnmount(()=>{
 .external .ext-row { width: 100%; align-items: flex-start; gap: 4px; flex-direction: column; text-align: left; padding-block: 11px; }
 .ext-row > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .ext-row[aria-current] { background: var(--control-active); }
+.external .live-count,.running-dot,.phase { color:var(--green); font-weight:600; }
+.progress { padding:10px 13px; background:var(--surface); border-radius:14px; font-size:13px; }
+.phase,.tool { display:flex; align-items:center; gap:8px; line-height:1.9; }
+.phase span,.tool span { margin-left:auto; }
+.tool,.watching { color:var(--muted); font-size:12px; }
+.watching { white-space:nowrap; padding:10px 8px; }
 .external p, .external small, .external .ext-disconnect { color: var(--muted); font-size: 13px; line-height: 1.6; }
 .external .ext-help { font-size: 12px; margin: 0 4px 14px; }
 .external-main { position: relative; }

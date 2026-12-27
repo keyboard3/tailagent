@@ -22,6 +22,7 @@ const quietMs = 750;
 
 const reasons = {
   unknown: '暂时无法核对电脑上的任务状态，等待下次检查。',
+  unindexed: '有持锁会话缺少索引，无法确认任务已结束。请先在 Mac 核对任务，完成后用 ⌘Q 正常退出 Codex，在等待期限内手机会自动继续。',
   account: '电脑登录账号或持锁会话的归属无法确认，暂缓退出。',
   queue: '电脑仍有排队消息，等消息处理后再接管。',
   goal: '电脑上仍有待处理的目标，等目标完成或暂停后再接管。',
@@ -131,12 +132,13 @@ async function openStore(DatabaseSync, root, names, prefix) {
   }
 }
 
-function metadata(db, goalDb, held, account) {
+function metadata(db, goalDb, held, account, platform) {
   if (!held.size) return [];
   const findThread = db.prepare('SELECT rollout_path AS path, creator_user_id AS userId, creator_account_id AS accountId FROM threads WHERE id=?');
   const findGoal = goalDb.prepare('SELECT status FROM thread_goals WHERE thread_id=?');
   return Array.from(held.keys(), id => {
     const row = findThread.get(id);
+    if (platform === 'darwin') requireEvidence(row, 'unindexed');
     requireEvidence(row?.userId === account.userId && row.accountId === account.accountId, 'account');
     const goal = findGoal.get(id);
     requireEvidence(!goal || inactiveGoals.has(goal.status), 'goal');
@@ -218,7 +220,7 @@ export async function checkDesktopIdle({ client, account, host, home = homedir()
     const held = await lockHolders(host, first, deadline);
     const state = held.size ? await attach('state') : null;
     const goals = held.size ? await attach('goals') : null;
-    const rows = metadata(state, goals, held, account);
+    const rows = metadata(state, goals, held, account, host.platform);
     const histories = [];
     for (const row of rows) histories.push(await rolloutRevision(home, row, account));
 
@@ -230,7 +232,7 @@ export async function checkDesktopIdle({ client, account, host, home = homedir()
     requireEvidence(second.revision === first.revision && JSON.stringify(second.ids) === JSON.stringify(first.ids), 'changing');
     const nextHeld = await lockHolders(host, second, deadline);
     requireEvidence(JSON.stringify([...nextHeld]) === JSON.stringify([...held]), 'changing');
-    requireEvidence(JSON.stringify(metadata(state, goals, nextHeld, account)) === JSON.stringify(rows), 'changing');
+    requireEvidence(JSON.stringify(metadata(state, goals, nextHeld, account, host.platform)) === JSON.stringify(rows), 'changing');
     for (const [index, row] of rows.entries()) {
       requireEvidence(await rolloutRevision(home, row, account) === histories[index], 'changing');
     }

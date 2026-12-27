@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { createOwnerHost } from '../src/owner-host.mjs';
 
 const thread = '12345678-1234-1234-1234-123456789abc';
@@ -142,7 +143,11 @@ test('macOS checks the OpenAI signature and only accepts the expected app for th
   const host = macFixture({
     run: async (file, args) => {
       if (file === '/usr/bin/codesign') {
-        assert.match(args[3], /certificate leaf\[subject.OU\] = "2DC432GLL2"/);
+        const signature = '=anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2"';
+        const requirement = args[4] === macApp
+          ? signature + ' and (identifier "com.openai.codex" or identifier "com.openai.chat")'
+          : signature;
+        assert.deepEqual(args, ['--verify', '--strict', '-R', requirement, args[4]]);
         verified.push(args[4]);
         return result();
       }
@@ -168,6 +173,52 @@ test('macOS checks the OpenAI signature and only accepts the expected app for th
   assert.deepEqual(await host.inspect(), { running: true, executable: macCodex, instance: null });
   processes += ' 501 555 /tmp/ChatGPT.app/Contents/MacOS/ChatGPT\n';
   await assert.rejects(host.inspect(), /发现其他位置的 ChatGPT/);
+});
+
+test('macOS AppKit inspection accepts both official IDs and rejects ambiguous or mismatched instances', async () => {
+  const app = {
+    bundleIdentifier: 'com.openai.codex',
+    processIdentifier: 444,
+    terminated: false,
+    bundleURL: { path: macApp },
+    executableURL: { path: macExecutable },
+    launchDate: { timeIntervalSince1970: 1700000000.125 }
+  };
+  const legacy = { ...app, bundleIdentifier: 'com.openai.chat' };
+  let apps = [app];
+  const host = macFixture({
+    run: async (file, args) => {
+      if (file === '/usr/bin/codesign') return result();
+      if (file === '/bin/ps') return result(' 501 444 ' + macExecutable + '\n');
+      if (file === '/bin/launchctl') return result('Aqua');
+      assert.equal(file, '/usr/bin/osascript');
+      const query = runInNewContext(args[3] + '\nrun', {
+        ObjC: { import: () => {}, unwrap: value => value },
+        $: {
+          NSFileManager: { defaultManager: {
+            attributesOfItemAtPathError: () => ({ objectForKey: () => ({ integerValue: 501 }) })
+          } },
+          NSWorkspace: { sharedWorkspace: { runningApplications: {
+            count: apps.length, objectAtIndex: index => apps[index]
+          } } }
+        }
+      });
+      return result(query(args.slice(4)));
+    }
+  });
+  assert.equal((await host.inspect()).instance, macInstance);
+  apps = [legacy];
+  assert.equal((await host.inspect()).instance, macInstance);
+  for (const candidates of [
+    [app, legacy],
+    [{ ...app, bundleIdentifier: 'com.openai.other' }],
+    [{ ...app, processIdentifier: 445 }],
+    [{ ...app, bundleURL: { path: '/tmp/ChatGPT.app' } }],
+    [{ ...app, executableURL: { path: '/tmp/ChatGPT' } }]
+  ]) {
+    apps = candidates;
+    assert.deepEqual(await host.inspect(), { running: true, executable: macCodex, instance: null });
+  }
 });
 
 test('macOS requests quit only after rechecking the signed same-session instance', async () => {
