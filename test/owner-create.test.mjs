@@ -17,9 +17,9 @@ async function fixture(t,platform='win32'){
   const client={pid:7,alive:true,async request(method,p){
     if(method==='thread/start'){
       ++state.attempts
-      assert.deepEqual(p,{cwd,projectId:row.projectId,ephemeral:false})
+      assert.deepEqual(p,{cwd,projectId:row.projectId,ephemeral:false,...(state.full?{sandbox:'danger-full-access',approvalPolicy:'never'}:{})})
       if(state.change)state.account={...account,userId:'changed'}
-      return {thread:created}
+      return {thread:created,...(state.full&&!state.denied?{sandbox:{type:'dangerFullAccess'},approvalPolicy:'never'}:{})}
     }
     if(method==='turn/start'){
       ++state.submissions
@@ -41,6 +41,19 @@ async function fixture(t,platform='win32'){
   const body={clientId:randomUUID(),text:'第一条',projectKey:projects[0].key}
   return {session,state,body,options,created}
 }
+
+test('full access requires explicit direct selection and confirmation before the first turn',async t=>{
+  for(const scenario of ['full','denied','delegated']){
+    const {session,state,body,created}=await fixture(t)
+    state.full=true
+    state.denied=scenario==='denied'
+    const result=await session.create({...body,accessMode:'full'},undefined,scenario==='delegated')
+    assert.equal(result.state,scenario==='full'?'accepted':'rejected')
+    assert.equal(state.attempts,scenario==='delegated'?0:1)
+    assert.equal(state.submissions,scenario==='full'?1:0)
+    assert.equal(session.fullAccess.has(created.id),scenario==='full')
+  }
+})
 
 for(const platform of ['win32','darwin'])test(platform+' first send uses a known working directory and cannot be replayed',async t=>{
   const {session,body,state,options,created}=await fixture(t,platform)

@@ -17,7 +17,7 @@ const pathKey=value=>{
   return process.platform==='win32'?path.toLowerCase():path
 }
 
-export function ownerCreation({client,host,authorize,lookup,account,directory,models,loaded,active,ended,ambiguous,rowFor,reserveFirst,clearFirst,projectOptions,uploadStore,webAllowed}){
+export function ownerCreation({client,host,authorize,lookup,account,directory,models,loaded,active,ended,ambiguous,rowFor,reserveFirst,clearFirst,projectOptions,uploadStore,fullAccess,webAllowed}){
   const manager=projectManager({client,authorize,alone,account,...projectOptions})
   let managing=false
   const root=join(directory,'creations',digest([account.userId,account.accountId,account.sessionId]))
@@ -125,15 +125,22 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       if(model||effort)valid(model&&effort&&(await models()).models.some(m=>m.id===model&&m.efforts.includes(effort)),'模型或思考强度不可用，请重新选择。')
       await canCreate()
       valid(await checked(cwd),'项目目录不可用，请更换项目。')
-      // Never accept a filesystem path, provider, approval or sandbox override from the phone.
-      const {thread}=await client.request('thread/start',{cwd,ephemeral:false,...(projectId?{projectId}:{}),
+      // Only this preset is selectable. Never forward arbitrary client configuration.
+      const full=data.accessMode==='full'
+      valid(data.accessMode===undefined||(full&&!delegated&&!data.verification),'无法使用该权限模式。')
+      if(full)await recheckUpload?.()
+      const startedThread=await client.request('thread/start',{cwd,ephemeral:false,
+        ...(full?{sandbox:'danger-full-access',approvalPolicy:'never'}:{}),...(projectId?{projectId}:{}),
         ...(model?{model,config:{model_reasoning_effort:effort}}:{})})
+      const {thread}=startedThread
+      if(full)valid(startedThread.sandbox?.type==='dangerFullAccess'&&startedThread.approvalPolicy==='never','Codex 未确认完整访问权限，首条消息未发送。')
       valid(uuid.test(thread?.id)&&thread.ephemeral===false&&!thread.parentThreadId&&thread.status?.type==='idle'&&
         !thread.attachedToThreadId&&!thread.turns?.length&&pathKey(thread.cwd)===pathKey(cwd)&&
         (!projectId||projectId===thread.projectId)&&(!choice.temporary||!thread.projectId)&&!loaded.has(thread.id),'未能确认新会话或项目，尚未发送。')
       id=thread.id
       creating.add(id)
       loaded.add(id)
+      if(full)fullAccess.add(id)
       await write(key,'thread',id)
       async function checkWriter(){
         const pids=await host.owners(id)
@@ -146,6 +153,7 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
         await recheckUpload?.()
         await checkWriter()
       })
+      if(full)await recheckUpload?.()
       await reserveFirst(id,key)
       dispatch=true
       const result=await client.request('turn/start',{threadId:id,clientUserMessageId:key,input:prepared.input})

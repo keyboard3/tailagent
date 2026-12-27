@@ -46,7 +46,7 @@ async function parseUpload(body, contentType, ownerPath) {
     try{data=JSON.parse(payload[0])}catch{return;}
     if(!data||typeof data!=='object'||Array.isArray(data))return;
     const creating=ownerPath==='/api/owner/threads';
-    const allowed=creating?['clientId','text','projectKey','model','effort']:
+    const allowed=creating?['clientId','text','projectKey','model','effort','accessMode']:
       ['clientId','text','action','turnId','expectedTurnId'];
     if(Object.keys(data).some(key=>!allowed.includes(key))||
         (!creating&&!['send','steer'].includes(data.action)))return;

@@ -10,7 +10,6 @@ import {
   MessageSquare, Monitor, RefreshCw, Square, X,
 } from 'lucide-vue-next'
 import AgreeButton from './AgreeButton.vue'
-import ConfirmReply from './ConfirmReply.vue'
 import { suggestionFor } from './suggestion'
 import PhoneQuestions from './PhoneQuestions.vue'
 import ToolActivity from './ToolActivity.vue'
@@ -44,11 +43,15 @@ type Question = {
 type PhoneRequest = {
   id: string
   kind: 'approval' | 'question'
+  canAccept?: boolean
+  canAcceptForSession?: boolean
+  cancelOnly?: boolean
   title: string
   detail: string
   questions?: Question[]
 }
 type Detail = {
+  fullAccess?: boolean
   desktop?: { phase: 'opening' | 'desktop' | 'waiting' | 'unknown'; canSend: boolean; message: string }
   turns: Turn[]
   settings: ThreadSettings
@@ -64,6 +67,7 @@ type Action = 'settings' | 'send' | 'steer' | 'interrupt' | 'answer' | 'desktop'
 
 const props = defineProps<{
   base?: string
+  canChooseAccess?: boolean
   threadDesktop?: boolean
   generation: string
   activityRevision?: number
@@ -762,33 +766,12 @@ function chooseAnswer(request: PhoneRequest, question: Question, option: string)
   answers.value[key] = option
   if (hasAnswers(request) && !manualAnswer(request)) respond(request, true)
 }
-const answerConfirmation = ref<{ key: string; message: string; id: string }>()
-function responseSummary(request: PhoneRequest) {
-  return [request.title, request.detail].filter(Boolean).join('\n\n')
-}
-function responseKey(request: PhoneRequest) {
-  return JSON.stringify([selectedId.value, activeId.value, request.id, request.kind, responseSummary(request)])
-}
-function confirmAnswer() {
-  const pendingAnswer = answerConfirmation.value
-  answerConfirmation.value = undefined
-  const request = liveRequests.value.find(r => r.id === pendingAnswer?.id)
-  if (request && pendingAnswer && responseKey(request) === pendingAnswer.key) {
-    respond(request, true, pendingAnswer.key)
-  }
-}
-watch([selectedId, activeId, liveRequests, desktop], () => {
-  const current = answerConfirmation.value
-  if (current && (desktop.value || !liveRequests.value.some(r => responseKey(r) === current.key))) answerConfirmation.value = undefined
-}, { deep: true, flush: 'sync' })
-function respond(request: PhoneRequest, accept: boolean, confirmedKey?: string) {
+function respond(request: PhoneRequest, accept: boolean, forSession = false) {
   if (!writeAllowed.value || !liveRequests.value.includes(request)) return
   if (request.kind === 'question' && !hasAnswers(request)) return
-  if (accept && request.kind === 'approval' && confirmedKey !== responseKey(request)) {
-    answerConfirmation.value = { key: responseKey(request), message: responseSummary(request), id: request.id }
-    return
-  }
-  const payload: Record<string, unknown> = { requestId: request.id, accept, turnId: activeId.value }
+  if (forSession && (!direct || !accept || !request.canAcceptForSession)) return
+  const payload: Record<string, unknown> = { requestId: request.id, accept, turnId: activeId.value,
+    ...(forSession ? { forSession: true } : {}) }
   if (request.kind === 'question') {
     payload.answers = Object.fromEntries((request.questions ?? []).map(question =>
       [question.id, answers.value[answerKey(request, question)].trim()]))
@@ -931,7 +914,7 @@ onBeforeUnmount(() => {
           <X v-if="drawerOpen" :size="21" /><Menu v-else :size="21" />
         </button>
         <div class="phone-heading">
-          <div class="phone-owner"><Globe :size="15" aria-hidden="true" />Web 主控<span class="phone-host">· {{ host }}</span></div>
+          <div class="phone-owner"><Globe :size="15" aria-hidden="true" />{{ detail?.fullAccess ? '完整访问' : 'Web 主控' }}<span class="phone-host">· {{ host }}</span></div>
           <h1 v-if="!selectedId">{{ creating ? '新建会话' : '会话工作区' }}</h1>
         </div>
         <template v-if="selectedId && (!isNarrow || !drawerOpen)">
@@ -1031,7 +1014,7 @@ onBeforeUnmount(() => {
     </aside>
 
     <main class="phone-main" :aria-label="selected ? titleOf(selected) : undefined" :inert="isNarrow && drawerOpen">
-      <PhoneNew v-if="creating" ref="newPage" :key="projectTarget.join(',')" :sources="projectTarget" :api="api" :models="models" :previous="previousId" :busy="busy"
+      <PhoneNew v-if="creating" :can-choose-access="canChooseAccess" ref="newPage" :key="projectTarget.join(',')" :sources="projectTarget" :api="api" :models="models" :previous="previousId" :busy="busy"
         :store="store" :restore="restore" :new-id="requestClientId" :direct="direct" :attachments="attachmentsFor('')"
         @open="created" />
       <div v-else-if="!selectedId" class="phone-empty">
@@ -1113,11 +1096,13 @@ onBeforeUnmount(() => {
               <article v-for="request in liveRequests" :key="request.id" class="phone-request">
                 <p class="phone-request-type">{{ request.kind === 'approval' ? '需要审批' : '需要回答' }}</p>
                 <h2>{{ request.title }}</h2>
-                <MessageBody v-if="request.detail" :text="request.detail" />
+                <p v-if="request.kind === 'approval'" style="white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext">{{ request.detail }}</p>
+                <MessageBody v-else-if="request.detail" :text="request.detail" />
                 <template v-if="request.kind === 'approval'">
                   <div class="phone-request-actions">
-                    <button class="phone-secondary" type="button" :disabled="!writeAllowed" @click="respond(request, false)">拒绝</button>
-                    <button class="phone-primary" type="button" :disabled="!writeAllowed" @click="respond(request, true)">批准</button>
+                    <button class="phone-secondary" type="button" :disabled="!writeAllowed" @click="respond(request, false)">{{ request.cancelOnly ? '取消执行' : '拒绝' }}</button>
+                    <button v-if="direct && request.canAcceptForSession" class="phone-secondary" type="button" :disabled="!writeAllowed" @click="respond(request, true, true)">本次会话允许</button>
+                    <button v-if="request.canAccept !== false" class="phone-primary" type="button" :disabled="!writeAllowed" @click="respond(request, true)">批准</button>
                   </div>
                 </template>
                 <form v-else class="phone-answer" @submit.prevent="respond(request, true)">
@@ -1207,7 +1192,5 @@ onBeforeUnmount(() => {
         </div>
       </template>
     </main>
-    <ConfirmReply v-if="answerConfirmation" :message="answerConfirmation.message"
-      @cancel="answerConfirmation = undefined" @send="confirmAnswer" />
   </div>
 </template>

@@ -36,7 +36,7 @@ async function scene(answer, desktop = false, live = false) {
       { label: '执行', description: '推送到主分支' }, { label: '检查会话', description: '只读查看记录' },
     ] }] }
   if (live === 'multiple') request.questions.push({ id: 'q2', question: '是否部署？', options: [{ label: '部署' }] })
-  if (live === 'approval') Object.assign(request, { kind: 'approval', title: '允许测试操作？', questions: undefined })
+  if (live === 'approval' || live === 'session') Object.assign(request, { canAcceptForSession: live === 'session', kind: 'approval', title: '允许测试操作？', questions: undefined })
   if (live) turn.status = 'inProgress'
   page.setDefaultTimeout(5000)
   page.on('pageerror', e => errors.push(e))
@@ -161,19 +161,15 @@ try {
     }
     await check({ q1: '执行', q2: '部署' })
   }
-  for (const accept of [true, false]) {
-    const { page, calls } = await scene({ text: '测试审批' }, false, 'approval')
-    await page.getByRole('button', { name: '批准', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: '确认发送选择' })
-    await dialog.getByRole('button', { name: '取消', exact: true }).click()
-    assert.equal(calls.length, 0)
-    if (accept) {
-      await page.getByRole('button', { name: '批准', exact: true }).click()
-      await dialog.getByRole('button', { name: '确认发送' }).click()
-    } else await page.getByRole('button', { name: '拒绝', exact: true }).click()
+  for (const choice of ['批准', '拒绝', '本次会话允许']) {
+    const session = choice === '本次会话允许'
+    const { page, calls } = await scene({ text: '测试审批' }, false, session ? 'session' : 'approval')
+    assert.equal(await page.getByRole('button', { name: '本次会话允许' }).count(), Number(session))
+    await page.getByRole('button', { name: choice, exact: true }).click()
     await page.getByText('已收到选择', { exact: true }).waitFor()
     assert.equal(calls.length, 1)
-    assert.equal(calls[0].accept, accept)
+    assert.equal(calls[0].accept, choice !== '拒绝')
+    assert.equal(calls[0].forSession, session ? true : undefined)
     await page.close()
   }
   for (const desktop of [false, true]) {

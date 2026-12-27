@@ -17,11 +17,13 @@ const props = defineProps<{
   store: (key: string, value: string) => void
   newId: () => string
   direct: boolean
+  canChooseAccess?: boolean
   attachments: OwnerAttachmentDraft
 }>()
 const emit = defineEmits<{ open: [thread: string] }>()
 const text = ref(props.restore('new-text'))
 const pending = ref(props.restore('new-pending'))
+const fullAccess = ref(false)
 const sendKeys = composerKeys()
 const pendingFiles = ref(props.restore('new-pending-files'))
 const project = ref(props.sources.length && !pending.value ? '' : props.restore('new-project'))
@@ -86,6 +88,7 @@ const current = computed(() => temporary.value?.key === project.value ? temporar
 const filtered = computed(() => choices.value.filter(p => (p.name + ' ' + p.parent).toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())))
 let gone = false
 let timer = 0, attempts = 0
+watch(project, () => { fullAccess.value = false })
 watch(text, value => props.store('new-text', value), { flush: 'sync' })
 watch(project, value => props.store('new-project', value), { flush: 'sync' })
 watch(model, value => props.store('new-model', value), { flush: 'sync' })
@@ -164,6 +167,7 @@ async function submit() {
   saving.value = true
   try {
     const result = await props.api('/threads', { clientId: key, projectKey: project.value, text: text.value,
+      ...(props.direct && props.canChooseAccess && fullAccess.value ? { accessMode: 'full' } : {}),
       ...(props.attachments.state.items.length ? { files: props.attachments.state.items.map(item => item.file) } : {}),
       ...(model.value ? { model: model.value, effort: effort.value } : {}) })
     handle(result)
@@ -172,7 +176,7 @@ async function submit() {
 }
 onMounted(() => { void load(); if (pending.value) void check() })
 onBeforeUnmount(() => { gone = true; window.clearTimeout(timer) })
-defineExpose({canReload:()=>!working.value&&!loading.value&&!locked.value&&!sheet.value?.open&&
+defineExpose({canReload:()=>!fullAccess.value&&!working.value&&!loading.value&&!locked.value&&!sheet.value?.open&&
   props.restore('new-text')===text.value&&props.restore('new-project')===project.value&&
   props.restore('new-model')===model.value&&props.restore('new-effort')===effort.value})
 </script>
@@ -195,6 +199,16 @@ defineExpose({canReload:()=>!working.value&&!loading.value&&!locked.value&&!shee
       <p v-else-if="!loading && !choices.length && !manage">当前执行端尚无可用项目，请在电脑上添加项目或更新执行端。</p>
       <p v-else-if="current">{{ current.parent }} / {{ current.name }}</p>
       <p v-else>先选择一个工作目录</p>
+      <template v-if="direct && canChooseAccess && current">
+        <label class="access-choice">
+          <span>执行权限</span>
+          <select v-model="fullAccess" :disabled="locked" aria-label="执行权限">
+            <option :value="false">Codex 默认权限</option>
+            <option :value="true">完整访问</option>
+          </select>
+        </label>
+        <p v-if="fullAccess" class="access-risk" role="status">本次会话可访问电脑上的文件和网络，执行命令无需逐次确认。仅对可信任务开启。</p>
+      </template>
       <button v-if="!loading && !choices.length" class="phone-secondary" type="button" @click="load"><RefreshCw :size="15" />刷新项目</button>
     </div>
     <div class="phone-composer-region">
@@ -267,6 +281,9 @@ defineExpose({canReload:()=>!working.value&&!loading.value&&!locked.value&&!shee
 .new-work { grid-row: 1 / -1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .new-sending { flex: 1; overflow: auto; }
 .new-intro { flex: 1; min-height: 0; padding: 20px; overflow: auto; display: flex; align-items: center; justify-content: safe center; flex-direction: column; }
+.access-choice { display:flex; align-items:center; gap:12px; font-size:14px; margin:10px 0 0; }
+.access-choice select { border:1px solid var(--edge); background:var(--panel,Canvas); color:var(--ink); border-radius:10px; padding:8px; font-size:16px; }
+.new-intro p.access-risk { max-width:340px; color:var(--danger,#b54e20); line-height:1.55; }
 .new-intro h2 { font-size: 23px; margin: 17px 0 22px; letter-spacing: -.6px; }
 .new-intro p,.project-list p { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; text-align: center; }
 .new-project { display: flex; gap: 9px; align-items: center; background: var(--surface); border: 1px solid var(--line); color: var(--green); padding: 12px 15px; border-radius: 16px; max-width: 100%; font-size: 14px; }
