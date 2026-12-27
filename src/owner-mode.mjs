@@ -45,6 +45,10 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
   const listeners=new Set(),writing=new Set()
   const change=next=>{mode=next;generation=randomUUID()}
   const paired=ctx=>eq(ctx.token,ticket)&&(!principalKey||eq(principalKey,ctx.principal?.key))
+  // A device grant never exposes, replaces or becomes the browser's pairing ticket.
+  const delegates=new WeakSet()
+  const delegated=ctx=>delegates.has(ctx)&&ctx.valid()
+  const authorized=ctx=>paired(ctx)||delegated(ctx)
   function status(ctx){
     const {local,principal}=ctx
     const mine=paired(ctx),trusted=!!principal?.key
@@ -212,7 +216,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
       pin=undefined;ticket=undefined;bound=undefined;principalKey=undefined;change('desktop')
       return {paired:false}
     }
-    check(paired(ctx)||((local||principal?.key)&&['/release','/cancel'].includes(path)),'请先配对此设备。',403)
+    check(authorized(ctx)||((local||principal?.key)&&['/release','/cancel'].includes(path)),'请先配对此设备。',403)
     if(path==='/cancel'){
       check(mode==='waiting','没有等待中的交接。')
       check(!job||job.cancellable,'已经请求桌面退出，请等待交接结果。')
@@ -266,7 +270,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
     if(path==='/platforms'||path.startsWith('/platforms/')){
       check(!closing&&!transitioning&&!job&&['desktop','phone'].includes(mode),'请等待设备交接完成。')
       check(ctx.local||ctx.principal?.key,'仅限本机或已验证的 Tailscale 账号。',403)
-      check(mode==='desktop'||paired(ctx),'请使用已接管的设备。',403)
+      check(mode==='desktop'||authorized(ctx),'请使用已接管的设备。',403)
       check(data===undefined||ctx.generation===generation,'设备控制状态已变更，请刷新。')
       activeCalls++
       try{return await platforms.request(path,data,ctx.local?'local':ctx.principal.key)}
@@ -276,7 +280,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
       check(data&&typeof data==='object','请求缺少交接信息。',400)
       return transition(path,data,ctx)
     }
-    check(paired(ctx),'此设备没有控制权。',403)
+    check(authorized(ctx),'此设备没有控制权。',403)
     check(!closing&&!transitioning&&mode==='phone'&&ctx.generation===generation,'控制权已变化，请刷新。')
     check(client?.alive&&session,'手机主控已断开，请重新核对。')
     const id=/^\/threads\/([0-9a-f-]{36})$/.exec(path)?.[1]
@@ -293,8 +297,8 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
         if(streamId&&ctx.stream){
           const current=session
           return await current.listen(streamId,ctx.stream,async()=>{
-            check(!closing&&mode==='phone'&&session===current&&paired(ctx)&&ctx.generation===generation,'已交还控制权。')
-            if(principalKey)check(await ctx.principal.recheck(),'请重新验证身份。')
+            check(!closing&&mode==='phone'&&session===current&&authorized(ctx)&&ctx.generation===generation,'已交还控制权。')
+            if(principalKey||delegated(ctx))check(await ctx.principal.recheck(),'请重新验证身份。')
           })
         }
         if(id)return await session.detail(id)
@@ -334,5 +338,51 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
     }
     endStreams()
   }
-  return {request,legacy,close,get mode(){return mode}}
+  function grantDevice(ctx,role,valid){
+    check(!closing&&!transitioning&&ctx.generation===generation&&ctx.principal?.key&&
+      (mode==='desktop'||mode==='phone'&&paired(ctx)),'请在当前主控浏览器确认设备授权。',403)
+    const startTicket=ticket
+    let accountScope=scope
+    const permitted=()=>!closing&&valid()&&startTicket===ticket&&(!accountScope||!scope||scope===accountScope)
+    const handle=async (path,data,peer)=>{
+      check(permitted(),'设备授权已失效，请重新配对。',403)
+      if(!accountScope&&scope)accountScope=scope
+      const control=role==='control'
+      const target={generation:peer.generation,stream:peer.stream,valid:permitted,principal:{
+        key:peer.principal.key,recheck:async()=>permitted()&&await peer.principal.recheck()
+      }}
+      delegates.add(target)
+      if(path==='/status'&&data===undefined)return {...status(target),paired:false,delegated:true,role,
+        platforms:control&&['phone','desktop'].includes(mode),scope:mode==='phone'?scope:undefined}
+      check(target.generation===generation,'副端控制状态已变化，请刷新。')
+      const thread=/^\/threads\/([0-9a-f-]{36})$/.exec(path)?.[1]
+      if(!data&&(path==='/threads'||thread)&&(mode==='desktop'||!control)){
+        check(!transitioning&&['desktop','phone'].includes(mode),'请等待副端交接完成。')
+        activeCalls++
+        try{
+          const desktop=mode==='desktop'
+          const rows=desktop?(await gateway.list(null)).threads:(await session.list()).threads
+          const owned=rows.filter(row=>!row.sharedPin)
+          check(permitted()&&generation===target.generation,'设备授权已变化。',403)
+          if(!thread)return {threads:owned.map(({id,title,project,updatedAt,pinned})=>({id,title,project,updatedAt,pinned}))}
+          check(owned.some(row=>row.id===thread),'该会话不在当前设备列表内。',404)
+          const view=desktop?await gateway.history(thread,null,{currentOnly:true}):await session.detail(thread)
+          check(permitted()&&generation===target.generation,'设备授权已变化。',403)
+          return {turns:view.turns.map(({id,status,items})=>({id,status,
+            items:items.filter(i=>i.text&&['user','answer'].includes(i.kind)).map(({id,kind,text})=>({id,kind,text}))}))}
+        }finally{activeCalls--}
+      }
+      const allowed=control&&(data===undefined
+        ? /^\/(?:threads(?:\/[a-f0-9-]{36}(?:\/live)?)?|models|projects|account|creations\/[a-f0-9-]{36})$/.test(path)
+        : path==='/threads'||path==='/projects'||thread&&['send','steer','interrupt','answer','pin','settings'].includes(data.action)||
+          path==='/take'&&data.automatic===true||path==='/release'||path==='/cancel')
+      const external=control&&/^\/platforms(?:\/(?:hermes|deepseek)(?:\/[\w-]{43}(?:\/\d{1,12})?)?)?$/.test(path)
+      check(allowed||external,'此操作超出副端授权范围。',403)
+      const result=await request(path,data,target)
+      check(permitted(),'授权已变化，请在副端核对操作结果。',403)
+      return result
+    }
+    return Object.assign(handle,{permitted})
+  }
+  return {request,legacy,close,grantDevice,get mode(){return mode}}
 }

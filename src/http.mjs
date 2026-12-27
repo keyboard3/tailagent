@@ -9,6 +9,7 @@ import {validControl} from './windows-controller.mjs';
 import {createWindowsStreams} from './windows-streams.mjs';
 import {createListStream} from './list-stream.mjs';
 import {createServeIdentity} from './owner-identity.mjs';
+import {createDevices} from './devices.mjs';
 import {createWebAssets,isWebAsset} from './web-assets.mjs';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -47,6 +48,7 @@ function json(res, status, body) {
 export function mobileServer(gateway, {
   owner,
   identifyOwner,
+  deviceOptions,
   dist=fileURLToPath(new URL('../dist/',import.meta.url)),
   records=fileURLToPath(new URL('../.local/submissions/',import.meta.url)), interval=850, tailnetHost, push, listWatchRoot, diagnostics, windows=false, web
 }={}) {
@@ -56,11 +58,12 @@ export function mobileServer(gateway, {
   if (windows && (push || diagnostics)) throw new Error('Windows 不启用推送。');
   const windowsEvents=windows && createWindowsStreams();
   const identify=identifyOwner??createServeIdentity(tailnetHost);
+  const devices=owner&&tailnetHost&&createDevices({owner,windows,host:tailnetHost,...deviceOptions});
   const subscribe = !windows && !diagnostics && createHistoryStreams(gateway,interval);
   const subscribeList = !windows && !diagnostics && createListStream(gateway,listWatchRoot);
   const serveAsset=web?.serveAsset??createWebAssets({dist,windows,diagnostics});
   let uploading=0;
-  return createServer({requestTimeout:15000},async (req,res) => {
+  const server=createServer({requestTimeout:15000},async (req,res) => {
     res.setHeader('Cache-Control','no-store');
     res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('X-Content-Type-Options','nosniff');
@@ -117,7 +120,17 @@ export function mobileServer(gateway, {
         try{
           if(req.method==='GET'&&path.endsWith('/live'))ctx.stream=res
           const checked=performance.now()
-          const result=await owner.request(path.slice('/api/owner'.length),body,ctx)
+          const route=path.slice('/api/owner'.length)
+          let result
+          if(route==='/devices'||route.startsWith('/devices/')||route.startsWith('/via/')){
+            if(!devices||!remote||!principal)return fail(403,'需要已验证的 Tailscale 私网入口。')
+            const cookie='__Secure-md-device='
+            ctx.browser=h.cookie?.split(/;\s*/).find(p=>p.startsWith(cookie))?.slice(cookie.length)
+            ctx.setBrowser=value=>res.setHeader('Set-Cookie',cookie+value+'; Secure; HttpOnly; SameSite=Strict; Path=/api/owner/; Max-Age=43200')
+            ctx.linkRequest=h['x-mobidesk-link']==='1'&&!h['sec-fetch-site']
+            if(route==='/devices/invoke'&&body?.path?.endsWith?.('/live'))ctx.stream=res
+            result=await devices.route(route,body,ctx)
+          }else result=await owner.request(route,body,ctx)
           if(res.headersSent||res.destroyed)return
           if(result?.state==='accepted' && ['send','steer'].includes(body?.action))
             res.setHeader('Server-Timing','prepare;dur='+(checked-started).toFixed(1)+', dispatch;dur='+(performance.now()-checked).toFixed(1))
@@ -294,4 +307,6 @@ export function mobileServer(gateway, {
       if (uploadSlot) uploading--;
     }
   });
+  server.once('close',()=>devices?.close())
+  return server
 }

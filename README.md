@@ -20,7 +20,9 @@ Same sample conversation, text size and starting point. In Edge touch emulation 
 
 ## Local platform switching (experimental)
 
-On phones, the lower-left switcher shows up to four conversations with platform labels. Recent visits in this tab take priority for 30 minutes. Remaining slots show local suggestions. Drafts and reading positions stay separate. See [device and platform boundaries](docs/devices.md) for the optional Windows companion and the multi-device design.
+On phones, the lower-left switcher shows up to four conversations with platform labels. Recent visits in this tab take priority for 30 minutes. Remaining slots show local suggestions. Drafts and reading positions stay separate.
+
+**Experimental Windows primary and Mac secondary.** Run the updated Relay on both computers. Open the platform menu on the Windows private HTTPS endpoint (10443), select Device Management (设备管理) and choose the Mac. Enter the code on the Mac's 10443 page. Read-only access is the default. Only grant control to a trusted browser. See [pairing and revocation](docs/devices.md).
 
 ### Projects and change previews
 

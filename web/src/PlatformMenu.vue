@@ -2,6 +2,9 @@
 import { inject, ref, onMounted, onBeforeUnmount } from 'vue'
 import { Layers, Check, ChevronDown, RefreshCw } from 'lucide-vue-next'
 import { platformKey, names, type Platform } from './platform'
+import { deviceKey } from './devices'
+import { Laptop } from 'lucide-vue-next'
+const devices=inject(deviceKey)
 
 defineProps<{ disabled?: boolean }>()
 const hub = inject(platformKey)
@@ -22,10 +25,11 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
   <div v-if="hub" ref="root" class="platform-menu" @keydown.esc.stop="open = false">
     <button type="button" class="platform-current" :aria-expanded="open" :disabled="disabled"
       aria-label="切换平台" @click="open = !open">
-      <Layers :size="16" /><strong>{{ names[hub.current.value] }}</strong>
+      <Layers :size="16" /><strong>{{ devices?.current.value ? 'Mac · ' : '' }}{{ names[hub.current.value] }}</strong>
       <ChevronDown :size="15" :class="{ turned: open }" />
     </button>
     <div v-if="open" class="platform-choices" role="group" aria-label="本机平台">
+      <button v-if="devices" type="button" class="device-link" @click="open=false;devices.open()"><Laptop :size="16"/>设备管理</button>
       <button v-for="name of (['codex', ...hub.installed.value] as Platform[])" :key="name"
         type="button" :aria-pressed="hub.current.value === name" @click="choose(name)">
         {{ names[name] }} <Check v-if="hub.current.value === name" :size="15" />
@@ -46,6 +50,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
   background: transparent; padding: 0 12px; width: 100%; font-size: 14px; color: inherit; }
 .platform-menu .platform-current { background: var(--raised); border: 1px solid var(--line); }
 .platform-current strong { font-weight: 550; flex: 1; text-align: left; }
+.platform-choices .device-link { border-bottom:1px solid var(--line);border-radius:0;color:var(--green) }
 .turned { transform: rotate(180deg); }
 .platform-choices { position: absolute; top: calc(100% + 4px); inset-inline: 0; padding: 5px; border-radius: 15px;
   border: 1px solid var(--edge); background: var(--raised); box-shadow: 0 10px 28px #15201f19; max-height: 57dvh; overflow: auto; }

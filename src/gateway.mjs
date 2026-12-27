@@ -656,8 +656,9 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
     if (reason) throw failure(409, reason);
   }
 
-  async function loadHistory(id, cursor) {
+  async function loadHistory(id, cursor, currentOnly = false) {
     const { scope, pin } = await readScope(id);
+    if (currentOnly && scope !== 'current') throw failure(404, '该会话不属于当前账号。');
     const { data, nextCursor } = await turnPage(id, cursor);
     let metadataRead;
     const readMetadata = () => (metadataRead ??= readThread(id));
@@ -854,7 +855,7 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
         movingSections.delete(id);
       }
     },
-    async history(value, cursor) {
+    async history(value, cursor, { currentOnly = false } = {}) {
       const id = threadId(value);
       const page = inputCursor(cursor);
       // Every request must recheck cross-account access, even while a previous read is pending.
@@ -862,7 +863,7 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
       const pending = historyReads.get(key);
       if (pending) return pending;
       if (historyReads.size >= 32) throw failure(503, unavailable);
-      const reading = loadHistory(id, page);
+      const reading = loadHistory(id, page, currentOnly);
       historyReads.set(key, reading);
       try {
         return await reading;

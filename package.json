@@ -11,6 +11,7 @@
     "test": "node --test test/*.test.mjs",
     "test:windows": "node --test test/windows-*.test.mjs test/owner-*.test.mjs test/projects-preview.test.mjs test/platforms.test.mjs",
     "test:roundtrip": "node test/platform-roundtrip.mjs",
+    "test:devices": "node test/device-roundtrip.mjs",
     "test:live": "node test/live-probe.mjs",
     "build": "vue-tsc --noEmit && vite build",
     "start": "node src/main.mjs",

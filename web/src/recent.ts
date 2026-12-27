@@ -1,8 +1,26 @@
 import { names, type Platform } from './platform'
 
-type Visit = { platform: Platform; alias: string; title: string; at: number; id?: string }
+type Visit = { platform: Platform; alias: string; title: string; at: number; id?: string; device?:string; host?:string }
 type Local = Visit & { id: string }
 const sources = new Map<Platform, string>()
+const otherVisits = new Map<string,Visit[]>()
+let activeDevice = '', activeHost = 'Windows'
+export function changeDevice(id:string,name:string){
+  if(activeDevice===id)return
+  otherVisits.set(activeDevice,recent().filter(v=>!v.device).map(v=>({
+    alias:v.alias,platform:v.platform,title:v.title,at:v.at,device:activeDevice,host:activeHost
+  })).slice(0,5))
+  otherVisits.delete(id)
+  activeDevice=id;activeHost=name
+  sources.clear();remote=[];target='';imported=false
+}
+export function forgetDevice(id:string){
+  otherVisits.delete(id)
+  if(id===activeDevice){sources.clear();remote=[];target=''}
+}
+export function acrossDevices(){
+  return [...recent(),...Array.from(otherVisits.values()).flat().filter(valid)].sort((a,b)=>b.at-a.at)
+}
 const isPrivateHost = location.protocol === 'https:' && /^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(location.hostname)
 export const splitCodex = isPrivateHost && location.port === '10443' && document.documentElement.hasAttribute('data-companion')
 const maxAge = 30 * 60 * 1000
