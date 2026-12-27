@@ -56,10 +56,9 @@ svg { flex-shrink: 0; }
 .reply-toast:hover { background: #e6efff; }
 .reply-toast > span { white-space: nowrap; }
 .reply-toast > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
-.sidebar-main { display: flex; gap: 5px; align-items: center; padding: 0 14px 9px; }
-.sidebar-main .refresh-list { flex: 0 0 38px; }
 .sidebar-mode { display: flex; gap: 6px; padding: 0 14px 10px; }
 .sidebar-mode button { flex: 1; min-height: 38px; }
+.sidebar-mode .refresh-list { flex: 0 0 38px; }
 .sidebar-mode button[aria-pressed="true"], .task-filters button[aria-pressed="true"] {
   background: var(--control-active);
   font-weight: 650;
@@ -99,12 +98,6 @@ svg { flex-shrink: 0; }
 .task-reply:is(:hover, :focus-visible) { background: var(--control-hover); }
 .task-no-reply { display: block; padding: 0 9px 7px; }
 .task-updated { margin: 0; padding: 5px 16px 9px; }
-.search { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px; border: 1px solid #dce3d7; border-radius: 10px; background: #f8f9f2; color: #647469; }
-.search input { width: 100%; min-width: 0; flex: 1; border: 0; background: transparent; color: #293a31; height: 38px; font-size: 14px; }
-.search input:focus { outline: 0; }
-.search:focus-within { outline: 2px solid #779781; outline-offset: 1px; }
-.search input::placeholder { color: #69796e; }
-.search .icon-button { height: 28px; width: 28px; margin-right: -4px; }
 .thread-list { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 11px 16px; }
 .navigation-section + .navigation-section { margin-top: 13px; }
 .navigation-heading { display: flex; align-items: center; gap: 6px; margin: 0; padding: 9px 8px 5px; color: var(--muted); font-size: 12px; font-weight: 650; }
@@ -322,7 +315,6 @@ svg { flex-shrink: 0; }
   .answer-message { gap: 8px; }
   .progress-message { margin-left: 38px; }
   .user-message { max-width: 89%; }
-  .search input { font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .conversation-header, .composer-region { transition: none; }
@@ -354,7 +346,7 @@ svg { flex-shrink: 0; }
 .progress-message, .model-summary, .attachment-menu, .markdown blockquote) { color: var(--muted); }
 [data-theme="dark"] :is(.icon-button, .text-button, .project-button, .attachment-menu button, .attachment-remove):hover,
 [data-theme="dark"] :is(.project-button[aria-expanded="true"], .attachment-toggle[aria-expanded="true"], .thread-row:hover) { background: var(--control-hover); }
-[data-theme="dark"] :is(.search, .status-button, .user-bubble, .sent-file, .question-card, .automation-message, .attachment-menu,
+[data-theme="dark"] :is(.status-button, .user-bubble, .sent-file, .question-card, .automation-message, .attachment-menu,
 .attachment-preview, .composer-attachment, .chat-thumbnail, .pin-button.is-pinned, .pin-feedback, .delivery-notice) {
   background: var(--control); border-color: var(--line);
 }
@@ -367,10 +359,10 @@ svg { flex-shrink: 0; }
 [data-theme="dark"] :is(.thread-row.unread, .project-button.unread, .reply-toast) { background: #263a50; border-color: #3b5573; color: #b6d7ff; }
 [data-theme="dark"] :is(.thread-row.unread .thread-copy strong, .mobile-menu.has-unread) { color: #b6d7ff; }
 [data-theme="dark"] :is(.thread-row.unread:is(.active, :hover), .reply-toast:hover) { background: #314b66; border-color: #54739a; }
-[data-theme="dark"] :is(.composer, .search input, .composer textarea) { color: inherit; }
+[data-theme="dark"] :is(.composer, .composer textarea) { color: inherit; }
 [data-theme="dark"] .composer { background: #161d19; border-color: var(--line); }
 [data-theme="dark"] .composer:focus-within { border-color: #88ad98; box-shadow: 0 0 0 2px #394e42; }
-[data-theme="dark"] :is(.search input, .composer textarea)::placeholder { color: #97aa9e; }
+[data-theme="dark"] .composer textarea::placeholder { color: #97aa9e; }
 [data-theme="dark"] .delivery-notice.uncertain { background: #3b3423; color: #ead294; }
 [data-theme="dark"] .send-error { color: #ffb7ad; }
 [data-theme="dark"] .timeline { scrollbar-color: #4d6256 transparent; }

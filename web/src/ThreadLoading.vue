@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronDown, List, ListChecks, Menu, RefreshCw, Search, Settings } from 'lucide-vue-next'
+import { ChevronDown, List, ListChecks, Menu, RefreshCw, Settings } from 'lucide-vue-next'
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 
 defineProps<{ shell?: boolean }>()
@@ -23,9 +23,6 @@ onBeforeUnmount(() => clearTimeout(timer))
         <div class="sidebar-mode" aria-hidden="true">
           <button class="text-button" disabled aria-pressed="true"><List :size="16" />会话</button>
           <button class="text-button" disabled><ListChecks :size="16" />任务中心</button>
-        </div>
-        <div class="sidebar-main" aria-hidden="true">
-          <div class="search"><Search :size="17" />搜索标题或项目</div>
           <span class="icon-button refresh-list"><RefreshCw :size="17" /></span>
         </div>
       </template>
@@ -51,7 +48,6 @@ onBeforeUnmount(() => clearTimeout(timer))
 <style scoped>
 .loading-content { display: contents; }
 .loading-workspace { pointer-events: none; }
-.loading-workspace .search { font-size: 16px; }
 .loading-workspace button { opacity: 1; }
 .placeholders { overflow: hidden; }
 .preview-lines { padding-inline: 12px 14px; animation: appear .2s ease .12s backwards; }

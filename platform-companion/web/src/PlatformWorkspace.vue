@@ -20,12 +20,10 @@ let requested = activate(props.name, props.scope)
 const prefix = 'mobidesk:external:' + props.scope + ':' + props.name + ':'
 const drawer = ref(true)
 const list = ref<Row[]>([])
-const query = ref('')
 const more = ref(false)
 const desktop = ref(false)
 const fallback = ref(false)
 const runningCount = computed(()=>list.value.filter(r=>r.running).length)
-const visible = computed(() => list.value.filter(row => (row.title+' '+row.project).toLowerCase().includes(query.value.trim().toLowerCase())))
 const current = ref<Detail>()
 const connecting = ref(false)
 const acting = ref(false)
@@ -228,7 +226,6 @@ onBeforeUnmount(()=>{
         <button v-if="small && current" type="button" aria-label="返回会话" @click="back"><X :size="19"/></button>
       </div>
       <button class="ext-new" :disabled="unavailable" @click="enter()"><SquarePen :size="17"/>新建会话</button>
-      <input v-model="query" aria-label="搜索会话" placeholder="搜索会话或项目" type="search" />
       <div class="external-bar"><strong>{{ desktop?'桌面会话 · '+list.length:'会话' }}</strong>
         <small v-if="runningCount" class="live-count">{{ runningCount }} 条执行中</small>
         <button aria-label="刷新会话" :disabled="connecting||acting" @click="connect()"><RefreshCw :size="16"/></button>
@@ -238,8 +235,8 @@ onBeforeUnmount(()=>{
         <p v-if="connecting" role="status"><LoaderCircle class="spinning" :size="16"/> 正在连接 {{ names[name] }}</p>
         <p v-else-if="error" role="alert">{{ error }}</p>
         <p v-else-if="stopped">已断开，刷新列表可重新连接。</p>
-        <p v-else-if="!visible.length">{{ query ? '未找到会话' : '暂无可恢复会话，可新建会话。' }}</p>
-        <button v-for="row in visible" :key="row.id" :aria-current="current?.id===row.id?'true':undefined"
+        <p v-else-if="!list.length">暂无可恢复会话，可新建会话。</p>
+        <button v-for="row in list" :key="row.id" :aria-current="current?.id===row.id?'true':undefined"
           :disabled="unavailable" class="ext-row" @click="enter(row.id)">
           <strong>{{ row.title }}</strong><small><span v-if="row.running" class="running-dot">执行中 · </span>{{ row.pinned?'已置顶 · ':'' }}{{ row.project }}</small>
         </button>
@@ -307,8 +304,7 @@ onBeforeUnmount(()=>{
 .external button { border: 0; background: transparent; min-height: 42px; padding: 7px 11px; border-radius: 12px; color: inherit; display: inline-flex; align-items: center; justify-content: center; gap: 7px; font-size: 14px; }
 .external button:disabled { opacity: .5; }
 .external.sending button:disabled:not([type=submit]) { opacity: 1; }
-.external .ext-new, .external input { border: 1px solid var(--line); background: var(--raised); }
-.external input { margin-top: 10px; border-radius: 12px; padding: 10px 12px; color: inherit; font-size: 16px; }
+.external .ext-new { border: 1px solid var(--line); background: var(--raised); }
 .external nav, .ext-timeline { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .external .ext-row { width: 100%; align-items: flex-start; gap: 4px; flex-direction: column; text-align: left; padding-block: 11px; }
 .ext-row > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }

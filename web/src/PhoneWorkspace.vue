@@ -5,7 +5,7 @@ import { composerKeys, useSlowSend } from './composer'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, Globe, History, LoaderCircle, Menu,
-  MessageSquare, Monitor, RefreshCw, Search, Square, X,
+  MessageSquare, Monitor, RefreshCw, Square, X,
 } from 'lucide-vue-next'
 import AgreeButton from './AgreeButton.vue'
 import ConfirmReply from './ConfirmReply.vue'
@@ -93,7 +93,6 @@ const quickTarget = activate('codex', props.scope)
 const creating = ref(!quickTarget && (!!props.initialNew || (!props.initialId && restore('writing') === 'new')))
 const selectedId = ref(creating.value ? '' : quickTarget || props.initialId || restore('selected'))
 const previousId = ref(restore('previous'))
-const query = ref('')
 const drawerOpen = ref(!selectedId.value && !creating.value)
 const detail = ref<Detail>()
 const draft = ref(restore('draft', selectedId.value))
@@ -136,22 +135,16 @@ let timer: number | undefined
 let pollCount = 0
 
 const selected = computed(() => threads.value.find(thread => thread.id === selectedId.value))
-const visibleThreads = computed(() => {
-  const term = query.value.trim().toLocaleLowerCase()
-  return threads.value.filter(thread => `${thread.title} ${thread.project}`.toLocaleLowerCase().includes(term))
-})
 const projects = computed(() => {
-  const grouped = new Map<string, { key: string; name: string; rows: Thread[]; total: number }>()
-  const matches = new Set(visibleThreads.value)
+  const grouped = new Map<string, { key: string; name: string; rows: Thread[] }>()
   for (const row of threads.value) {
     if (!row.project || !row.projectKey) continue
     const key = row.projectKey
-    if (!grouped.has(key)) grouped.set(key, { key, name: projectLabel(row.project), rows: [], total: 0 })
+    if (!grouped.has(key)) grouped.set(key, { key, name: projectLabel(row.project), rows: [] })
     const group = grouped.get(key)!
-    group.total++
-    if (matches.has(row)) group.rows.push(row)
+    group.rows.push(row)
   }
-  return [...grouped.values()].filter(group => group.rows.length)
+  return [...grouped.values()]
     .sort((a, b) => Math.max(...b.rows.map(t => t.updatedAt)) - Math.max(...a.rows.map(t => t.updatedAt)))
 })
 const expanded = ref(new Set(restore('expanded-projects').split(',').filter(Boolean)))
@@ -159,11 +152,10 @@ const projectPreview = useProjectPreview()
 const showAll = ref(false)
 const showPins = ref(false)
 const projectRows = computed(() => {
-  const searching = !!query.value.trim()
-  const groups = searching || showAll.value ? projects.value : projects.value.slice(0, 5)
+  const groups = showAll.value ? projects.value : projects.value.slice(0, 5)
   return groups.map(group => ({
     ...group,
-    preview: projectPreview.preview(group.key, group.rows, selectedId.value, searching),
+    preview: projectPreview.preview(group.key, group.rows, selectedId.value),
   }))
 })
 function toggleProject(key: string) {
@@ -178,9 +170,9 @@ function newInProject(rows: Thread[]) {
   composeNew()
 }
 const groups = computed(() => [
-  { name: '已置顶', rows: visibleThreads.value.filter(t => t.pinned) },
+  { name: '已置顶', rows: threads.value.filter(t => t.pinned) },
   { name: '项目', rows: [] as Thread[] },
-  { name: '最近会话', rows: visibleThreads.value.filter(t => !t.pinned) },
+  { name: '最近会话', rows: threads.value.filter(t => !t.pinned) },
 ].filter(group => group.name === '项目' ? projects.value.length : group.rows.length))
 const replies = computed(() => questionReplies(detail.value?.turns ?? []))
 const activeId = computed(() => detail.value?.activeId ?? null)
@@ -747,10 +739,6 @@ onBeforeUnmount(() => {
         <button type="button" class="phone-new-action" :disabled="busy || !!action || checking" @click="projectTarget = []; composeNew()">
           <SquarePen :size="17" />新建会话
         </button>
-        <label class="phone-search">
-          <Search :size="18" aria-hidden="true" />
-          <input v-model="query" type="search" placeholder="搜索会话或项目" aria-label="搜索会话或项目" />
-        </label>
         <button v-if="previousId && previousId !== selectedId" class="phone-previous" type="button"
           :title="threadTitle(previousId)" :disabled="!!action || checking" @click="select(previousId)">
           <History :size="17" aria-hidden="true" />
@@ -760,7 +748,7 @@ onBeforeUnmount(() => {
       <nav class="phone-thread-list" aria-label="会话">
         <p v-if="listError" class="phone-list-note" role="status">{{ listError }}</p>
         <p v-else-if="listLoading" class="phone-list-note" role="status">正在读取会话…</p>
-        <p v-else-if="!visibleThreads.length" class="phone-list-note">{{ query ? '没有匹配的会话。' : '暂无最近会话。' }}</p>
+        <p v-else-if="!threads.length" class="phone-list-note">暂无最近会话。</p>
         <p v-if="pinError" class="phone-list-note" role="alert">{{ pinError }}</p>
         <section v-for="group in groups" :key="group.name" class="phone-group">
           <h3>{{ group.name }}</h3>
@@ -769,7 +757,7 @@ onBeforeUnmount(() => {
               <div class="phone-folder-bar">
                 <button class="phone-folder-toggle" type="button" :aria-expanded="expanded.has(p.key)" @click="toggleProject(p.key)">
                   <ChevronRight :size="14" aria-hidden="true" /><Folder :size="16" aria-hidden="true" />
-                  <strong>{{ p.name }}</strong><small>{{ p.total }}</small>
+                  <strong>{{ p.name }}</strong><small>{{ p.rows.length }}</small>
                 </button>
                 <button type="button" class="phone-icon phone-folder-add" :aria-label="'在 ' + p.name + ' 新建会话'"
                   :disabled="busy || !!action || checking || !!restore('new-pending')" @click="newInProject(p.rows)"><Plus :size="17" /></button>
@@ -786,11 +774,11 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
-            <button v-if="projects.length > 5 && !query.trim()" class="phone-more" type="button" @click="showAll = !showAll">
+            <button v-if="projects.length > 5" class="phone-more" type="button" @click="showAll = !showAll">
               {{ showAll ? '收起项目' : '查看全部 ' + projects.length + ' 个项目' }}
             </button>
           </template>
-          <div v-for="thread in (group.name === '已置顶' && !showPins && !query.trim() ? group.rows.slice(0, 5) : group.rows)" :key="thread.id" class="phone-row">
+          <div v-for="thread in (group.name === '已置顶' && !showPins ? group.rows.slice(0, 5) : group.rows)" :key="thread.id" class="phone-row">
             <button class="phone-thread" type="button"
               :aria-current="thread.id === selectedId ? 'true' : undefined" :disabled="!!action || checking" @click="select(thread.id)">
               <Pin v-if="thread.pinned" :size="16" aria-hidden="true" /><MessageSquare v-else :size="16" aria-hidden="true" />
@@ -802,7 +790,7 @@ onBeforeUnmount(() => {
             </button>
             <PinButton :thread="thread" :busy="!!pinning || !!action || checking" :waiting="pinning === thread.id" @toggle="togglePin" />
           </div>
-          <button v-if="group.name === '已置顶' && group.rows.length > 5 && !query.trim()" type="button" class="phone-more" @click="showPins = !showPins">
+          <button v-if="group.name === '已置顶' && group.rows.length > 5" type="button" class="phone-more" @click="showPins = !showPins">
             {{ showPins ? '收起置顶' : '查看全部 ' + group.rows.length + ' 条置顶' }}
           </button>
         </section>

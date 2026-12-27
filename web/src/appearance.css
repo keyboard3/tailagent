@@ -59,12 +59,7 @@
 .sidebar-mode button { min-height: 37px; border-radius: 11px; color: var(--muted); font-weight: 500; font-size: 14px; }
 :root .sidebar-mode button[aria-pressed="true"] { background: var(--raised); color: var(--ink); box-shadow: 0 1px 4px #122e2521; font-weight: 640; }
 :root[data-theme="dark"] .sidebar-mode button[aria-pressed="true"] { background: #394344; }
-.sidebar-main { padding: 0 15px 10px 16px; gap: 6px; }
-:root .search { background: var(--raised); border-color: var(--line); min-height: 44px; border-radius: 13px; padding: 0 13px; gap: 10px; color: var(--muted); }
-:root .search input { color: var(--ink); font-size: 15px; }
-:root .search input::placeholder, :root .composer textarea::placeholder { color: var(--subtle); }
-:root .search:focus-within { outline: 2px solid var(--green); }
-.sidebar-main .refresh-list { height: 44px; flex-basis: 44px; }
+:root .composer textarea::placeholder { color: var(--subtle); }
 .thread-list { padding-inline: 10px; }
 .navigation-heading { padding: 13px 11px 6px; font-size: 12px; letter-spacing: .5px; font-weight: 560; }
 .navigation-section + .navigation-section { border-top: 1px solid var(--line); margin: 11px 5px 0; }
@@ -177,7 +172,6 @@
   .sidebar-header .brand { order: 0; }
   .sidebar-header .mobile-menu { order: 1; }
   .thread-copy strong, .project-copy strong { font-size: 15px; }
-  :root .search input { font-size: 16px; }
   .conversation-header { min-height: calc(54px + env(safe-area-inset-top)); padding: calc(5px + env(safe-area-inset-top)) 11px 5px 5px; gap: 4px; }
 
   .conversation-header .pin-button { flex-basis: 36px; }

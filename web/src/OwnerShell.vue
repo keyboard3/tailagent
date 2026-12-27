@@ -19,12 +19,12 @@ const namespace=(scope:string)=>device?device.id+':'+scope:scope
 type Status = {
   delegated?:boolean; role?:'read'|'control'
   platforms?:boolean; host:string; mode:'desktop'|'waiting'|'phone'|'blocked'; generation:string
-  local:boolean; paired:boolean; workspace?:boolean; trusted:boolean; changing:boolean; scope?:string; activeCount?:number
+  local:boolean; paired:boolean; claimed?:boolean; workspace?:boolean; trusted:boolean; changing:boolean; scope?:string; activeCount?:number
   phase?:'checking'|'busy'|'quitting'|'starting'|'failed'
   message?:string; automatic?:boolean; cancellable?:boolean
 }
-type Action = 'take'|'cancel'|'release'|'code'|'pair'|'unpair'
-type ActionResult = {message?:string; code?:string; ready?:boolean; sameAccount?:boolean; desktopScope?:string}
+type Action = 'take'|'cancel'|'release'
+type ActionResult = {message?:string; ready?:boolean; sameAccount?:boolean; desktopScope?:string}
 const windows = !device&&document.documentElement.hasAttribute('data-windows')
 const state=ref<Status>()
 if(!device)watch(state,s=>emit('restricted',!s||(!s.paired&&s.mode!=='desktop')),{immediate:true})
@@ -36,8 +36,6 @@ function canEnterWorkspace(status?:Status){
 }
 const dialog=ref<HTMLDialogElement>()
 const dialogOpen=ref(false)
-const code=ref('')
-const generated=ref('')
 const busy=ref(false)
 const error=ref('')
 const disconnected=ref(false)
@@ -112,13 +110,12 @@ const waiting=computed(()=>state.value?.mode==='waiting')
 const automaticWaiting=computed(()=>waiting.value&&!!state.value?.automatic)
 const failed=computed(()=>state.value?.phase==='failed')
 const isPhone=computed(()=>state.value?.mode==='phone')
-const sharingHint=computed(()=>state.value?.workspace===undefined
-  ?'请使用已配对的浏览器访问 Web 工作区。'
-  :'本机浏览器和通过同一 Tailscale 账号验证的浏览器可以直接加入，共享会话读写权限。')
+const direct=computed(()=>!device&&!state.value?.delegated&&!!(state.value?.local||state.value?.trusted))
+const pendingControl=computed(()=>busy.value||disconnected.value||!!state.value?.changing)
 const held=computed(()=>isPhone.value||state.value?.mode==='blocked')
 const label=computed(()=>device?.name ?? state.value?.host ?? (windows?'Windows':'Mac'))
 const canRelease=computed(()=>state.value?.local||state.value?.paired||state.value?.trusted)
-const canRetry=computed(()=>!!(failed.value&&state.value?.trusted&&(state.value.paired||state.value.delegated)))
+const canRetry=computed(()=>!!(failed.value&&(direct.value||state.value?.trusted)&&(state.value?.paired||state.value?.delegated)))
 const canCancel=computed(()=>canRelease.value&&state.value?.cancellable===true)
 const progressSteps=['等待当前任务结束','正常退出桌面 Codex','启动 Web 工作区']
 const progressStep=computed(()=>state.value?.phase==='starting'?2:state.value?.phase==='quitting'?1:0)
@@ -133,28 +130,33 @@ const progressMessage=computed(()=>{
   }
 })
 function openDialog(){
-  error.value='';code.value='';generated.value=''
+  error.value=''
   if(dialog.value&&!dialog.value.open){
     dialog.value.showModal()
     dialogOpen.value=true
   }
   void refresh()
 }
+function startTakeover(){
+  if(pendingControl.value)return
+  if(direct.value&&state.value?.mode==='desktop')void change('take')
+  else openDialog()
+}
 function open(id?:string){
-  if(busy.value)return
+  if(pendingControl.value)return
   if(!held.value){
     initialId.value=id
     initialNew.value=false
   }else if(!isPhone.value){
     phoneSelected.value=id||phoneSelected.value
   }
-  openDialog()
+  startTakeover()
 }
 function openNew(){
   if(busy.value||state.value?.mode!=='desktop')return
   initialId.value=undefined
   initialNew.value=true
-  openDialog()
+  startTakeover()
 }
 function openRelease(id?:string){
   if(busy.value)return
@@ -169,7 +171,7 @@ function close(){
   dialog.value?.close()
   dialogOpen.value=false
 }
-provide('ownerControl',reactive({open,openNew,host:label,waiting,trusted:computed(()=>!!state.value?.trusted),ready:computed(()=>!!state.value)}))
+provide('ownerControl',reactive({open,openNew,host:label,waiting,direct,pendingControl,ready:computed(()=>!!state.value)}))
 async function api(path:string,body?:Record<string,unknown>):Promise<any>{
   const headers:Record<string,string>={'X-Mobile-Request':'1'}
   if(state.value)headers['X-Owner-Generation']=state.value.generation
@@ -224,7 +226,6 @@ async function refresh(force=false){
     }
     const beganWaiting=!automaticWaiting.value&&fresh.mode==='waiting'&&fresh.automatic
     disconnected.value=false
-    if(state.value&&fresh.generation!==state.value.generation)generated.value=''
     // Preserve a confirmed takeover destination through a reload of the waiting page.
     const intentKey='mobidesk:owner:handoff'+(device?':'+device.id:'')
     try{
@@ -248,23 +249,25 @@ async function refresh(force=false){
 async function change(action:Action){
   if(busy.value||!state.value)return
   const current=state.value
-  const automatic=action==='take'&&current.trusted
+  const automatic=action==='take'&&(direct.value||!!(device&&current.delegated&&current.trusted&&current.role==='control'))
+  if(action==='take'&&!automatic)return
   const returnId=action==='release'?phoneSelected.value:undefined
   read++;checking=false;busy.value=true;error.value='';notice.value=''
   releasing.value=action==='release'
   try{
     let target=current
-    if(automatic&&!current.paired&&!current.delegated){
+    // Older manual tickets cannot authorize an automatic Desktop exit.
+    if(automatic&&!current.delegated&&(!current.paired||current.claimed===false)){
       if(current.mode!=='desktop')throw new Error('请先取消等待，再重新接管。')
       await api('/claim',{generation:current.generation})
       const claimed=await refresh(true)
-      if(!claimed?.paired||!claimed.trusted||claimed.mode!=='desktop'){
+      if(!claimed?.paired||claimed.claimed===false||!direct.value||claimed.mode!=='desktop'||claimed.local!==current.local){
         throw new Error('未能确认接管身份和电脑状态，请刷新后重试。')
       }
       target=claimed
     }
     const result=await api('/'+action,{generation:target.generation,
-      ...(action==='pair'?{code:code.value.trim()}:{}),...(action==='release'?{reopen:true}:{}),
+      ...(action==='release'?{reopen:true}:{}),
       ...(automatic?{automatic:true}:{})}) as ActionResult
     if(action==='release'){
       const recoveryScope=windows&&result.desktopScope&&/^[\w-]{43}$/.test(result.desktopScope)
@@ -273,11 +276,8 @@ async function change(action:Action){
       desktopReturn.value={threadId:mayRestore?returnId:undefined,scope:mayRestore?recoveryScope:undefined}
     }
     await refresh(true)
-    if(action==='code')generated.value=result.code??''
-    else generated.value=''
-    if(action==='pair')code.value=''
     if(result.message)notice.value=result.message
-    if(['release','cancel','unpair'].includes(action)||(action==='take'&&(isPhone.value||automaticWaiting.value))){
+    if(['release','cancel'].includes(action)||(action==='take'&&(isPhone.value||automaticWaiting.value))){
       close()
       if(action!=='take'){
         initialId.value=undefined
@@ -343,7 +343,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEvent
         </li>
       </ol>
       <p v-if="!failed" class="progress-detail">电脑任务完成后会自动交接，最多等待 10 分钟。你可以稍后回来查看。</p>
-      <p v-else-if="state?.trusted&&!state.paired&&!state.delegated" class="progress-detail">此设备的配对已失效。请取消等待，再重新接管。</p>
+      <p v-else-if="direct&&!state?.paired" class="progress-detail">这次交接已失效。请取消等待，再重新接管。</p>
       <p v-if="busy" class="progress-detail" role="status">正在提交，请稍候…</p>
       <p v-if="error" class="mode-error" role="alert">{{error}}</p>
       <button v-if="canRetry" class="mode-action" :disabled="busy||disconnected||state?.changing" @click="change('take')">重试接管</button>
@@ -354,7 +354,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEvent
   <main v-else-if="held || waiting" class="control-landing">
     <Globe v-if="isPhone" :size="29"/><ArrowLeftRight v-else :size="29"/>
     <h1>{{waiting?'等待电脑释放':isPhone?'Web 主控中':'控制连接已断开'}}</h1>
-    <p>{{waiting?'请等当前任务结束，正常退出电脑上的 Codex，然后继续交接。':isPhone?'当前浏览器无法加入工作区。请使用已配对的浏览器。':'请核对后台状态，确认释放后再由电脑接手。'}}</p>
+    <p>{{waiting?'请等当前任务结束，正常退出电脑上的 Codex，然后继续交接。':isPhone?'当前浏览器无法加入工作区。请使用本机地址或已验证的同账号 Tailscale 地址。':'请核对后台状态，确认释放后再由电脑接手。'}}</p>
     <PlatformMenu />
     <button v-if="canRelease" class="mode-action" @click="openDialog">{{waiting?'继续交接':'交还电脑'}}</button>
   </main>
@@ -380,36 +380,15 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEvent
     <template v-else-if="waiting">
       <p>{{notice||'请先正常退出电脑上的 Codex。关闭窗口后如果仍在托盘运行，请从托盘退出。'}}</p>
       <p>交接期间不会强制停止任务，也不会自动重发消息。</p>
-      <button v-if="state?.paired||state?.delegated" class="mode-action" :disabled="busy" @click="change('take')">{{initialNew?'接管并打开新建草稿':state.trusted?'自动完成交接':'已退出，继续接管'}}</button>
+      <button v-if="state?.paired||state?.delegated" class="mode-action" :disabled="busy" @click="change('take')">{{initialNew?'接管并打开新建草稿':'自动完成交接'}}</button>
       <button v-if="canRelease" class="mode-alt" :disabled="busy" @click="change('cancel')">取消交接，保留电脑主控</button>
     </template>
-    <template v-else-if="state?.trusted&&!state.local">
-      <div class="mode-verified"><ShieldCheck :size="17"/><span>Tailscale 身份已核验</span></div>
-      <p>无需配对码。点击接管后，MobiDesk 会等当前任务完成，正常退出电脑上的 Codex，然后开启 Web 工作区。</p>
-      <p v-if="!device">{{sharingHint}}</p>
-      <button class="mode-action" :disabled="busy||disconnected||state.changing" @click="change('take')">{{initialNew?'接管并打开新建草稿':'接管电脑'}}</button>
+    <template v-else-if="device&&state?.delegated&&state.role==='control'">
+      <div class="mode-verified"><ShieldCheck :size="17"/><span>已获得设备控制授权</span></div>
+      <p>接管会等待任务结束，正常退出这台 Mac 上的 Codex 并开启 Web 工作区。</p>
+      <button class="mode-action" :disabled="pendingControl" @click="change('take')">接管电脑</button>
     </template>
-    <template v-else>
-      <template v-if="state?.local">
-        <p>在另一个浏览器中打开同一台电脑的 MobiDesk，输入下方配对码。新配对会替换原浏览器的配对凭据。</p>
-        <output v-if="generated">{{generated}}</output>
-        <p v-if="generated">5 分钟有效，仅可使用一次，请勿转发。</p>
-        <button class="mode-action" :disabled="busy" @click="change('code')">{{generated?'重新生成':'生成配对码'}}</button>
-      </template>
-      <template v-if="!state?.paired">
-        <p v-if="!state?.local">首次接管需要配对。请在此电脑浏览器打开 <strong>http://127.0.0.1:4327</strong>，在侧栏的「Web 主控」里生成配对码。</p>
-        <form @submit.prevent="change('pair')">
-          <input v-model="code" aria-label="8 位配对码" inputmode="numeric" maxlength="8" placeholder="输入 8 位配对码" autocomplete="off" />
-          <button :class="state?.local?'mode-alt':'mode-action'" :disabled="busy||!/^\d{8}$/.test(code)">配对此设备</button>
-        </form>
-      </template>
-      <template v-else>
-        <p>请先让正在执行的任务结束。若桌面仍在运行，需要先正常退出。</p>
-        <p>{{sharingHint}}</p>
-        <button class="mode-action" :disabled="busy" @click="change('take')">{{initialNew?'接管并打开新建草稿':'切换到 Web 主控'}}</button>
-      </template>
-      <button v-if="state?.paired||state?.local" class="mode-alt" :disabled="busy" @click="change('unpair')">解除配对</button>
-    </template>
+    <p v-else>无法验证当前浏览器。请直接使用本机地址，或通过同一账号的 Tailscale 私网地址打开。</p>
     <p v-if="busy" role="status"><LoaderCircle class="spinning" :size="14"/> {{releasing?'正在关闭 Web 工作区并等待电脑启动…':'正在核对，请稍候…'}}</p>
     <p v-if="error" class="mode-error" role="alert">{{error}}</p>
   </dialog>
@@ -441,11 +420,9 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEvent
 .step-icon {display:grid;place-items:center;flex:0 0 26px;height:26px}
 .step-dot {display:block;width:5px;height:5px;border-radius:50%;background:currentColor}
 .progress-panel .progress-detail {font-size:12px;margin:14px 0 4px}
-.mode-panel output {font-size:27px;display:block;letter-spacing:5px;font-variant-numeric:tabular-nums;text-align:center}
-.mode-action,.mode-alt,.mode-panel input {border:0;border-radius:13px;width:100%;min-height:46px;font-size:14px;font-weight:600;margin-top:10px}
+.mode-action,.mode-alt {border:0;border-radius:13px;width:100%;min-height:46px;font-size:14px;font-weight:600;margin-top:10px}
 .mode-action {background:#126956;color:white}
 .mode-alt {color:var(--green);background:var(--control)}
-.mode-panel input {border:1px solid var(--line);padding:10px 14px;background:var(--raised);color:var(--ink);font-size:16px}
 .mode-panel button:disabled,.progress-panel button:disabled {opacity:.48}
 .owner-toast {position:fixed;bottom:12px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 24px);box-sizing:border-box;background:var(--raised);padding:8px 14px;border:1px solid var(--line);border-radius:14px;font-size:13px;z-index:20}
 .owner-toast button {flex-shrink:0;border:0;color:var(--green);background:transparent}

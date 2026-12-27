@@ -3,7 +3,7 @@ import {accountKey,problem} from './owner-session.mjs'
 import {checkDesktopIdle} from './owner-idle.mjs'
 
 const ensure=(ok,msg)=>{if(!ok)throw problem(msg)}
-export function startHandoff({host,probe,activate,bound,principal,checkReady,now=Date.now,
+export function startHandoff({host,probe,activate,bound,principal,local=false,checkReady,now=Date.now,
   idle=checkDesktopIdle,wait=delay,limit=600000,retry=6000,exitChecks=8}){
   const stop=new AbortController()
   const job={phase:'checking',message:'正在核对电脑上的任务和账号。',cancellable:true,
@@ -22,7 +22,7 @@ export function startHandoff({host,probe,activate,bound,principal,checkReady,now
         const info=await host.inspect()
         valid()
         if(!info.running){
-          ensure(await principal.recheck(),'无法确认 Tailscale 身份，请重新连接。')
+          if(!local)ensure(await principal.recheck(),'无法确认 Tailscale 身份，请重新连接。')
           valid()
           job.cancellable=false
           progress('starting','桌面已退出，正在恢复 Web 工作区。')
@@ -44,7 +44,7 @@ export function startHandoff({host,probe,activate,bound,principal,checkReady,now
           await wait(Math.min(retry,deadline-now()),undefined,{signal:stop.signal})
           continue
         }
-        ensure(await principal.recheck(),'无法确认 Tailscale 身份，请重新连接。')
+        if(!local)ensure(await principal.recheck(),'无法确认 Tailscale 身份，请重新连接。')
         valid()
         checkReady()
         job.cancellable=false

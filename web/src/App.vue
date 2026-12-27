@@ -8,7 +8,7 @@ import { activate } from './recent'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   ArrowDown, ArrowUp, Bell, Box, Check, ChevronDown, ChevronRight, ChevronUp, CircleHelp, FileText, Folder, FolderOpen, List, Monitor,
-  LoaderCircle, LockKeyhole, Menu, Pin, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, Settings,
+  LoaderCircle, LockKeyhole, Menu, Pin, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings,
   ListChecks, Trash2, WifiOff, X,
 } from 'lucide-vue-next'
 import AgreeButton from './AgreeButton.vue'
@@ -140,7 +140,6 @@ const mobileView = ref(false)
 const sidebarOpen = ref(true)
 const settingsOpen = ref(false)
 const tasksOpen = ref(false)
-const query = ref('')
 const openProjects = ref(new Set<string>())
 const projectPreview = useProjectPreview()
 const projects = ref<Project[]>([])
@@ -212,24 +211,15 @@ const slowSend = useSlowSend(() => pending.value?.clientId)
 const uploading = computed(() => pending.value?.state === 'sending' &&
   pending.value.progress !== undefined && pending.value.progress !== 100)
 const sendError = computed(() => selected.value ? sendErrors.value[selected.value.id] : '')
-const searchText = computed(() => query.value.trim().toLocaleLowerCase())
-function matchesSearch(...values: (string | undefined)[]) {
-  return !searchText.value || values.some(value => value?.toLocaleLowerCase().includes(searchText.value))
-}
-function projectThreads(group: Project) {
-  const loaded = projectPages.value[group.key]?.threads ?? []
-  return matchesSearch(group.name, group.key) ? loaded : loaded.filter(thread => matchesSearch(thread.title))
-}
-const visibleThreads = computed(() => threads.value.filter(thread => matchesSearch(thread.title, thread.project, thread.projectKey)))
 const visibleProjects = computed(() => {
-  const groups = searchText.value || showAllProjects.value ? projects.value : projects.value.slice(0, projectPreviewCount)
+  const groups = showAllProjects.value ? projects.value : projects.value.slice(0, projectPreviewCount)
   return groups.map(group => ({
     ...group,
-    preview: projectPreview.preview(group.key, projectThreads(group), selected.value?.id, !!searchText.value),
-  })).filter(group => matchesSearch(group.name, group.key) || group.preview.visible.length)
+    preview: projectPreview.preview(group.key, projectPages.value[group.key]?.threads ?? [], selected.value?.id),
+  }))
 })
-const pinnedThreads = computed(() => visibleThreads.value.filter(thread => thread.pinned))
-const recentThreads = computed(() => visibleThreads.value.filter(thread => !thread.pinned))
+const pinnedThreads = computed(() => threads.value.filter(thread => thread.pinned))
+const recentThreads = computed(() => threads.value.filter(thread => !thread.pinned))
 const projectNameCounts = computed(() => {
   const counts = new Map<string, number>()
   for (const { name } of projects.value) counts.set(name, (counts.get(name) ?? 0) + 1)
@@ -362,8 +352,6 @@ function quickOpen(id: string) {
 const unreadThreads = computed(() => unreadReplies.value.map(reply => listedThread(reply.thread.id) ?? reply.thread))
 const unreadThreadIds = computed(() => new Set(unreadThreads.value.map(thread => thread.id)))
 const unreadProjectKeys = computed(() => new Set(unreadThreads.value.map(thread => thread.projectKey)))
-const visibleUnreadThreads = computed(() => unreadThreads.value.filter(thread =>
-  matchesSearch(thread.title, thread.project, thread.projectKey)))
 
 async function openReply(id: string, target?: Reply) {
   const resolveThread = () => listedThread(id) ?? target?.thread ?? replies.value.find(reply => reply.thread.id === id)?.thread
@@ -734,7 +722,7 @@ function openDrawer(event: MouseEvent) {
   drawerOpen.value = true
   conversationChrome.reveal()
   void nextTick(() => {
-    if (threadList.value) threadList.value.scrollTop = visibleUnreadThreads.value.length ? 0 : listScroll
+    if (threadList.value) threadList.value.scrollTop = unreadThreads.value.length ? 0 : listScroll
     drawerClose.value?.focus({ preventScroll: true })
   })
   if (!scope) {
@@ -1789,21 +1777,13 @@ onBeforeUnmount(() => {
         <button class="text-button" type="button" data-testid="task-center-toggle" :aria-pressed="tasksOpen" @click="tasksOpen = true">
           <ListChecks :size="16" aria-hidden="true" /> 任务中心
         </button>
+        <button v-show="!tasksOpen" class="icon-button refresh-list" type="button" aria-label="刷新会话" :disabled="listBusy" @click="loadThreads(); if (!scope) loadProjects()">
+          <RefreshCw :size="17" :class="{ spinning: listLoading && firstListReady && !loadingMore && !cachedList }" />
+        </button>
       </div>
       <TaskCenter v-show="tasksOpen" :poll-interval="scope ? 90_000 : 20_000" :active="taskCenterVisible" :selected-id="selected?.id" :unread-ids="unreadThreadIds"
         :replies="replies" :load="signal => json('/api/tasks', { signal })" @open="openThread"
         @open-reply="reply => openReply(reply.thread.id, reply)" />
-
-      <div v-show="!tasksOpen" class="sidebar-main">
-        <label class="search">
-          <Search :size="17" />
-          <input v-model="query" placeholder="搜索标题或项目" aria-label="搜索标题或项目" />
-          <button v-if="query" class="icon-button" type="button" aria-label="清除搜索" @click="query = ''"><X :size="15" /></button>
-        </label>
-        <button class="icon-button refresh-list" type="button" aria-label="刷新会话" :disabled="listBusy" @click="loadThreads(); if (!scope) loadProjects()">
-          <RefreshCw :size="17" :class="{ spinning: listLoading && firstListReady && !loadingMore && !cachedList }" />
-        </button>
-      </div>
 
       <p v-if="pinFeedback" class="inline-feedback pin-feedback" role="status">{{ pinFeedback }}</p>
       <nav v-show="!tasksOpen" ref="threadList" class="thread-list" aria-label="会话列表" :aria-busy="listBusy">
@@ -1817,9 +1797,9 @@ onBeforeUnmount(() => {
           <ConnectionStatus v-if="diagnostics" embedded />
         </template>
         <p v-if="pinNotice" class="inline-feedback" role="status">{{ pinNotice }}</p>
-        <section v-if="visibleUnreadThreads.length" class="navigation-section" aria-label="未读回复">
+        <section v-if="unreadThreads.length" class="navigation-section" aria-label="未读回复">
           <h2 class="navigation-heading">未读回复</h2>
-          <ThreadRow v-for="thread in visibleUnreadThreads" :key="thread.id" :thread="thread" :active="selected?.id === thread.id"
+          <ThreadRow v-for="thread in unreadThreads" :key="thread.id" :thread="thread" :active="selected?.id === thread.id"
             unread :busy="pinBusy" :waiting="pinBusy && pinActionId === thread.id" @open="openReply(thread.id)" @pin="togglePin" />
         </section>
         <section v-if="pinnedThreads.length" class="navigation-section" aria-label="已置顶">
@@ -1829,7 +1809,7 @@ onBeforeUnmount(() => {
             @open="openThread" @pin="togglePin" />
         </section>
 
-        <section v-if="visibleProjects.length || (!searchText && projectsError)" class="navigation-section" aria-label="项目">
+        <section v-if="visibleProjects.length || projectsError" class="navigation-section" aria-label="项目">
           <h2 class="navigation-heading">项目</h2>
           <p v-if="projectsError" class="inline-feedback" role="status">{{ projectsError }}</p>
           <div v-for="group in visibleProjects" :key="group.key" class="project">
@@ -1864,7 +1844,7 @@ onBeforeUnmount(() => {
                 :disabled="projectPages[group.key].loading" @click="loadProject(group.key, true)">加载更多项目会话 <ChevronDown :size="14" /></button>
             </div>
           </div>
-          <button v-if="!searchText && projects.length > projectPreviewCount" class="text-button project-more" type="button"
+          <button v-if="projects.length > projectPreviewCount" class="text-button project-more" type="button"
             :aria-expanded="showAllProjects" @click="showAllProjects = !showAllProjects">
             <ChevronUp v-if="showAllProjects" :size="15" /><ChevronDown v-else :size="15" />
             {{ showAllProjects ? '收起项目' : '显示全部项目（' + projects.length + '）' }}
@@ -1872,9 +1852,9 @@ onBeforeUnmount(() => {
         </section>
 
         <section v-if="recentThreads.length || !pinnedThreads.length" class="navigation-section" aria-label="最近会话">
-          <h2 class="navigation-heading">{{ query.trim() ? '匹配会话' : '最近会话' }}</h2>
+          <h2 class="navigation-heading">最近会话</h2>
           <p v-if="!recentThreads.length && !listError" class="inline-feedback">
-            {{ query.trim() ? '最近会话中没有匹配项。' : '还没有可打开的会话。' }}
+            还没有可打开的会话。
           </p>
           <ThreadRow v-for="thread in recentThreads" :key="thread.id" :thread="thread" :active="selected?.id === thread.id"
             :unread="unreadThreadIds.has(thread.id)" :busy="pinBusy" :waiting="pinBusy && pinActionId === thread.id"

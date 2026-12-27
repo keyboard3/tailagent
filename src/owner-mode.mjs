@@ -41,11 +41,11 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
     verify=identity,makeSession=createOwnerSession,now=Date.now,env=userEnv(),cwd=homedir(),handoff={},
     receipts=checkReceipts,releaseReadiness={},platforms=createPlatforms()}={}){
   let mode='desktop',generation=randomUUID(),session,client,scope='',ticket,pin,bound
-  let principalKey,job
+  let principalKey,job,localClaim=false
   let transitioning=false,activeCalls=0,legacyWrites=0,closing=false,creating=false
   const listeners=new Set(),writing=new Set()
   const change=next=>{mode=next;generation=randomUUID()}
-  const paired=ctx=>eq(ctx.token,ticket)&&(!principalKey||eq(principalKey,ctx.principal?.key))
+  const paired=ctx=>eq(ctx.token,ticket)&&(!localClaim||ctx.local===true)&&(!principalKey||eq(principalKey,ctx.principal?.key))
   // A device grant never exposes, replaces or becomes the browser's pairing ticket.
   const delegates=new WeakSet()
   const delegated=ctx=>delegates.has(ctx)&&ctx.valid()
@@ -63,7 +63,8 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
     const visible=mine||local||trusted
     const auto=mode==='waiting'&&!!job
     const shared=workspace(ctx)
-    return {mode,generation,local,paired:mine,workspace:shared,trusted,platforms:!!(local||trusted)&&(mode==='desktop'||shared),host:host.platform==='darwin'?'Mac':'Windows',
+    return {mode,generation,local,paired:mine,claimed:mine&&(localClaim||!!principalKey),
+      workspace:shared,trusted,platforms:!!(local||trusted)&&(mode==='desktop'||shared),host:host.platform==='darwin'?'Mac':'Windows',
       automatic:auto,phase:auto&&visible?job.phase:undefined,message:auto&&visible?job.message:undefined,
       cancellable:mode==='waiting'&&visible&&(!job||job.cancellable),
       scope:mode==='phone'&&(mine||shared)?scope:undefined,changing:transitioning,
@@ -209,20 +210,21 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
     }
     if(path==='/pair'||path==='/claim'){
       if(path==='/claim'){
-        check(mode==='desktop'&&principal?.key,'未通过本机 Tailscale 账号核验。',403)
+        check(mode==='desktop'&&(local===true||principal?.key),'仅限本机或已验证的 Tailscale 账号。',403)
       }else{
         check(mode==='desktop'&&pin&&pin.until>now()&&pin.tries>0,'配对码已失效，请在电脑重新生成。',403)
         pin.tries--
         check(typeof body.code==='string'&&/^\d{8}$/.test(body.code)&&eq(body.code,pin.value),'配对码不正确。',403)
       }
-      principalKey=path==='/claim'?principal.key:undefined
+      localClaim=path==='/claim'&&local===true
+      principalKey=path==='/claim'&&!localClaim?principal.key:undefined
       pin=undefined;ticket=opaque();bound=undefined;change('desktop')
       ctx.setTicket(ticket)
       return {paired:true}
     }
     if(path==='/unpair'){
       check(mode==='desktop'&&(local||paired(ctx)),'请先交还控制权。',403)
-      pin=undefined;ticket=undefined;bound=undefined;principalKey=undefined;change('desktop')
+      pin=undefined;ticket=undefined;bound=undefined;principalKey=undefined;localClaim=false;change('desktop')
       return {paired:false}
     }
     check(authorized(ctx)||((local||principal?.key)&&['/release','/cancel'].includes(path)),'请先配对此设备。',403)
@@ -243,10 +245,14 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
           throw e
         }
         if(body.automatic===true){
-          check(principal?.key&&(!principalKey||eq(principalKey,principal.key)),'请先验证 Tailscale 账号。',403)
-          principalKey=principal.key
+          const direct=localClaim&&paired(ctx)
+          check(direct||principal?.key&&(delegated(ctx)||eq(principalKey,principal.key)),'请先通过本机或 Tailscale 账号申请接管。',403)
+          if(!direct){
+            localClaim=false
+            principalKey=principal.key
+          }
           pin=undefined;change('waiting');endStreams()
-          job=startHandoff({...handoff,host,probe,activate,bound,principal,now,
+          job=startHandoff({...handoff,host,probe,activate,bound,principal,local:direct,now,
             checkReady(){check(!closing&&!legacyWrites&&!activeCalls,'还有操作正在处理。');gateway?.checkHandoff?.()}})
           return {waiting:true}
         }

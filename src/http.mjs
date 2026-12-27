@@ -92,7 +92,8 @@ export function mobileServer(gateway, {
     const fail = (code,message) => json(res,code,ownerMultipart?{state:'rejected',message}:{message});
     const h=req.headers;
     const remote = tailnetHost && h.host === tailnetHost;
-    const host = remote ? tailnetHost : '127.0.0.1:'+req.socket.localPort;
+    const localHost = 'localhost:'+req.socket.localPort;
+    const host = remote ? tailnetHost : h.host===localHost ? localHost : '127.0.0.1:'+req.socket.localPort;
     const origin = (remote ? 'https://' : 'http://') + host;
     if (h.host !== host) return fail(403,'访问地址不匹配，请使用配置的主机名和端口。');
     if (!req.url.startsWith('/') || req.url.startsWith('//') || req.url.includes('\\'))
@@ -110,6 +111,7 @@ export function mobileServer(gateway, {
         return fail(403,'仅限已配置的同源访问。');
       const local=!remote && ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress) &&
         !Object.keys(h).some(key=>key==='forwarded'||key.startsWith('x-forwarded-')||key.startsWith('tailscale-'));
+      if (!remote&&!local) return fail(403,'仅限本机直接访问。');
       if (web && path==='/api/web/restart') {
         if (!local || req.method!=='POST' || h.origin!==origin || h['x-mobile-request']!=='1' ||
             h['transfer-encoding']!==undefined || Number(h['content-length']??0)!==0)

@@ -81,6 +81,47 @@ test('HTTP claim requires authenticated Serve, exact Origin, generation and requ
   assert.equal((await call('status',{cookie:cookie.split(';')[0],'Tailscale-User-Login':'other@example.com'})).data.paired,false)
   assert.equal(owner.mode,'desktop')
 })
+test('a non-loopback socket cannot claim by spoofing a local Host and Origin',async t=>{
+  const f=create(t)
+  const http=mobileServer({}, {windows:true,owner:f.owner})
+  const req={url:'/api/owner/claim',method:'POST',socket:{remoteAddress:'100.80.1.1',localPort:12345},
+    headers:{host:'localhost:12345',origin:'http://localhost:12345','x-mobile-request':'1','content-type':'application/json'}}
+  const code=await new Promise(resolve=>http.emit('request',req,{
+    setHeader(){},writeHead(status){this.status=status},end(){resolve(this.status)}
+  }))
+  assert.equal(code,403)
+})
+for(const hostname of ['localhost','127.0.0.1'])test('direct HTTP claim on '+hostname,async t=>{
+  const f=create(t)
+  const http=mobileServer({}, {windows:true,owner:f.owner})
+  http.listen(0,'127.0.0.1');await once(http,'listening');t.after(()=>http.close())
+  const {port}=http.address()
+  const host=hostname+':'+port
+  const origin='http://'+host
+  const generation=(await f.status()).generation
+  async function claim(headers={}){
+    return new Promise((resolve,reject)=>{
+      const req=request({hostname:'127.0.0.1',port,path:'/api/owner/claim',method:'POST',
+        headers:{host,origin,'X-Mobile-Request':'1','Content-Type':'application/json',...headers}},res=>{
+        res.resume();resolve(res)
+      })
+      req.on('error',reject);req.end(JSON.stringify({generation}))
+    })
+  }
+  for(const headers of [
+    {host:'localhost:1',origin:'http://localhost:1'},{origin:'https://'+host},
+    {origin:'http://'+(hostname==='localhost'?'127.0.0.1':'localhost')+':'+port},
+    {'Sec-Fetch-Site':'cross-site'},{'X-Mobile-Request':'0'},
+    {Forwarded:'for=127.0.0.1'},{'X-Forwarded-For':'127.0.0.1'},{'Tailscale-User-Login':'test@example.com'}
+  ]){
+    const res=await claim(headers)
+    assert.equal(res.statusCode,403);assert.equal(res.headers['set-cookie'],undefined)
+  }
+  const res=await claim()
+  assert.equal(res.statusCode,200)
+  assert.match(res.headers['set-cookie'][0],/^mobidesk-local-owner=.*HttpOnly; SameSite=Strict;/)
+  assert.equal((await claim()).statusCode,409)
+})
 function create(t,platform='win32'){
   const f={running:true,ready:true,valid:true,receipts:true,accepted:true,remove:true,launches:0,quits:0,opened:0,clock:0,instance:'one',user:'user'}
   const principal={key:'trusted',recheck:async()=>f.valid}
@@ -128,12 +169,31 @@ test('cancellation and outstanding receipts cannot result in delayed quit',async
   await f.post('/cancel');f.receipts=true;await delay(25)
   assert.equal(f.quits,0);assert.equal(f.owner.mode,'desktop')
 })
+test('a direct claim permits automatic takeover and retry only from the local browser',async t=>{
+  const f=create(t)
+  const {principal}=f.ctx
+  delete f.ctx.principal
+  await assert.rejects(f.post('/claim'),{statusCode:403})
+  f.ctx.local=true
+  await f.post('/claim')
+  const remote={token:f.ctx.token,principal}
+  assert.equal((await f.status(remote)).paired,false)
+  await assert.rejects(f.post('/take',{automatic:true},remote),{statusCode:403})
+  f.remove=false
+  await f.take();await f.until('failed')
+  assert.equal(f.quits,1);assert.equal(f.launches,0)
+  f.running=false
+  await f.take();await f.until('phone')
+  assert.equal(f.quits,1);assert.equal(f.launches,1)
+})
 test('an old manual pairing cannot trigger an automatic desktop exit',async t=>{
   const f=create(t)
   const pin=await f.post('/code',{},{local:true})
   delete f.ctx.principal
   await f.post('/pair',pin)
   await assert.rejects(f.take(),{statusCode:403})
+  await assert.rejects(f.post('/take',{automatic:true},{...f.ctx,local:true}),{statusCode:403})
+  await assert.rejects(f.post('/take',{automatic:true},{...f.ctx,principal:{key:'trusted'}}),{statusCode:403})
   await f.post('/take');assert.equal(f.quits,0)
   assert.equal(f.owner.mode,'waiting')
 })
