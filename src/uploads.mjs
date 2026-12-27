@@ -1,10 +1,10 @@
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, opendir, rmdir, unlink } from 'node:fs/promises';
 import { dirname, extname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {localPath} from './install-root.mjs'
 import { windowsFile, windowsPath, rememberWindowsUpload } from './windows-files.mjs';
 
-const defaultRoot = fileURLToPath(new URL('../.local/uploads/', import.meta.url));
+const defaultRoot = localPath('uploads');
 const MiB = 1024 ** 2;
 const capacity = 1024 * MiB;
 const maxPending = 8;

@@ -2,6 +2,7 @@ import {createServer} from 'node:http';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {localPath} from './install-root.mjs'
 import {imageKeyPattern} from './images.mjs';
 import {validateFiles} from './uploads.mjs';
 import {createHistoryStreams} from './history-streams.mjs';
@@ -10,6 +11,7 @@ import {createWindowsStreams} from './windows-streams.mjs';
 import {createListStream} from './list-stream.mjs';
 import {createServeIdentity} from './owner-identity.mjs';
 import {createDevices} from './devices.mjs';
+import {managementRequest} from './maintenance.mjs';
 import {createWebAssets,isWebAsset} from './web-assets.mjs';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -65,8 +67,9 @@ export function mobileServer(gateway, {
   owner,
   identifyOwner,
   deviceOptions,
+  maintenance,
   dist=fileURLToPath(new URL('../dist/',import.meta.url)),
-  records=fileURLToPath(new URL('../.local/submissions/',import.meta.url)), interval=850, tailnetHost, push, listWatchRoot, diagnostics, windows=false, web
+  records=localPath('submissions'), interval=850, tailnetHost, push, listWatchRoot, diagnostics, windows=false, web
 }={}) {
   if (tailnetHost !== undefined && !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:10443$/.test(tailnetHost))
     throw new Error('无效的 Tailscale 主机名或端口');
@@ -149,7 +152,10 @@ export function mobileServer(gateway, {
           const checked=performance.now()
           const route=path.slice('/api/owner'.length)
           let result
-          if(route==='/devices'||route.startsWith('/devices/')||route.startsWith('/via/')){
+          if(route==='/maintenance'){
+            if(h['x-mobidesk-link']!==undefined)return fail(403,'请直接访问本机管理页。')
+            result=await managementRequest(owner,maintenance,body,ctx)
+          }else if(route==='/devices'||route.startsWith('/devices/')||route.startsWith('/via/')){
             if(!devices||!remote||!principal)return fail(403,'需要已验证的 Tailscale 私网入口。')
             const cookie='__Secure-md-device='
             ctx.browser=h.cookie?.split(/;\s*/).find(p=>p.startsWith(cookie))?.slice(cookie.length)

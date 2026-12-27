@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { inject, ref, onMounted, onBeforeUnmount } from 'vue'
-import { Layers, Check, ChevronDown, RefreshCw } from 'lucide-vue-next'
+import { Layers, Check, ChevronDown, RefreshCw, Laptop, PackageCheck } from 'lucide-vue-next'
 import { platformKey, names, type Platform } from './platform'
 import { deviceKey } from './devices'
-import { Laptop } from 'lucide-vue-next'
+import SystemUpdates from './SystemUpdates.vue'
 const devices=inject(deviceKey)
 const windows=document.documentElement.hasAttribute('data-windows')
 
@@ -11,6 +11,12 @@ defineProps<{ disabled?: boolean }>()
 const hub = inject(platformKey)
 const open = ref(false)
 const root = ref<HTMLElement>()
+const platformButton = ref<HTMLButtonElement>()
+const updates = ref<InstanceType<typeof SystemUpdates>>()
+function openUpdates() {
+  open.value = false
+  updates.value?.show()
+}
 function choose(name: Platform) {
   open.value = false
   hub?.choose(name)
@@ -24,7 +30,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
 
 <template>
   <div v-if="hub" ref="root" class="platform-menu" @keydown.esc.stop="open = false">
-    <button type="button" class="platform-current" :aria-expanded="open" :disabled="disabled"
+    <button ref="platformButton" type="button" class="platform-current" :aria-expanded="open" :disabled="disabled"
       aria-label="切换平台" @click="open = !open">
       <Layers :size="16" /><strong>{{ devices?.current.value ? 'Mac · ' : '' }}{{ names[hub.current.value] }}</strong>
       <ChevronDown :size="15" :class="{ turned: open }" />
@@ -42,7 +48,11 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
       <p v-else-if="hub.companion">在多平台入口核对可用状态并打开，当前任务会继续运行。</p>
       <p v-else>切换视图会保留当前任务。首次连接会启动本机平台服务。</p>
       <button type="button" class="rescan" @click="hub.rescan"><RefreshCw :size="14" />{{ hub.companion ? '全部平台 · 重新检测' : '重新检测' }}</button>
+      <button v-if="!devices?.current.value" type="button" class="updates-link" @click="openUpdates">
+        <PackageCheck :size="16" aria-hidden="true" />系统更新
+      </button>
     </div>
+    <SystemUpdates v-if="!devices?.current.value" ref="updates" @closed="platformButton?.focus()" />
   </div>
 </template>
 
@@ -59,4 +69,6 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
 .platform-choices button[aria-pressed=true] { color: var(--green); background: var(--control-active); justify-content: space-between; }
 .platform-choices p { color: var(--muted); font-size: 12px; line-height: 1.6; margin: 7px 11px 0; }
 .platform-choices .rescan { color: var(--green); font-size: 12px; }
+.platform-choices .updates-link { border-top: 1px solid var(--line); border-radius: 0 0 10px 10px; }
+.platform-choices .updates-link:hover { background: var(--control-hover); }
 </style>

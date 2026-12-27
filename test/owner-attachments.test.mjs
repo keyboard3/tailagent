@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import {mkdtemp,readFile,readdir,rm,stat} from 'node:fs/promises'
 import {join} from 'node:path'
-import {fileURLToPath} from 'node:url'
+import {homedir,tmpdir} from 'node:os'
 import {Readable} from 'node:stream'
 import {createOwnerSession} from '../src/owner-session.mjs'
 import {createOwnerMode} from '../src/owner-mode.mjs'
@@ -15,7 +15,8 @@ const picture=new File([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAw
 const document=new File(['内容'],'说明.txt')
 
 async function fixture(t){
-  const cwd=await mkdtemp(fileURLToPath(new URL('../.tmp/owner-files-',import.meta.url)))
+  // Windows upload storage requires a private user directory, even in a clean checkout.
+  const cwd=await mkdtemp(join(process.platform==='win32'?homedir():tmpdir(),'mobidesk-owner-files-'))
   t.after(()=>rm(cwd,{recursive:true,force:true}))
   const root=join(cwd,'uploads'),store=createUploadStore({root})
   const id=randomUUID(),head=randomUUID(),turnId=randomUUID()

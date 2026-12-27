@@ -2,7 +2,7 @@ import {createHash,randomUUID} from 'node:crypto'
 import {isAbsolute,basename,join} from 'node:path'
 import {homedir} from 'node:os'
 import {mkdir} from 'node:fs/promises'
-import {fileURLToPath} from 'node:url'
+import {localPath} from './install-root.mjs'
 import {discoverPlatforms} from './platform-discovery.mjs'
 import {createOwnerClient} from './owner-client.mjs'
 
@@ -10,7 +10,7 @@ const names=['hermes','deepseek']
 const fail=(message,statusCode=409)=>{throw Object.assign(new Error(message),{publicMessage:message,statusCode})}
 const key=(...values)=>createHash('sha256').update(JSON.stringify(values)).digest('base64url')
 const valid=value=>typeof value==='string'&&value.length>0&&value.length<=1024&&!/[\x00-\x1f]/.test(value)
-const root=fileURLToPath(new URL('../.local/workspaces/',import.meta.url))
+const root=localPath('workspaces')
 const summary=s=>({id:s.id,title:s.title,project:basename(s.cwd),running:!!s.run})
 const snapshot=s=>({...summary(s),messages:s.messages,revision:s.revision,notice:s.notice,
   phase:s.run?s.phase:'',tools:s.tools.size,partial:s.partial,stop:s.stop,runId:s.runId})

@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto'
 import { lstat, mkdir, realpath, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, normalize, parse, relative, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import {installRoot} from './install-root.mjs'
 
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('base64url')
 const insist=(ok,message)=>{if(!ok)throw Object.assign(Error(message),{statusCode:409,publicMessage:message})}
-const projectParent=dirname(fileURLToPath(new URL('../',import.meta.url)))
+const projectParent=dirname(installRoot)
 export function defaultRoots(){
   if(process.env.MOBIDESK_PROJECT_ROOTS!==undefined)return process.env.MOBIDESK_PROJECT_ROOTS.split(delimiter).filter(isAbsolute)
   return [...new Set([join(homedir(),'Developer'),join(homedir(),'dev'),

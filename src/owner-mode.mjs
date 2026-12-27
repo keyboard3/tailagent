@@ -2,7 +2,7 @@ import {randomBytes,randomInt,randomUUID,timingSafeEqual} from 'node:crypto'
 import {homedir} from 'node:os'
 import {readdir} from 'node:fs/promises'
 import {setTimeout as delay} from 'node:timers/promises'
-import {fileURLToPath} from 'node:url'
+import {localPath} from './install-root.mjs'
 import {createWindowsLedger} from './windows-ledger.mjs'
 import {createOwnerClient} from './owner-client.mjs'
 import {createOwnerHost} from './owner-host.mjs'
@@ -17,7 +17,7 @@ const check=(ok,message,status=409)=>{if(!ok)throw problem(message,status)}
 const opaque=()=>randomBytes(32).toString('base64url')
 // A durable submission can outlive a page, a reconnection, or the old Relay.
 // Only matching acknowledgements count. Do not remove or replay the old record.
-export async function checkReceipts(reader,dir=fileURLToPath(new URL('../.local/submissions/',import.meta.url)),ledger=createWindowsLedger(dir)){
+export async function checkReceipts(reader,dir=localPath('submissions'),ledger=createWindowsLedger(dir)){
   let files
   try{files=await readdir(dir)}catch(e){if(e.code==='ENOENT')return true;throw e}
   for(const f of files.filter(name=>name.startsWith('pending-'))){

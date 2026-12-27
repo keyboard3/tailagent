@@ -8,6 +8,8 @@ import {once} from 'node:events'
 import {setTimeout as delay} from 'node:timers/promises'
 import {supervise,attachServe} from '../src/supervisor.mjs'
 import {windowsServe} from '../src/windows-tailnet.mjs'
+import {createReleaseManager,releaseStore} from '../src/release-manager.mjs'
+import {createReleaseSource} from '../src/release-source.mjs'
 
 const root=realpathSync(fileURLToPath(new URL('../',import.meta.url)))
 const dir=join(root,'.local','supervisor')
@@ -33,12 +35,15 @@ function portBusy(){
   })
 }
 async function service(){
-  if(process.platform!=='win32')throw Error('Windows only. Keep the existing launchd configuration on macOS.')
+  const windows=process.platform==='win32'
+  if(!windows&&process.platform!=='darwin')throw Error('Windows and macOS only.')
+  if(!windows&&args.includes('--tailscale'))throw Error('Use existing Tailscale Serve with MOBILE_TAILNET_HOST on Mac.')
   if(args.some(x=>!['--tailscale','--standby'].includes(x)))throw Error('Unknown option')
   const key=createHash('sha256').update(root.toLowerCase()).digest('hex').slice(0,24)
   // An exclusive, data-free mutex. Commands stay under the private local folder.
   const mutex=createServer(socket=>socket.destroy())
-  mutex.listen('\\\\.\\pipe\\mobidesk-supervisor-'+key)
+  mkdirSync(dir,{recursive:true,mode:0o700})
+  mutex.listen(windows?'\\\\.\\pipe\\mobidesk-supervisor-'+key:join(dir,'manager.sock'))
   await once(mutex,'listening')
   const instance=randomUUID()
   const request=commandFile(instance)
@@ -64,18 +69,28 @@ async function service(){
         return operation
       }catch(e){if(e.code!=='ENOENT')throw e}
     }
+    const store=releaseStore(root)
+    const env={...process.env}
+    if(!env.MOBIDESK_GIT_PROXY){
+      try{env.MOBIDESK_GIT_PROXY=readFileSync(join(dir,'git-proxy.txt'),'utf8').trim()}
+      catch(e){if(e.code!=='ENOENT')throw e}
+    }
+    const manager=createReleaseManager({store,source:createReleaseSource({root,env}),control:()=>control})
     control=supervise({
+      manager,
       launch(){
         const remote=args.includes('--tailscale')
-        const worker=fork(join(root,'src','main.mjs'),['--supervised',...(remote?['--tailscale']:[])],
-          {cwd:root,execArgv:[],windowsHide:true,detached:true,stdio:['ignore','inherit','inherit','ipc']})
+        const cwd=manager.location()
+        const worker=fork(join(cwd,'src','main.mjs'),['--supervised',...(remote?['--tailscale']:[])],
+          {cwd,execArgv:[],windowsHide:true,detached:windows,stdio:['ignore','inherit','inherit','ipc']})
+        manager.bind(worker)
         if(remote)attachServe(worker,windowsServe())
         return worker
       },
       report:publish
     })
-    poll=setInterval(()=>{const operation=readCommand();if(operation)control.request(operation)},800)
-    for(const sig of ['SIGTERM','SIGINT'])process.on(sig,()=>control.request('stop'))
+    poll=setInterval(()=>{const operation=readCommand();if(operation)manager.cli(operation)},800)
+    for(const sig of ['SIGTERM','SIGINT'])process.on(sig,()=>manager.cli('stop'))
     if(await control.done==='failed')process.exitCode=1
   }finally{clearInterval(poll);mutex.close()}
 }

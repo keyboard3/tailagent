@@ -1,5 +1,7 @@
 # MobiDesk Relay
 
+[Managed updates and rollback](docs/updates.md) · Enable the supervisor once, then open **系统更新** in the local platform menu.
+
 [简体中文](README.zh-CN.md) · [Windows setup](WINDOWS.md) · [macOS setup](#try-it-on-your-mac) · [Demo](docs/assets/demo.gif) · [MIT](LICENSE)
 
 **Scroll to read edge to edge. Tap to bring the conversation controls back.**

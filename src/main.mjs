@@ -1,4 +1,4 @@
-import {fileURLToPath} from 'node:url';
+import {localPath} from './install-root.mjs'
 import {readFile} from 'node:fs/promises';
 import {createAllowedPins} from './pinned-accounts.mjs';
 import {createPush} from './push.mjs';
@@ -9,6 +9,7 @@ import {createGateway} from './gateway.mjs';
 import {mobileServer} from './http.mjs';
 import {createOwnerMode} from './owner-mode.mjs';
 import {createWebProcess} from './web-process.mjs';
+import {managementClient} from './maintenance.mjs';
 
 import {createWindowsBrowser} from './windows-browser.mjs';
 import {prepareWindowsTailnet} from './windows-tailnet.mjs';
@@ -21,7 +22,7 @@ async function macRuntime(web) {
   let allowedPins;
   let allowPinnedSend=false;
   try {
-    const config=JSON.parse(await readFile(new URL('../.local/pinned-accounts.json',import.meta.url),'utf8'));
+    const config=JSON.parse(await readFile(localPath('pinned-accounts.json'),'utf8'));
     if (!/^state_[0-9]+\.sqlite$/.test(config.database)) throw new Error();
     allowedPins=createAllowedPins({database:join(homedir(),'.codex',config.database),accounts:config.accounts});
     if (!allowedPins) throw new Error();
@@ -34,7 +35,7 @@ async function macRuntime(web) {
   let push;
   try {
     push=await createPush({
-      gateway,root:fileURLToPath(new URL('../.local/push/',import.meta.url)),
+      gateway,root:localPath('push'),
       subject:process.env.MOBILE_PUSH_SUBJECT || 'https://github.com/keyboard3/mobidesk-relay/issues'
     });
   } catch {
@@ -42,7 +43,7 @@ async function macRuntime(web) {
   }
   return {
     server:mobileServer(gateway,{
-      tailnetHost:process.env.MOBILE_TAILNET_HOST,push,listWatchRoot:join(homedir(),'.codex'),owner,web
+      tailnetHost:process.env.MOBILE_TAILNET_HOST,push,listWatchRoot:join(homedir(),'.codex'),owner,web,maintenance
     }),
     owner,
     close() { push?.close(); gateway.close(); }
@@ -55,7 +56,7 @@ async function windowsRuntime(web) {
   const gateway=createWindowsBrowser(connection);
   const owner=createOwnerMode({gateway});
   return {
-    owner,server:mobileServer(gateway,{windows:true,tailnetHost:tailnet?.host,owner,web}),
+    owner,server:mobileServer(gateway,{windows:true,tailnetHost:tailnet?.host,owner,web,maintenance}),
     onReady() {
       connection.warm();
       warmWindowsLock();
@@ -69,9 +70,13 @@ async function windowsRuntime(web) {
 }
 
 const web=createWebProcess({windows:process.platform==='win32'});
-const {server,close,onReady,owner}=process.platform==='win32' ? await windowsRuntime(web) : await macRuntime(web);
-if (!await web.restart()) console.warn('网页服务启动失败，执行服务继续运行。');
 const supervised=process.argv.includes('--supervised') && !!process.send;
+const maintenance=supervised?managementClient(process,web):undefined;
+const {server,close,onReady,owner}=process.platform==='win32' ? await windowsRuntime(web) : await macRuntime(web);
+if (!await web.restart()){
+  if(supervised)throw Error('网页子进程启动失败。')
+  console.warn('网页服务启动失败，执行服务继续运行。')
+}
 function report(type) {
   if(supervised && process.connected)process.send({type},()=>{});
 }
@@ -107,7 +112,9 @@ async function shutdown(maintenance=false){
   }
   if(process.connected)process.disconnect();
 }
-if(supervised)process.on('message',message=>{
-  if(message?.type==='drain')void shutdown(true);
+if(supervised)process.on('message',async message=>{
+  if(message?.type!=='drain')return
+  if(!await maintenance.authorized(message.approval)){report('denied');return}
+  void shutdown(true)
 });
 for(const event of ['SIGINT','SIGTERM'])process.on(event,()=>void shutdown());

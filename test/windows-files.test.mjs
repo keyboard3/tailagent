@@ -94,7 +94,7 @@ test('Windows saves, verifies and cleans only the originating upload in an isola
   // Put the default .local path under the fixture, even when the test is run in a live checkout.
   const src = join(root, 'src');
   await mkdir(src);
-  for (const file of ['uploads.mjs', 'windows-files.mjs', 'attachment-text.mjs', 'local-image.mjs']) {
+  for (const file of ['uploads.mjs', 'windows-files.mjs', 'attachment-text.mjs', 'local-image.mjs', 'install-root.mjs']) {
     await copyFile(new URL('../src/' + file, import.meta.url), join(src, file));
   }
   const load = name => import(pathToFileURL(join(src, name + '.mjs')).href);

@@ -2,7 +2,7 @@ import {randomUUID,createHash} from 'node:crypto'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {mkdir,readFile,writeFile,unlink} from 'node:fs/promises'
-import {fileURLToPath} from 'node:url'
+import {localPath} from './install-root.mjs'
 import {identity,candidates} from './windows-browser.mjs'
 import {readWindowsIndex} from './windows-index.mjs'
 import {readWindowsHeader} from './windows-rollout.mjs'
@@ -47,7 +47,7 @@ export async function ownedRows(client,account,id,home=homedir()) {
 }
 
 export function createOwnerSession({client,account,host,lookup=ownedRows,verify=identity,projectOptions,uploadStore=createUploadStore(),
-  directory=fileURLToPath(new URL('../.local/owner-submissions/',import.meta.url)),legacy=fileURLToPath(new URL('../.local/submissions/',import.meta.url))}){
+  directory=localPath('owner-submissions'),legacy=localPath('submissions')}){
   const active=new Map(), requests=new Map(), loaded=new Set(), ambiguous=new Set()
   const ended=new Set()
   const live=createOwnerLive()

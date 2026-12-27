@@ -1,5 +1,7 @@
 # MobiDesk Relay
 
+[系统更新与故障回退](docs/updates.md) · 在本机平台菜单选择「系统更新」。需先启用独立管理器。
+
 [English](README.md) · [Windows 安装](WINDOWS.md) · [macOS 安装](#在-mac-上试用) · [演示](docs/assets/demo.gif) · [MIT 许可证](LICENSE)
 
 **滚动时，整屏留给正文。轻点正文，继续对话。**

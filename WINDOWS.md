@@ -8,6 +8,10 @@ Web 主控期间，本机回环入口和同一 Tailscale 账号下已验证的�
 
 ## Optional Windows supervisor
 
+手机端从 10443 侧栏进入 **切换平台 → 系统更新**。请先阅读[首次迁移和版本回退](docs/updates.md)。管理器接管后，可以在手机上检查 GitHub main、确认版本、等待空闲更新或重启，也可取消等待。旧进程无法通过刷新网页变成受管进程。
+
+如需登录时自动启动，在已完成构建和版本标记的安装目录运行 `./scripts/install-windows-manager.ps1 -Tailscale`。省略 `-Tailscale` 仅在本机运行。计划任务以当前交互用户的普通权限在下次登录时运行。请避免同时使用原来的手动或自启动入口。
+
 After installation and build, start one supervisor in place of `npm.cmd start`. Omit `--tailscale` for loopback only. Apply the private access restrictions below first.
 
 ```powershell
@@ -23,7 +27,7 @@ node scripts/supervisor.mjs cancel
 node scripts/supervisor.mjs stop
 ```
 
-Use `status` to check completion. Restart and stop wait for active work, handoffs and writes to finish. Use `cancel` while the request is waiting. Planned restarts close the managed child before starting a new one. A restart resets in-memory control and pairing. Recheck control and conversation history before submitting anything again. Crash recovery has a bounded retry count and does not replay messages. The supervisor does not install a Windows boot task.
+Use `status` to check completion. Restart and stop wait for active work, handoffs and writes to finish. Use `cancel` while the request is waiting. Planned restarts close the managed child before starting a new one. A restart resets in-memory control and pairing. Recheck control and conversation history before submitting anything again. Crash recovery has a bounded retry count and does not replay messages. The supervisor itself does not register a Windows task.
 
 For a one-time migration, add `--standby` to the start command while a legacy Relay still holds port 4327. The supervisor waits for that instance to exit on its own. Finishing a chat alone does not free the port. In standby, `stop` only stops the waiting supervisor.
 

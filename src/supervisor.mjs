@@ -1,13 +1,13 @@
 // The supervisor can request a drain only over the IPC channel it created.
 // It never looks up or terminates a process by port, image name or PID.
-export function supervise({launch,report,retry=3000,stable=60000,backoff=1200,limit=5}){
-  let child,phase='starting',intent='',failures=0,timer,stableTimer,finished=false
+export function supervise({launch,report,retry=3000,stable=60000,backoff=1200,limit=5,manager}){
+  let child,phase='starting',intent='',failures=0,timer,stableTimer,ackTimer,finished=false
   let finish
   const done=new Promise(resolve=>{finish=resolve})
   const state=()=>({phase,intent,failures,pid:child?.pid??null})
   function publish(next){phase=next;report(state())}
   function halt(reason){
-    clearTimeout(timer);clearTimeout(stableTimer)
+    clearTimeout(timer);clearTimeout(stableTimer);clearTimeout(ackTimer)
     finished=true;publish(reason);finish(reason)
   }
   function drain(){
@@ -15,8 +15,11 @@ export function supervise({launch,report,retry=3000,stable=60000,backoff=1200,li
     clearTimeout(timer)
     const target=child
     publish('checking')
+    // A lost response cannot establish that the old instance has stopped.
+    ackTimer=setTimeout(()=>{if(child===target&&phase==='checking')publish('blocked')},90000)
+    ackTimer.unref()
     const error=err=>{if(err&&target===child&&phase==='checking')publish('blocked')}
-    try{target.send({type:'drain'},error)}catch(e){error(e)}
+    try{target.send({type:'drain',...manager?.approval()},error)}catch(e){error(e)}
   }
   function request(command){
     if(finished||!['stop','restart','cancel'].includes(command))return false
@@ -39,14 +42,18 @@ export function supervise({launch,report,retry=3000,stable=60000,backoff=1200,li
   function start(){
     if(finished||child)return
     let current
-    try{current=child=launch()}catch{return retryLaunch()}
+    try{current=child=launch()}catch{manager?.closed(false);return retryLaunch()}
     publish('starting')
     current.on('message',packet=>{
       if(current!==child||finished)return
+      if(['denied','busy','draining','blocked'].includes(packet?.type))clearTimeout(ackTimer)
       if(packet?.type==='listening'&&phase==='starting'){
         publish('listening')
+        manager?.ready(current)
         stableTimer=setTimeout(()=>{failures=0;publish(phase)},stable)
         if(intent)drain()
+      }else if(packet?.type==='denied'&&phase==='checking'){
+        intent='';manager?.denied();publish('listening')
       }else if(packet?.type==='busy'&&phase==='checking'){
         publish('waiting')
         timer=setTimeout(drain,retry)
@@ -57,9 +64,10 @@ export function supervise({launch,report,retry=3000,stable=60000,backoff=1200,li
     // close follows exit, including failed spawns and closed stdio.
     current.once('close',code=>{
       if(child!==current)return
-      clearTimeout(timer);clearTimeout(stableTimer)
+      clearTimeout(timer);clearTimeout(stableTimer);clearTimeout(ackTimer)
       child=undefined
       const planned=phase==='draining'&&code===0
+      manager?.closed(planned&&intent==='restart')
       if(phase==='blocked'||(phase==='draining'&&!planned))return halt('failed')
       if(intent==='stop'||(planned&&!intent))return halt('stopped')
       intent=''

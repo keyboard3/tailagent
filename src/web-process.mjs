@@ -98,6 +98,20 @@ export function createWebProcess({dist=defaultDist,windows=false}={}) {
 
   return {
     restart,
+    async replace(next) {
+      if(closed||restarting)return false;
+      const old=dist;
+      dist=next;
+      try{
+        if(await restart()){
+          const page=await this.serveAsset('/','identity');
+          if(page.status===200&&String(page.body).includes('/assets/index-'))return true;
+        }
+      }catch{}
+      dist=old;
+      await restart();
+      return false;
+    },
     get pid() {return child?.pid;},
     serveAsset(path,acceptEncoding) {
       if (!ready || pending.size>=16) return unavailable;

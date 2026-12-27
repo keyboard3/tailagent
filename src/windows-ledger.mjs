@@ -1,6 +1,6 @@
 import {readFile, writeFile, unlink, lstat} from 'node:fs/promises';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {localPath} from './install-root.mjs'
 import {ensureWindowsPrivateRoot,warmWindowsFiles} from './windows-files.mjs';
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -9,7 +9,7 @@ const write={flag:'wx',mode:0o600,flush:true};
 
 // One durable per-thread barrier in addition to a permanent client ID tombstone.
 // Only an exact history match or a definite pre-dispatch rejection releases it.
-export function createWindowsLedger(root=fileURLToPath(new URL('../.local/submissions/',import.meta.url)),
+export function createWindowsLedger(root=localPath('submissions'),
   ensure=ensureWindowsPrivateRoot) {
   const file=id=>join(root,'pending-'+id);
   async function pending(id) {
