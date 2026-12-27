@@ -21,8 +21,6 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ open: [thread: string]; lock: [busy: boolean] }>()
 const text = ref(props.restore('new-text'))
-const computer = ref(false)
-const support = ref<'windows' | 'browser'>()
 const pending = ref(props.restore('new-pending'))
 const sendKeys = composerKeys()
 const pendingFiles = ref(props.restore('new-pending-files'))
@@ -105,7 +103,6 @@ async function load() {
     const result = await props.api('/projects')
     if (gone) return
     choices.value = result.projects
-    support.value = props.direct ? result.computer : undefined
     manage.value = !!result.manage
     temporary.value = result.temporary
     if (props.sources.length && !pending.value) {
@@ -169,7 +166,6 @@ async function submit() {
   emit('lock', true)
   try {
     const result = await props.api('/threads', { clientId: key, projectKey: project.value, text: text.value,
-      ...(computer.value && support.value ? { computer: true } : {}),
       ...(props.attachments.state.items.length ? { files: props.attachments.state.items.map(item => item.file) } : {}),
       ...(model.value ? { model: model.value, effort: effort.value } : {}) })
     handle(result)
@@ -178,7 +174,7 @@ async function submit() {
 }
 onMounted(() => { void load(); if (pending.value) void check() })
 onBeforeUnmount(() => { gone = true; window.clearTimeout(timer) })
-defineExpose({canReload:()=>!computer.value&&!working.value&&!loading.value&&!locked.value&&!sheet.value?.open&&
+defineExpose({canReload:()=>!working.value&&!loading.value&&!locked.value&&!sheet.value?.open&&
   props.restore('new-text')===text.value&&props.restore('new-project')===project.value&&
   props.restore('new-model')===model.value&&props.restore('new-effort')===effort.value})
 </script>
@@ -201,11 +197,6 @@ defineExpose({canReload:()=>!computer.value&&!working.value&&!loading.value&&!lo
       <p v-else-if="!loading && !choices.length && !manage">当前执行端尚无可用项目，请在电脑上添加项目或更新执行端。</p>
       <p v-else-if="current">{{ current.parent }} / {{ current.name }}</p>
       <p v-else>先选择一个工作目录</p>
-      <button v-if="support" class="computer-choice" type="button" role="switch" :aria-checked="computer"
-        :disabled="locked" @click="computer=!computer">
-        <span>电脑操作</span><span class="toggle" aria-hidden="true"></span>
-      </button>
-      <p v-if="computer" class="computer-note">本次接管期间，可用独立浏览器读取网页、点击和填写普通文本{{ support==='windows'?'，也可操作已打开的 Windows 计算器':'' }}。每步需确认，不沿用登录状态。浏览器每轮结束时关闭。</p>
       <button v-if="!loading && !choices.length" class="phone-secondary" type="button" @click="load"><RefreshCw :size="15" />刷新项目</button>
     </div>
     <div class="phone-composer-region">
@@ -280,11 +271,6 @@ defineExpose({canReload:()=>!computer.value&&!working.value&&!loading.value&&!lo
 .new-intro p,.project-list p { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; text-align: center; }
 .new-project { display: flex; gap: 9px; align-items: center; background: var(--surface); border: 1px solid var(--line); color: var(--green); padding: 12px 15px; border-radius: 16px; max-width: 100%; font-size: 14px; }
 .new-project span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.computer-choice { display:flex; align-items:center; justify-content:space-between; gap:24px; padding:10px 14px; background:var(--surface); border:1px solid var(--line); color:var(--ink); border-radius:16px; font-size:14px; min-height:44px; flex:none; }
-.toggle { display:flex; width:32px; height:20px; padding:3px; box-sizing:border-box; border-radius:12px; background:var(--muted); }
-.toggle::after { content:''; width:14px; height:14px; border-radius:50%; background:white; }
-.computer-choice[aria-checked=true] .toggle { background:var(--green); justify-content:flex-end; }
-.computer-note { max-width:320px; line-height:1.6; }
 .project-sheet { width: min(100%, 460px); max-width: 100%; max-height: 78dvh; margin: auto auto 0; padding: 0; background: var(--base); color: var(--ink); border: 0; border-radius: 24px 24px 0 0; box-shadow: var(--lift); }
 .project-sheet::backdrop { background: #07161560; }
 .project-sheet>div { padding: 10px 16px max(16px, env(safe-area-inset-bottom)); }

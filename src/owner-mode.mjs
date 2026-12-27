@@ -322,13 +322,6 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
       check(client?.alive&&session,'Web 主控已断开，请重新核对。')
     }
     checkSession()
-    // UI control is local to the owner host. A delegated device cannot grant it or approve steps.
-    const directControl=()=>!delegates.has(ctx)&&(ctx.local===true||paired(ctx)||
-      !!principalKey&&eq(principalKey,ctx.principal?.key))
-    async function confirmControl(){
-      await recheckSession()
-      check(directControl(),'请用接管此电脑的设备批准操作。',403)
-    }
     const id=/^\/threads\/([0-9a-f-]{36})$/.exec(path)?.[1]
     async function recheckSession(){
       await recheckIdentity(ctx)
@@ -348,7 +341,6 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
       }
       // Reserve the writer before awaiting identity checks, including for a second browser.
       if(data!==undefined&&path==='/threads'){
-        if(data?.computer!==undefined)check(data.computer===true&&directControl(),'仅主控设备可启用电脑操作。',403)
         if(creating)throw Object.assign(problem('上一项新建会话操作仍在确认，请勿重复提交。'),{uncertain:true})
         creating=true
         try{
@@ -361,7 +353,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
         writing.add(id)
         try{
           if(ctx.principal?.key)await recheckSession()
-          return await session.action(id,data,recheckUpload,confirmControl)
+          return await session.action(id,data,recheckUpload)
         }finally{writing.delete(id)}
       }
       if(ctx.principal?.key)await recheckSession()
@@ -375,10 +367,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
           return result
         }
         if(path==='/threads')return await session.list(workspace(ctx)||delegated(ctx))
-        if(path==='/projects'){
-          const projects=await session.projects()
-          return directControl()&&session.computer?{...projects,computer:session.computer}:projects
-        }
+        if(path==='/projects')return await session.projects()
         const creation=path.startsWith('/creations/')?path.slice('/creations/'.length):''
         if(uuid.test(creation))return await session.creation(creation)
         if(path==='/models')return await session.models()

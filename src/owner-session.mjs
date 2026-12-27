@@ -8,7 +8,6 @@ import {readWindowsIndex} from './windows-index.mjs'
 import {readWindowsHeader} from './windows-rollout.mjs'
 import {publicTurn,threadSummary} from './gateway.mjs'
 import {createBrowserTools} from './browser-tools.mjs'
-import {ownerControl} from './owner-control.mjs'
 import {orderedRows,setOwnerPin} from './owner-pins.mjs'
 import {completedActivity} from './owner-activity.mjs'
 import {createOwnerLive} from './owner-live.mjs'
@@ -49,7 +48,7 @@ export async function ownedRows(client,account,id,home=homedir()) {
   return accepted
 }
 
-export function createOwnerSession({client,account,host,lookup=ownedRows,verify=identity,projectOptions,uploadStore=createUploadStore(),control=ownerControl(host.platform),
+export function createOwnerSession({client,account,host,lookup=ownedRows,verify=identity,projectOptions,uploadStore=createUploadStore(),
   directory=localPath('owner-submissions'),legacy=localPath('submissions')}){
   const active=new OwnerTurns(), requests=new Map(), loaded=new Set(), ambiguous=new Set()
   const {ended}=active
@@ -201,7 +200,6 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
     await authorize()
     const unreadReply=shared&&active.unread(id)
     return {turns,...(shared?{activityRevision:active.revision}:{}),...(unreadReply?{unreadReply}:{}),
-      ...(control.enabled.has(id)?{computer:true}:{}),
       settings:{model:s.info.model??null,reasoningEffort:s.info.reasoningEffort??null},
       activeId:active.get(id)??null,requests:[...requests.values()].filter(v=>v.threadId===id).map(v=>v.view),
       blocked:s.blocked||undefined,uncertain:s.unresolved}
@@ -226,7 +224,6 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
     if(method==='turn/completed'&&turn?.id&&done.has(turn.status)){
       const current=active.get(id)===turn.id
       active.complete(id,turn)
-      control.end(id,turn.id)
       if(current){
         const unread=active.unread(id)
         if(unread&&unread.turnId!==turn.id)newerTurns.set(id,turn.id)
@@ -234,35 +231,14 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
       }
       for(const [k,r] of requests)if(r.threadId===id&&r.turnId===turn.id){requests.delete(k);r.reject(problem('任务已结束。'))}
     }
-    if(method==='thread/closed'){
-      control.end(id)
-      control.enabled.delete(id)
-      for(const [key,q] of requests)if(q.threadId===id&&q.step){
-        requests.delete(key);q.reject(problem('电脑操作已取消。'))
-      }
-      const turnId=active.get(id)
-      if(turnId)void meta(id).then(info=>{
-        if(active.get(id)===turnId&&info?.id===id&&['idle','notLoaded'].includes(info.status?.type)){
-          active.delete(id)
-          loaded.delete(id)
-          for(const [key,q] of requests)if(q.threadId===id){requests.delete(key);q.reject(problem('会话已关闭。'))}
-        }
-      }).catch(()=>{})
-      if(!active.has(id))loaded.delete(id)
-    }
+    if(method==='thread/closed'&&!active.has(id))loaded.delete(id)
   }
   function onRequest(method,p){
     const threadId=p?.threadId,turnId=p?.turnId
     requireOk(loaded.has(threadId)&&turnId&&active.get(threadId)===turnId,'无法确认请求来源。')
     const id=randomUUID()
     const view={id,kind:'approval',title:'',detail:''}
-    let step
-    if(method==='item/tool/call'){
-      step=control.plan(p)
-      view.computer=true
-      view.title='允许这一次电脑操作？'
-      view.detail=step.detail
-    }else if(method==='item/commandExecution/requestApproval'){
+    if(method==='item/commandExecution/requestApproval'){
       requireOk(!p.additionalPermissions&&!p.networkApprovalContext&&typeof p.cwd==='string'&&p.cwd.length,'此授权需要在电脑上核对。')
       requireOk(typeof p.command==='string'&&p.command.length>0&&p.command.length<=16000,'无法展示完整命令。')
       view.title='允许这次命令执行？'
@@ -277,30 +253,15 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
         options:(q.options??[]).map(o=>({label:o.label,description:o.description}))}))
     }else throw problem('暂不支持这类请求。')
     return new Promise((resolve,reject)=>{
-      requests.set(id,{view,threadId,turnId,resolve,reject,step})
+      requests.set(id,{view,threadId,turnId,resolve,reject})
       live.refresh(threadId)
     })
   }
-  async function answer(id,data,confirmControl){
+  function answer(id,data){
     const q=requests.get(data.requestId)
     requireOk(q&&q.threadId===id&&q.turnId===data.turnId&&active.get(id)===data.turnId,'请求已失效。')
     let result
-    if(q.step){
-      requireOk(typeof data.accept==='boolean'&&typeof confirmControl==='function','仅主控设备可确认电脑操作。')
-      const check=async()=>{
-        await confirmControl()
-        await authorize()
-        const writers=await host.owners(id)
-        requireOk(writers.length===1&&writers[0]===client.pid&&loaded.has(id)&&active.get(id)===q.turnId&&
-          control.enabled.has(id),'电脑操作授权已失效。')
-      }
-      await check()
-      requireOk(requests.get(data.requestId)===q,'请求已失效。')
-      requests.delete(q.view.id)
-      live.refresh(id)
-      q.resolve(q.step.run(data.accept,check))
-      return {state:'accepted'}
-    }else if(q.view.kind==='approval'){
+    if(q.view.kind==='approval'){
       requireOk(typeof data.accept==='boolean','请选择同意或拒绝。')
       result={decision:data.accept?'accept':'decline'}
     }else{
@@ -330,7 +291,7 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
     const writer=await host.owners(id)
     requireOk(loaded.has(id)&&writer.length===1&&writer[0]===client.pid,'无法确认 Web 主控，已暂停写入。')
   }
-  async function action(id,data,recheck,confirmControl){
+  async function action(id,data,recheck){
     await authorize()
     requireOk(!creating.has(id),'新会话仍在创建，请稍候。')
     validateOwnerFiles(data.files)
@@ -343,12 +304,8 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
       requireOk(current&&current===data.turnId,'执行轮次已变化，请核对后再操作。')
       const pids=await host.owners(id)
       requireOk(pids.length===1&&pids[0]===client.pid,'当前会话的控制权已变化。')
-      if(kind==='answer')return answer(id,data,confirmControl)
+      if(kind==='answer')return answer(id,data)
       if(kind==='interrupt'){
-        control.stop(id,current)
-        for(const [key,q] of requests)if(q.threadId===id&&q.turnId===current&&q.step){
-          requests.delete(key);q.reject(problem('电脑操作已停止。'))
-        }
         await rpc('turn/interrupt',{threadId:id,turnId:current})
         return {state:'requested',turnId:current}
       }
@@ -431,7 +388,6 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
     requireOk(!active.size&&!requests.size,'仍有任务运行。')
   }
   function dispose(){
-    control.dispose()
     live.dispose()
     active.dispose()
     newerTurns.clear()
@@ -440,13 +396,12 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
   }
   const accountInfo=()=>ownerAccount({client,account,authorize})
   const {create,creation,projects,creating,manageProject,isScratch}=ownerCreation({client,host,authorize,lookup,account,directory,models,projectOptions,
-    loaded,active,ended,ambiguous,rowFor,reserveFirst:reserve,uploadStore,control,
+    loaded,active,ended,ambiguous,rowFor,reserveFirst:reserve,uploadStore,
     async clearFirst(id,key){
       const value=await readFile(pendingFile(id),'utf8').catch(()=>null)
       if(value===key)await unlink(pendingFile(id)).catch(()=>{})
     }})
   return {create,creation,projects,manageProject,list,detail,markRead,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active,
-    computer:host.platform==='win32'?'windows':'browser',
     browserTools:createBrowserTools(client,loaded,authorize),
     get activityRevision(){return active.revision}}
 }

@@ -5,7 +5,6 @@ import {join} from 'node:path'
 import {mkdtemp,realpath,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {createOwnerSession} from '../src/owner-session.mjs'
-import {ownerControl} from '../src/owner-control.mjs'
 
 async function fixture(t,platform='win32'){
   const cwd=await mkdtemp(join(await realpath(tmpdir()),'owner-first-'))
@@ -18,8 +17,7 @@ async function fixture(t,platform='win32'){
   const client={pid:7,alive:true,async request(method,p){
     if(method==='thread/start'){
       ++state.attempts
-      if(state.tools)assert.deepEqual(p.dynamicTools,state.tools)
-      assert.deepEqual(p,{cwd,projectId:row.projectId,ephemeral:false,...(state.tools?{dynamicTools:state.tools}:{})})
+      assert.deepEqual(p,{cwd,projectId:row.projectId,ephemeral:false})
       if(state.change)state.account={...account,userId:'changed'}
       return {thread:created}
     }
@@ -30,8 +28,6 @@ async function fixture(t,platform='win32'){
       if(state.lost)throw Object.assign(Error('reply lost'),{dispatched:true})
       return {turn:{id:turnId}}
     }
-    if(method==='thread/read')return {thread:created}
-    if(method==='thread/queue/list')return {data:[]}
     if(method==='thread/turns/list')return {data:state.sent?[{id:turnId,items:[{type:'userMessage',clientId:state.sent}]}]:[]}
     throw Error(method)
   }}
@@ -45,38 +41,6 @@ async function fixture(t,platform='win32'){
   const body={clientId:randomUUID(),text:'第一条',projectKey:projects[0].key}
   return {session,state,body,options,created}
 }
-
-test('computer calls require a direct, current approval and can only run once',async t=>{
-  const {body,state,options}=await fixture(t)
-  const presses=[]
-  const control=ownerControl('win32',{press:async key=>{presses.push(key);return {value:'seven',identity:'one'}}})
-  state.tools=control.tools
-  const session=createOwnerSession({...options,control})
-  t.after(()=>session.dispose())
-  const {threadId,turnId}=await session.create({...body,computer:true})
-  const params={threadId,turnId,callId:'press',namespace:null,tool:'mobidesk_calculator',arguments:{key:'7'}}
-  const request=()=>session.onRequest('item/tool/call',params)
-  const response=request()
-  const view=await session.detail(threadId)
-  assert.equal(view.computer,true)
-  assert.match(view.requests[0].detail,/按键 7/)
-  const data={action:'answer',requestId:view.requests[0].id,turnId,accept:true}
-  await assert.rejects(session.action(threadId,data))
-  await assert.rejects(session.action(threadId,data,null,async()=>{throw Error('revoked')}))
-  assert.deepEqual(presses,[])
-  await session.action(threadId,data,null,async()=>{})
-  assert.equal((await response).contentItems[0].text,'seven')
-  await assert.rejects(session.action(threadId,data,null,async()=>{}))
-  assert.throws(request)
-  params.callId='press2'
-  const refused=request()
-  const next=(await session.detail(threadId)).requests[0]
-  await session.action(threadId,{...data,requestId:next.id,accept:false},null,async()=>{})
-  assert.equal((await refused).success,false)
-  assert.deepEqual(presses,['7'])
-  session.event('turn/completed',{threadId,turn:{id:turnId,status:'completed'}})
-  assert.throws(request)
-})
 
 for(const platform of ['win32','darwin'])test(platform+' first send uses a known working directory and cannot be replayed',async t=>{
   const {session,body,state,options,created}=await fixture(t,platform)

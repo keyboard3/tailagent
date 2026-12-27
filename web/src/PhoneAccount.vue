@@ -19,7 +19,6 @@ const props = defineProps<{
   api: (path: string, body?: Record<string, unknown>) => Promise<unknown>
   visible: boolean
   thread?: string
-  computer?: boolean
   host?: string
   lastSend?: { total: number; relay?: number; first?: number }
 }>()
@@ -41,7 +40,7 @@ async function inspectTools(){
     const result=await props.api('/threads/'+encodeURIComponent(props.thread)+'/browser-tools') as {state:string;count:number}
     if(id!==probe)return
     tools.value=result.state==='available'?'发现 '+result.count+' 个浏览器工具。尚未验证登录状态和页面访问权限。':
-      result.state==='missing'?'当前会话没有报告可操作浏览器的 MCP 工具。':'当前执行端尚无法确认该会话的工具。'
+      result.state==='missing'?'当前会话没有报告可操作浏览器的 MCP 工具。':'暂时无法确认当前会话的 MCP 工具。'
   }catch{if(id===probe)tools.value='无法检查，请确认目标电脑已更新并已加载此会话。'}
 }
 let request = 0
@@ -148,11 +147,11 @@ onBeforeUnmount(() => { ++request })
         </dl>
 
         <section aria-label="浏览器工具">
-          <p v-if="computer" class="usage-note">本会话已启用独立电脑操作。每步需批准，浏览器在本轮结束时关闭。下方仅检查额外的 MCP 工具。</p>
           <div class="usage-header"><h3>{{ host }} · 浏览器工具</h3>
             <button v-if="thread" type="button" class="account-refresh" :disabled="tools==='正在检查…'" @click="inspectTools">检查当前会话</button>
           </div>
-          <p class="usage-note" role="status">{{ tools || (thread?'只检查此会话已加载的工具，不操作浏览器。':'请先打开一个 Codex 会话。') }}</p>
+          <p class="usage-note">这里只检查 Codex 已加载的 MCP 工具，无法确认原生 Computer Use 是否已连接。</p>
+          <p v-if="tools || !thread" class="usage-note" role="status">{{ tools || '请先打开一个 Codex 会话。' }}</p>
         </section>
         <details v-if="lastSend" class="usage-note send-times">
           <summary>上次发送耗时 · {{ lastSend.total }} 毫秒</summary>
