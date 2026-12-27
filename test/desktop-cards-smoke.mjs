@@ -60,7 +60,7 @@ try {
   await page.locator('.quick-agree').first().evaluate(el => { el.click(); el.click() })
   await page.getByText('测试完成', { exact: true }).waitFor()
   const pixels = locator => locator.evaluate(el => parseFloat(getComputedStyle(el).fontSize))
-  assert.equal(await pixels(page.locator('.progress-message .markdown p').first()), 13)
+  assert.equal(await pixels(page.locator('.progress-message .markdown p').first()), 15)
   assert.equal(await pixels(page.locator('.user-message .user-bubble').last()), 15)
   assert.equal(await pixels(page.getByText('测试完成', { exact: true })), 15)
   assert.equal(sent.length, 2)

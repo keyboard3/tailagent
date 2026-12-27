@@ -11,8 +11,8 @@ import PhoneWorkspace from './PhoneWorkspace.vue'
 import RemoteLibrary from './RemoteLibrary.vue'
 import type { Device } from './devices'
 import { takeWorkspaceResume, useWorkspaceUpdates } from './updates'
-const props=defineProps<{device?:Device;initialPlatform?:Platform}>()
-const emit=defineEmits<{devices:[];home:[];restricted:[value:boolean]}>()
+const props=defineProps<{device?:Device;initialPlatform?:Platform;handoffThread?:string}>()
+const emit=defineEmits<{devices:[];home:[];restricted:[value:boolean];selection:[id:string];control:[]}>()
 const device=props.device
 const resume=ref(takeWorkspaceResume(device?.id||''))
 const justUpdated=ref(!!resume.value)
@@ -53,7 +53,7 @@ const busy=ref(false)
 const error=ref('')
 const disconnected=ref(false)
 const notice=ref('')
-const initialId=ref<string>()
+const initialId=ref<string|undefined>(device?props.handoffThread:undefined)
 const initialNew=ref(false)
 const phoneSelected=ref<string>()
 const desktopReturn=ref<{ threadId?:string; scope?:string }>()
@@ -266,7 +266,7 @@ async function refresh(force=false){
     // Preserve a confirmed takeover destination through a reload of the waiting page.
     const intentKey='mobidesk:owner:handoff'+(device?':'+device.id:'')
     try{
-      if(fresh.mode==='waiting'&&fresh.paired){
+      if(fresh.mode==='waiting'&&(fresh.paired||fresh.delegated&&fresh.role==='control')){
         if(!state.value){
           const saved=JSON.parse(sessionStorage.getItem(intentKey)||'null')
           if(saved?.generation===fresh.generation){
@@ -357,8 +357,9 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
   <PlatformWorkspace v-else-if="platform !== 'codex' && platformScope && state?.platforms" :key="platform + platformScope"
     :name="platform" :scope="platformScope" :api="api" :resume="resume" :remote="!!device" />
   <RemoteLibrary v-else-if="device&&state&&(state.mode==='desktop'||state.role==='read')" :key="state.generation" :name="device.name"
-    :api="api" :initial-thread="remoteThread" :control="state.role==='control'" :resume="resume"
-    :scope="namespace(state.scope||state.generation)" @take="openDialog" @home="emit('home')"/>
+    :api="api" :initial-thread="remoteThread||initialId" :control="state.role==='control'" :resume="resume"
+    :scope="namespace(state.scope||state.generation)" @take="open" @home="emit('home')"
+    @selection="id=>{initialId=id||undefined;emit('selection',id)}" @control="emit('control')"/>
   <PhoneWorkspace v-else-if="state?.scope && canEnterWorkspace(state)" :key="state.generation+':'+state.scope" :generation="state.generation" :host="label" :scope="namespace(state.scope)" :base="base"
     :activity-revision="state.activityRevision" :initial-id="initialNew ? undefined : initialId" :initial-new="initialNew" :busy="busy||disconnected||state.changing" :api="api" :resume="resume"
     @refresh="refresh()" @selected="id => phoneSelected = id || undefined" @release="openRelease" />

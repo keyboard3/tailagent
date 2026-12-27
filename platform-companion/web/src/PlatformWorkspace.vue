@@ -737,6 +737,10 @@ onBeforeUnmount(()=>{
 .phase,.tool { display:flex; align-items:center; gap:8px; line-height:1.9; }
 .phase span,.tool span { margin-left:auto; }
 .tool,.watching { color:var(--muted); font-size:12px; }
+@media (width > 700px) {
+  .progress { font-size:15px; }
+  .progress .tool { font-size:14px; }
+}
 .watching { white-space:nowrap; padding:10px 8px; }
 .external p, .external small, .external .ext-disconnect { color: var(--muted); font-size: 13px; line-height: 1.6; }
 .external .ext-help { font-size: 12px; margin: 0 4px 14px; }

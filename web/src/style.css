@@ -193,6 +193,10 @@ svg { flex-shrink: 0; }
 .progress-message { margin-left: 41px; }
 .progress-message { color: #405b4c; padding: 2px 0 2px 13px; border-left: 2px solid #a0bbab; }
 .progress-message .markdown, .phone-message--progress .markdown { font-size: 13px; line-height: 1.6; }
+@media (width > 700px) {
+  .progress-message .message-byline { font-size: 14px; }
+  .progress-message .markdown, .phone-message--progress .markdown { font-size: 15px; }
+}
 .markdown { font-size: 15px; line-height: 1.73; overflow-wrap: anywhere; }
 .markdown > :first-child { margin-top: 0; }
 .markdown > :last-child { margin-bottom: 0; }

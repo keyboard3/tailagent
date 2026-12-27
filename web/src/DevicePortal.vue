@@ -18,6 +18,8 @@ const peers=ref<Device[]>([])
 const busy=ref(false)
 const message=ref('')
 const selected=ref<string>()
+const readThread=ref('')
+const handoffThread=ref('')
 const directConnect=ref<boolean>()
 const remembered='mobidesk:current-device'
 if(deviceEntry&&windows){
@@ -30,8 +32,11 @@ if(deviceEntry&&windows){
   }catch{}
 }
 function switchTo(p?:Device,platform?:Platform,alias='',row?:ActivityRow){
+  const upgrading=p&&current.value?.id===p.id&&current.value.role==='read'&&p.role==='control'
+  handoffThread.value=upgrading?readThread.value:''
+  readThread.value=''
   panel.value?.close()
-  initial.value=platform
+  initial.value=handoffThread.value?'codex':platform
   changeDevice(p?.id||'',p?.name||'Windows')
   aim(alias)
   if(row)aimThread(row.platform,row.scope,row.id)
@@ -81,6 +86,10 @@ function open(){
   panel.value?.showModal()
   void run(refresh)
 }
+function requestControl(){
+  open()
+  selected.value=current.value?.id
+}
 function canConnect(p:Device){
   return windows&&directConnect.value===true&&!restricted.value&&p.online
 }
@@ -124,7 +133,9 @@ async function jump(id:string,platform:Platform,alias:string,row?:ActivityRow){
 if(deviceEntry)provide(deviceKey,{current,restricted,open,jump})
 </script>
 <template>
-  <OwnerShell :key="(current ? current.id+':'+current.role : 'local')+':'+jumpVersion" :device="current" :initial-platform="initial" @restricted="restricted=$event" @devices="open" @home="switchTo()" />
+  <OwnerShell :key="(current ? current.id+':'+current.role : 'local')+':'+jumpVersion" :device="current" :initial-platform="initial"
+    :handoff-thread="handoffThread" @selection="readThread=$event" @control="requestControl"
+    @restricted="restricted=$event" @devices="open" @home="switchTo()" />
   <dialog ref="panel" class="devices" aria-label="设备管理" @close="reset" @cancel="busy&&$event.preventDefault()" @click.self="!busy&&panel?.close()">
     <div>
       <header><strong>设备管理</strong><button aria-label="刷新设备" :disabled="busy" @click="run(refresh)"><RefreshCw :size="17"/></button><button aria-label="关闭设备管理" :disabled="busy" @click="panel?.close()"><X :size="19"/></button></header>

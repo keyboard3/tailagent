@@ -61,6 +61,11 @@ const label = computed(() => {
 .activity-label { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--green); }
 .paused .activity-label { color: var(--phone-alert); }
 time { font-variant-numeric: tabular-nums; margin-inline-start: auto; }
+@media (width > 700px) {
+  .phone-activity { font-size: 14px; line-height: 23px; }
+  .activity-label { font-size: 15px; }
+  .activity-label svg { width: 17px; height: 17px; }
+}
 @media (prefers-reduced-motion: no-preference) {
   .phone-activity:not(.paused) svg { animation: breathe 1.6s ease-in-out infinite; }
 }

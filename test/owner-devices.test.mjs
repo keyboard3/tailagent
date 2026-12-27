@@ -197,6 +197,7 @@ test('two relays: independent control, model, actions, live events and revocatio
   const delegated=(await via('/status')).data
   assert.equal(delegated.role,'control')
   assert.equal(delegated.workspace,false)
+  assert.equal((await via('/threads',{computer:true})).code,403)
   assert.equal((await via('/threads')).data.threads[0].title,'MacBook 会话')
   assert.equal((await win.call('/threads')).data.threads[0].title,'Windows 会话')
   assert.deepEqual((await via('/platforms')).data.installed,['hermes'])

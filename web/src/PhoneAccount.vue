@@ -19,6 +19,7 @@ const props = defineProps<{
   api: (path: string, body?: Record<string, unknown>) => Promise<unknown>
   visible: boolean
   thread?: string
+  computer?: boolean
   host?: string
   lastSend?: { total: number; relay?: number; first?: number }
 }>()
@@ -147,6 +148,7 @@ onBeforeUnmount(() => { ++request })
         </dl>
 
         <section aria-label="浏览器工具">
+          <p v-if="computer" class="usage-note">本会话已启用独立电脑操作。每步需批准，浏览器在本轮结束时关闭。下方仅检查额外的 MCP 工具。</p>
           <div class="usage-header"><h3>{{ host }} · 浏览器工具</h3>
             <button v-if="thread" type="button" class="account-refresh" :disabled="tools==='正在检查…'" @click="inspectTools">检查当前会话</button>
           </div>

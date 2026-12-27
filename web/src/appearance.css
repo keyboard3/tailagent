@@ -130,6 +130,15 @@
 .question-replies dt { font-size: 12px; color: var(--muted); padding-left: 7px; }
 .question-replies dd { margin-top: 3px; }
 .question-replies dd + dt { margin-top: 9px; }
+@media (width > 700px) {
+  :root :is(.phone-message--user, .user-message) .question-replies {
+    font-size: 15px;
+    line-height: 1.55;
+    padding: 9px 13px;
+  }
+  .question-replies dt { font-size: 14px; padding-left: 9px; }
+  .question-replies dd { margin-top: 6px; font-weight: 500; }
+}
 .progress-message { margin-left: 0; border: 0; padding-inline: 0; }
 .phone-message--user .phone-user-bubble { max-width: min(90%, 610px); }
 

@@ -10,7 +10,7 @@ import QuickSwitch from './QuickSwitch.vue'
 const props=defineProps<{name:string;control:boolean;scope:string;resume?:WorkspaceResume;initialThread?:string;api:(path:string)=>Promise<any>}>()
 const library=ref<HTMLElement>()
 const resumed=props.resume?.view==='read'&&props.resume.scope===props.scope?props.resume:undefined
-defineEmits<{take:[];home:[]}>()
+const emit=defineEmits<{take:[id?:string];home:[];selection:[id:string];control:[]}>()
 const rows=ref<Thread[]>([]),turns=ref<Turn[]>([])
 const selected=ref(''),error=ref(''),loading=ref(false)
 type Section = { key: string; title: string; path?: string; rows: Thread[] }
@@ -42,6 +42,7 @@ async function load(id='',quiet=false){
   const n=++seq
   if(id!==selected.value)turns.value=[]
   selected.value=id
+  if(!quiet)emit('selection',id)
   if(!quiet)loading.value=true
   try{
     const value=await props.api('/threads'+(id?'/'+encodeURIComponent(id):''))
@@ -79,7 +80,8 @@ onBeforeUnmount(()=>{++seq;clearInterval(timer)})
     <div class="info">
       <span v-if="control">电脑主控 · 接管后可以发送消息</span>
       <span v-else>只读授权 · 可查看 Codex 会话文字</span>
-      <button v-if="control" @click="$emit('take')">接管 Mac</button>
+      <button v-if="control" @click="emit('take',selected||undefined)">接管 Mac</button>
+      <button v-else @click="emit('control')">允许控制</button>
     </div>
     <div ref="library" class="library">
       <p v-if="error" role="alert">{{error}}</p>

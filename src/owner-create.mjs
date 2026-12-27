@@ -16,7 +16,7 @@ const pathKey=value=>{
   return process.platform==='win32'?path.toLowerCase():path
 }
 
-export function ownerCreation({client,host,authorize,lookup,account,directory,models,loaded,active,ended,ambiguous,rowFor,reserveFirst,clearFirst,projectOptions,uploadStore}){
+export function ownerCreation({client,host,authorize,lookup,account,directory,models,loaded,active,ended,ambiguous,rowFor,reserveFirst,clearFirst,projectOptions,uploadStore,control}){
   const manager=projectManager({client,authorize,alone,account,...projectOptions})
   let managing=false
   const root=join(directory,'creations',digest([account.userId,account.accountId,account.sessionId]))
@@ -119,6 +119,7 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       await alone()
       // Never accept a filesystem path, provider, approval or sandbox override from the phone.
       const {thread}=await client.request('thread/start',{cwd,ephemeral:false,...(projectId?{projectId}:{}),
+        ...(data.computer===true?{dynamicTools:control.tools}:{}),
         ...(model?{model,config:{model_reasoning_effort:effort}}:{})})
       valid(uuid.test(thread?.id)&&thread.ephemeral===false&&!thread.parentThreadId&&thread.status?.type==='idle'&&
         !thread.attachedToThreadId&&!thread.turns?.length&&pathKey(thread.cwd)===pathKey(cwd)&&
@@ -126,6 +127,7 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       id=thread.id
       creating.add(id)
       loaded.add(id)
+      if(data.computer===true)control.enabled.add(id)
       await write(key,'thread',id)
       async function checkWriter(){
         const pids=await host.owners(id)

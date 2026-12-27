@@ -46,7 +46,11 @@ export async function fixture(){
       receipts:async()=>true,releaseReadiness:{timeoutMs:100,intervalMs:5},
       makeSession:()=>({active:new Map(),loaded:new Set(),list,detail,models:async()=>({models:[]}),
         accountInfo:async()=>({}),dispose(){},canRelease:async()=>{},
-        async action(id,data){local.actions.push({id,...data});return {state:'accepted'}},
+        async action(id,data){
+          local.actions.push({id,...data})
+          if(local.echo&&data.action==='send')local.messages=[{kind:'user',id:'echo',text:data.text,clientId:data.clientId}]
+          return {state:'accepted'}
+        },
         async listen(id,res,check){
           await check()
           res.writeHead(200,{'Content-Type':'application/x-ndjson'})

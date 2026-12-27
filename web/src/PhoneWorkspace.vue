@@ -40,6 +40,7 @@ type Question = {
   options?: { label: string; description?: string }[]
 }
 type PhoneRequest = {
+  computer?: boolean
   id: string
   kind: 'approval' | 'question'
   title: string
@@ -47,6 +48,7 @@ type PhoneRequest = {
   questions?: Question[]
 }
 type Detail = {
+  computer?: boolean
   turns: Turn[]
   settings: ThreadSettings
   activityRevision?: number
@@ -912,7 +914,7 @@ onBeforeUnmount(() => {
           </button>
         </section>
       </nav>
-      <PhoneAccount :last-send="lastSend" :api="api" :visible="!isNarrow || drawerOpen" :thread="selectedId" :host="host">
+      <PhoneAccount :last-send="lastSend" :api="api" :visible="!isNarrow || drawerOpen" :thread="selectedId" :computer="detail?.computer" :host="host">
         <QuickSwitch :items="threads" :current="selectedId" :previous="previousId" :storage="storageKey('quick')"
           :ready="!!detail" :disabled="busy || !!action || checking || !!listError" @select="select" />
       </PhoneAccount>
@@ -992,9 +994,11 @@ onBeforeUnmount(() => {
               <article v-for="request in liveRequests" :key="request.id" class="phone-request">
                 <p class="phone-request-type">{{ request.kind === 'approval' ? '需要审批' : '需要回答' }}</p>
                 <h2>{{ request.title }}</h2>
-                <MessageBody v-if="request.detail" :text="request.detail" />
+                <p v-if="request.computer" style="white-space:pre-wrap;overflow-wrap:anywhere">{{ request.detail }}</p>
+                <MessageBody v-else-if="request.detail" :text="request.detail" />
                 <template v-if="request.kind === 'approval'">
-                  <div class="phone-request-actions">
+                  <p v-if="request.computer && !direct">请在主控设备确认这次电脑操作。</p>
+                  <div v-else class="phone-request-actions">
                     <button class="phone-secondary" type="button" :disabled="!writeAllowed" @click="respond(request, false)">拒绝</button>
                     <button class="phone-primary" type="button" :disabled="!writeAllowed" @click="respond(request, true)">批准</button>
                   </div>

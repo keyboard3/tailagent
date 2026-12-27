@@ -3,7 +3,7 @@ import {chromium} from 'playwright'
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {join} from 'node:path'
-import {fixture} from './device-fixture.mjs'
+import {fixture,thread} from './device-fixture.mjs'
 import {checkReports} from './hermes-reports.mjs'
 
 const f=await fixture()
@@ -11,7 +11,8 @@ const browser=await chromium.launch({channel:'msedge',headless:true})
 try{
   const {win,mac}=f
   await win.take()
-  await mac.take()
+  const desktop=process.argv.includes('--desktop')
+  if(!desktop)await mac.take()
   // The phone enters the same-account workspace without the browser that took control.
   win.cookie=''
   mac.cookie=''
@@ -51,10 +52,10 @@ try{
       await r.fulfill({json:answer.data,status:answer.code})
     })
     await page.goto(local.origin)
-    await page.locator('.phone-thread').first().waitFor()
+    if(local!==mac||!desktop)await page.locator('.phone-thread').first().waitFor()
     return page
   }
-  const w=await open(win),m=await open(mac)
+  const w=await open(win)
   const button=(p,name)=>p.getByRole('button',{name,exact:true})
   const menu=async(p,name)=>{await button(p,'切换平台').tap();await button(p,name).tap()}
   const draft=w.getByLabel('会话草稿')
@@ -89,15 +90,29 @@ try{
   assert.equal(await w.locator('textarea').count(),0)
   assert.equal(await button(w,'接管 Mac').count(),0)
 
-  await menu(w,'设备管理')
-  await button(w,'允许控制').tap()
+  await w.locator('.remote .info button').tap()
   await w.getByText('查看会话、发送消息、更改模型、处理审批和管理项目',{exact:true}).waitFor()
   assert.deepEqual(deviceCalls,[{local:'Windows',path:'/api/owner/devices/connect',body:{id:mac.id,role:'read'}}])
   await button(w,'确认控制授权').tap()
-  await w.locator('.phone-thread').filter({hasText:'MacBook 会话'}).tap()
+  if(desktop){
+    await w.locator('.library').getByText('MacBook 正文',{exact:true}).waitFor()
+    await button(w,'接管 Mac').tap()
+    await button(w,'接管电脑').tap()
+  }
   await w.getByText('MacBook 正文',{exact:true}).waitFor()
+  await draft.waitFor()
+  const m=await open(mac)
   assert.equal(await draft.inputValue(),'')
   assert.equal(await button(w,'添加附件').count(),0)
+  mac.echo=true
+  await draft.fill('跨设备发送测试')
+  await button(w,'发送消息').tap()
+  await w.locator('.phone-message--user:not(.phone-local)').getByText('跨设备发送测试',{exact:true}).waitFor()
+  assert.equal(mac.actions.length,1)
+  assert.equal(mac.actions[0].id,thread)
+  assert.equal(mac.actions[0].action,'send')
+  assert.equal(mac.actions[0].text,'跨设备发送测试')
+  assert.equal(await draft.inputValue(),'')
   await draft.fill('Mac 草稿')
   await quick('Windows 会话')
   await w.getByText('Windows 正文',{exact:true}).waitFor()
@@ -138,7 +153,7 @@ try{
     {local:'Windows',path:'/api/owner/devices/connect',body:{id:mac.id,role:'read'}}
   ])
   assert.deepEqual(win.actions,[])
-  assert.deepEqual(mac.actions,[])
+  assert.equal(mac.actions.length,1)
   assert.deepEqual(errors,[])
   console.log('PASS mobile direct read access, explicit control, isolated drafts, quick switch, Mac Hermes, revoke and return')
 }finally{

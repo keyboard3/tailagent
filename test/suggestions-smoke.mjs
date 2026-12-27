@@ -25,7 +25,7 @@ async function scene(answer, desktop = false, live = false) {
   const calls = []
   const turn = { id: randomUUID(), status: 'completed', items: [
     { id: 'prior', kind: 'user', text: '普通用户消息' },
-    { id: 'answer', kind: 'user', text: '', replies: [{ key: 'prev', question: '之前的选择？', answer: '保留全部项目' }] },
+    { id: 'answer', kind: 'user', text: '', replies: [{ key: 'prev', question: 'PC 进度文字目前多为 12–13px。我建议调到 14–15px，手机保持原样。按 AGENTS.md，这项新增的外部仓库改动是否随本轮一起测试、推送和部署？', answer: '一起调整并部署' }] },
     ...(answer.text?.startsWith('正文大小') ? [{id:'note',kind:'progress',text:'同步本次进度'}] : []),
     { id: 'msg', kind: 'answer', text: '', ...answer },
   ] }
@@ -74,7 +74,11 @@ async function scene(answer, desktop = false, live = false) {
   const measure = async locator => locator.evaluate(el => parseFloat(getComputedStyle(el).fontSize))
   const sizes = [await measure(group.locator('.question-replies dd')), await measure(group.getByText('普通用户消息'))]
   console.log(desktop ? 'desktop' : 'mobile', 'selected/normal text', sizes)
-  assert.deepEqual(sizes, [13, desktop ? 15 : 14])
+  assert.deepEqual(sizes, desktop ? [15, 15] : [13, 14])
+  assert.equal(await measure(group.locator('.question-replies dt')), desktop ? 14 : 12)
+  if (desktop && answer.text?.startsWith('正文大小') && process.env.MOBIDESK_REPLY_PREVIEW) {
+    await group.locator('.question-replies').screenshot({path:process.env.MOBIDESK_REPLY_PREVIEW})
+  }
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false)
   const check = async text => {
     await page.getByText('已收到选择', { exact: true }).waitFor()
@@ -179,7 +183,7 @@ try {
     await scope.locator('svg text').first().waitFor()
     await page.locator('.phone-progress-note summary').click()
     const progress = await page.locator('.phone-progress-note .markdown p').evaluate(el=>getComputedStyle(el).fontSize)
-    assert.equal(progress,'13px')
+    assert.equal(progress,desktop?'15px':'13px')
     console.log('progress',progress)
     const sizes = await scope.evaluate(root => {
       const size = s => parseFloat(getComputedStyle(root.querySelector(s)).fontSize)
