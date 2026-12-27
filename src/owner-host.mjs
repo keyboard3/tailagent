@@ -4,6 +4,8 @@ import { access, lstat, realpath } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { posix, win32 } from 'node:path';
 import { promisify } from 'node:util';
+import { macWriterScope } from './mac-writer-scope.mjs';
+import { recheckMacIdle } from './owner-idle.mjs';
 import { queryWindowsLock } from './windows-lock.mjs';
 import { checkWorker } from './windows-check-worker.mjs';
 import {
@@ -284,11 +286,11 @@ export function createOwnerHost({
       if (info.executable !== macCodex || !validMacInstance(info.instance) || !info.instance.startsWith(user.uid + ':')) return manual;
       const current = await inspect();
       if (!current.running || current.instance !== info.instance) return manual;
-      for (const witness of info.witnesses??[]) {
-        const entry=await lstat(witness.path,{bigint:true});
-        if (entry.mtimeNs.toString()!==witness.modified || (witness.size!==undefined&&entry.size.toString()!==witness.size))
-          return {requested:false,reason:'电脑刚有新的活动，已停止退出。请重新接管。'};
-      }
+      if (info.macEvidence && !await recheckMacIdle({
+        home:user.homedir,instance:info.instance,host:{writerScope:macWriterScope,owners},
+        macEvidence:info.macEvidence,witnesses:info.witnesses
+      })) return {requested:false,reason:'电脑刚有新的活动，已停止退出。请重新接管。'};
+      if (!info.macEvidence && info.witnesses) return manual;
       if (await requestMacQuit(command, info.instance, user.uid, macApp, macDesktop)) {
         return { requested: true, reason: '已请求官方 ChatGPT Desktop 退出，正在核对退出状态。' };
       }
@@ -302,5 +304,5 @@ export function createOwnerHost({
     if (platform === 'win32' && process.platform === 'win32' && await desktopPresent({}) === false) return false;
     return (await inspect()).running;
   }
-  return { platform, inspect, running, owners, reopen, requestQuit };
+  return { platform, inspect, running, owners, reopen, requestQuit, writerScope: macWriterScope };
 }

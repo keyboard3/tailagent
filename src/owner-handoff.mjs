@@ -36,7 +36,7 @@ export function startHandoff({host,probe,activate,bound,principal,checkReady,now
           const key=accountKey(account)
           ensure(!expected||expected===key,'登录账号已变化，请取消交接并重新验证。')
           expected=key
-          return idle({client,account,host})
+          return idle({client,account,host,instance:info.instance})
         })
         valid()
         if(result?.idle!==true){
@@ -49,7 +49,7 @@ export function startHandoff({host,probe,activate,bound,principal,checkReady,now
         checkReady()
         job.cancellable=false
         progress('quitting','正在请求正常退出，等待电脑释放会话。')
-        const response=await host.requestQuit({...info,witnesses:result.witnesses})
+        const response=await host.requestQuit({...info,witnesses:result.witnesses,macEvidence:result.macEvidence})
         ensure(response?.requested===true,response?.reason||'桌面端没有接受退出请求。')
         quitSent=true
         for(let i=0;i<exitChecks;i++){

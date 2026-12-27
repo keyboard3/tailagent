@@ -114,7 +114,7 @@ async function compressedLine(file) {
   return line;
 }
 
-function parseHeader(line, id) {
+function parseHeader(line, id, expectedParent) {
   if (!line) return null;
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(line);
   const { type, payload } = JSON.parse(text);
@@ -122,10 +122,12 @@ function parseHeader(line, id) {
       (payload.account_scoped !== undefined && typeof payload.account_scoped !== 'boolean')) return null;
   const { creator_user_id: userId, creator_account_id: accountId } = payload;
   if (![userId, accountId].every(value => typeof value === 'string' && value && value.trim() === value)) return null;
+  if (expectedParent && (payload.parent_thread_id !== expectedParent ||
+      payload.source?.subagent?.thread_spawn?.parent_thread_id !== expectedParent)) return null;
   return { userId, accountId };
 }
 
-async function readRollout({ home, path, id }, read) {
+async function readRollout({ home, path, id, expectedParent }, read) {
   try {
     const explicit = path.endsWith('.jsonl.zst');
     const plain = localPath(explicit ? path.slice(0, -4) : path);
@@ -140,7 +142,7 @@ async function readRollout({ home, path, id }, read) {
       const stat = await file.stat(statOptions);
       if (fileIdentity(stat) !== before.file) return null;
       const line = compressed ? await compressedLine(file) : await firstLine(chunks(file, maxLine + 1));
-      const header = parseHeader(line, id);
+      const header = parseHeader(line, id, expectedParent);
       if (!header) return null;
       const result = read ? await read(file, compressed, Number(stat.size)) : header;
       if (!result || fileIdentity(await file.stat(statOptions)) !== before.file) return null;

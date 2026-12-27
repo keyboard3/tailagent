@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { identity } from './windows-browser.mjs';
+import { classifyMacWriters, checkGuardianInit, stamp, MacBusy, UnknownWriter } from './mac-idle-evidence.mjs';
 import { readWindowsHeader } from './windows-rollout.mjs';
 
 const lockName = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.lock$/;
@@ -22,7 +23,8 @@ const quietMs = 750;
 
 const reasons = {
   unknown: '暂时无法核对电脑上的任务状态，等待下次检查。',
-  unindexed: '有持锁会话缺少索引，无法确认任务已结束。请先在 Mac 核对任务，完成后用 ⌘Q 正常退出 Codex，在等待期限内手机会自动继续。',
+  unindexed: '有持锁会话缺少索引或预热证据不足，正在重新核对。若一直无法确认，请等任务结束后在 Mac 用 ⌘Q 正常退出。',
+  writer: '有其他进程正在使用会话，或无法确认写入进程，暂缓退出。',
   account: '电脑登录账号或持锁会话的归属无法确认，暂缓退出。',
   queue: '电脑仍有排队消息，等消息处理后再接管。',
   goal: '电脑上仍有待处理的目标，等目标完成或暂停后再接管。',
@@ -125,7 +127,7 @@ async function openStore(DatabaseSync, root, names, prefix) {
   try {
     db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF');
     requireEvidence(fileId(await regularFile(path)) === expected, 'changing');
-    return db;
+    return {db,path,expected,wal};
   } catch (error) {
     db.close();
     throw error;
@@ -147,7 +149,7 @@ function metadata(db, goalDb, held, account, platform) {
   });
 }
 
-function fileTailState(buffer, bounded, allowEmpty) {
+function fileTailState(buffer, bounded, allowEmpty, expectedTurn) {
   requireEvidence(buffer.at(-1) === 10, 'changing');
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let end = buffer.length - 1;
@@ -158,6 +160,7 @@ function fileTailState(buffer, bounded, allowEmpty) {
     requireEvidence(payload && typeof payload === 'object');
     if (terminalEvents.has(payload.type) && type === 'event_msg') {
       requireEvidence(typeof payload.turn_id === 'string' && payload.turn_id.trim() === payload.turn_id && payload.turn_id.length > 0);
+      requireEvidence(!expectedTurn || (payload.type === 'task_complete' && payload.turn_id === expectedTurn), 'task');
       return;
     }
     if (type === 'session_meta' && previous < 0 && allowEmpty) return;
@@ -169,10 +172,10 @@ function fileTailState(buffer, bounded, allowEmpty) {
   throw new Pending('task');
 }
 
-async function rolloutRevision(home, row, account) {
+async function rolloutRevision(home, row, account, history) {
   // The shared reader verifies the canonical sessions path and rollout header
   // against this id. Unrecognized paths and compressed live tails fail closed.
-  const header = await readWindowsHeader({ home, ...row });
+  const header = await readWindowsHeader({ home, ...row, expectedParent:row.fact?.parent });
   requireEvidence(header?.userId === account.userId && header.accountId === account.accountId, 'account');
   const path = process.platform === 'win32' ? row.path.replace(/^\\\\\?\\/, '') : row.path;
   requireEvidence(path.endsWith('.jsonl'));
@@ -186,7 +189,8 @@ async function rolloutRevision(home, row, account) {
     const buffer = Buffer.allocUnsafe(length);
     const { bytesRead } = await file.read(buffer, 0, length, size - length);
     requireEvidence(bytesRead === length, 'changing');
-    fileTailState(buffer, size > length, row.goal !== 'blocked');
+    if (row.fact?.guardian) checkGuardianInit(buffer, size > length, row.id, history);
+    else fileTailState(buffer, size > length, row.goal !== 'blocked' && !row.fact, row.fact?.turn);
     requireEvidence(revision(await file.stat(statOptions)) === before && revision(await regularFile(path)) === before, 'changing');
     return before;
   } finally {
@@ -200,18 +204,22 @@ function queueRevision(db) {
   return db.prepare('PRAGMA data_version').get().data_version;
 }
 
-export async function checkDesktopIdle({ client, account, host, home = homedir() }) {
+export async function checkDesktopIdle({ client, account, host, instance, home = homedir(), observe }) {
   const opened = [];
   try {
     requireEvidence(await sameLogin(client, account), 'account');
-    const deadline = performance.now() + scanMs;
+    const mac = host.platform === 'darwin' && !!instance;
+    const deadline = performance.now() + (mac ? 20000 : scanMs);
     const root = join(home, '.codex');
     const rootId = fileId(await directory(root));
     const names = await readdir(root);
     const { DatabaseSync } = await import('node:sqlite');
+    const stores = [];
     const attach = async prefix => {
-      const db = await openStore(DatabaseSync, root, names, prefix);
+      const store = await openStore(DatabaseSync, root, names, prefix);
+      const {db} = store;
       opened.push(db);
+      if (mac) stores.push({...store,version:db.prepare('PRAGMA data_version').get().data_version});
       return db;
     };
     const queue = await attach('queue');
@@ -220,9 +228,29 @@ export async function checkDesktopIdle({ client, account, host, home = homedir()
     const held = await lockHolders(host, first, deadline);
     const state = held.size ? await attach('state') : null;
     const goals = held.size ? await attach('goals') : null;
-    const rows = metadata(state, goals, held, account, host.platform);
+    const history = mac && held.size ? await attach('thread_history') : null;
+    const sample = async locks => {
+      if (!mac) return {rows:metadata(state,goals,locks,account,host.platform)};
+      const scope = await host.writerScope({home,instance});
+      if (!locks.size) return {rows:[],scope,files:[]};
+      let snapshot;
+      try {
+        snapshot = await classifyMacWriters({root,scope,held:locks,state,goals,history,account});
+      } catch (err) {
+        observe?.({stage:'blocked',error:err});
+        if (err instanceof UnknownWriter) throw new Pending('writer');
+        throw new Pending(err instanceof MacBusy ? 'task' : 'unindexed');
+      }
+      const {desktop, facts, witnesses, counts} = snapshot;
+      const rows = metadata(state,goals,desktop,account,host.platform).map(row=>({...row,fact:facts.get(row.id)}));
+      observe?.({stage:'classified',counts});
+      requireEvidence(!counts.active, 'task');
+      return {rows,scope,files:witnesses};
+    };
+    const initial = await sample(held);
+    const {rows} = initial;
     const histories = [];
-    for (const row of rows) histories.push(await rolloutRevision(home, row, account));
+    for (const row of rows) histories.push(await rolloutRevision(home, row, account, history));
 
     // Keep two observations apart so a newly admitted or consumed task has
     // time to become visible. Any uncertainty keeps Desktop running.
@@ -232,9 +260,10 @@ export async function checkDesktopIdle({ client, account, host, home = homedir()
     requireEvidence(second.revision === first.revision && JSON.stringify(second.ids) === JSON.stringify(first.ids), 'changing');
     const nextHeld = await lockHolders(host, second, deadline);
     requireEvidence(JSON.stringify([...nextHeld]) === JSON.stringify([...held]), 'changing');
-    requireEvidence(JSON.stringify(metadata(state, goals, nextHeld, account, host.platform)) === JSON.stringify(rows), 'changing');
+    const repeated = await sample(nextHeld);
+    requireEvidence(JSON.stringify(repeated) === JSON.stringify(initial), 'changing');
     for (const [index, row] of rows.entries()) {
-      requireEvidence(await rolloutRevision(home, row, account) === histories[index], 'changing');
+      requireEvidence(await rolloutRevision(home, row, account, history) === histories[index], 'changing');
     }
     requireEvidence((await lockEntries(root)).revision === second.revision && fileId(await directory(root)) === rootId, 'changing');
     requireEvidence(queueRevision(queue) === queueVersion && performance.now() < deadline, 'changing');
@@ -245,8 +274,23 @@ export async function checkDesktopIdle({ client, account, host, home = homedir()
       size: histories[i].split('/')[3], modified: histories[i].split('/')[4]
     }));
     witnesses.push({path:join(root,'thread-writer-locks'),modified:second.revision.split('/')[4]});
+    if (initial.scope) {
+      const files = initial.files;
+      const absent = [];
+      for (const {path,expected,wal} of stores) {
+        requireEvidence(fileId(await regularFile(path)) === expected, 'changing');
+        files.push(await stamp(path));
+        if (wal) files.push(await stamp(path+'-wal'));
+        else absent.push(path+'-wal',path+'-shm');
+        absent.push(path+'-journal');
+      }
+      for (const {db,version} of stores) requireEvidence(db.prepare('PRAGMA data_version').get().data_version === version, 'changing');
+      requireEvidence(performance.now() < deadline, 'changing');
+      return {idle:true,reason:reasons.idle,witnesses,macEvidence:{scope:initial.scope,files,absent,entries:second,holders:[...nextHeld],rootId}};
+    }
     return { idle: true, reason: reasons.idle, witnesses };
   } catch (error) {
+    if (!(error instanceof Pending)) observe?.({stage:'unavailable',error});
     // No paths, ids, history or raw diagnostics are sent to the phone.
     return { idle: false, reason: error instanceof Pending ? reasons[error.message] : reasons.unknown };
   } finally {
@@ -254,4 +298,28 @@ export async function checkDesktopIdle({ client, account, host, home = homedir()
       try { db.close(); } catch { /* The adapter never writes to these connections. */ }
     }
   }
+}
+
+// Reopening an existing lock need not change the directory or file metadata.
+// Compare all descriptor owners again, including a previously empty set.
+export async function recheckMacIdle({home,instance,host,macEvidence,witnesses}) {
+  const {scope,files,absent,entries,holders,rootId} = macEvidence;
+  const root = join(home,'.codex');
+  const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+  const deadline = performance.now()+scanMs;
+  if (!same(await lockEntries(root),entries)) return false;
+  if (!same([...await lockHolders(host,entries,deadline)],holders)) return false;
+  if (!same(await host.writerScope({home,instance}),scope)) return false;
+  if (fileId(await directory(root)) !== rootId || !same(await lockEntries(root),entries)) return false;
+  for (const path of absent) {
+    try { await lstat(path); return false; } catch (err) { if (err.code !== 'ENOENT') throw err; }
+  }
+  for (const file of files) {
+    if (!same(await stamp(file.path,file.directory),file)) return false;
+  }
+  for (const entry of witnesses) {
+    const current = await stamp(entry.path,entry.size === undefined);
+    if (current.modified !== entry.modified || (entry.size !== undefined && current.size !== entry.size)) return false;
+  }
+  return performance.now() < deadline;
 }

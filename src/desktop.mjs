@@ -12,12 +12,17 @@ async function runCommand(file, args) {
   return (await exec(file, args, { encoding: 'utf8', timeout: 3_000, maxBuffer: 4 * 1024 * 1024 })).stdout;
 }
 
-function parseProcesses(output) {
+function parseProcesses(output, writer) {
+  const format = writer
+    ? /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d \d{4})\s+(.+)$/
+    : /^\s*(\d+)\s+(\d+)\s+(.+)$/;
   return new Map(output.trim().split('\n').map((line) => {
-    const match = line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/);
+    const match = line.match(format);
     if (!match) throw new Error('Unrecognized ps output');
-    const [, pid, parent, executable] = match;
-    return [pid, { pid, parent, executable }];
+    const [, pid, parent] = match;
+    const process = { pid, parent, executable: match.at(-1) };
+    if (writer) Object.assign(process, { uid: Number(match[3]), start: match[4] });
+    return [pid, process];
   }));
 }
 
@@ -74,16 +79,22 @@ async function canonicalize(path, resolvePath) {
 export async function inspectDesktop(socketPath, {
   platform = process.platform,
   run = runCommand,
-  resolvePath = realpath
+  resolvePath = realpath,
+  writerDesktopPid
 } = {}) {
   if (platform !== 'darwin') {
     return { mode: 'unknown', reason: '当前系统不支持 macOS Desktop 连接诊断。' };
   }
   try {
-    const processes = parseProcesses(await run('/bin/ps', ['-ww', '-axo', 'pid=,ppid=,comm=']));
+    const writerCheck = writerDesktopPid !== undefined;
+    const columns = writerCheck ? 'pid=,ppid=,uid=,lstart=,comm=' : 'pid=,ppid=,comm=';
+    const processes = parseProcesses(await run('/bin/ps', ['-ww', '-axo', columns]), writerCheck);
     const desktop = [...processes.values()].filter(({ executable }) => executable === desktopExecutable);
     if (desktop.length === 0) return { mode: 'not-running', reason: '未发现官方 ChatGPT Desktop 进程。' };
     if (desktop.length !== 1) return { mode: 'unknown', reason: '发现多个 Desktop 主进程，无法确认当前连接。' };
+    if (writerCheck && desktop[0].pid !== String(writerDesktopPid)) {
+      return { mode: 'unknown', reason: 'Desktop 主进程已变化。' };
+    }
 
     const sockets = parseSockets(await run('/usr/sbin/netstat', ['-anv', '-f', 'unix']));
     const helpers = new Set([...processes.values()]
@@ -104,18 +115,25 @@ export async function inspectDesktop(socketPath, {
     };
     const listeners = [];
     for (const socket of sockets.values()) {
-      if (!socket?.listening || basename(processes.get(socket.pid)?.executable ?? '') !== 'codex') continue;
+      if (!socket?.listening) continue;
+      if (basename(processes.get(socket.pid)?.executable ?? '') !== 'codex' &&
+          !(writerCheck && (socket.path === socketPath || socket.path === target))) continue;
       if (await matchesTarget(socket.path)) listeners.push(socket);
     }
 
     let shared = false;
+    let daemonListener;
     if (listeners.length === 1) {
       const listener = listeners[0];
       const daemon = processes.get(listener.pid);
       if (daemon && isAbsolute(daemon.executable) && basename(daemon.executable) === 'codex') {
+        if (writerCheck && (listener.path === socketPath || listener.path === target)) {
+          daemonListener = { ...daemon, socket: listener.id, path: target };
+        }
         for (const socket of sockets.values()) {
           if (socket?.pid !== daemon.pid) continue;
           const peer = connectedPeer(socket, sockets);
+          if (peer && helpers.has(peer.pid)) daemonListener = undefined;
           if (peer && helpers.has(peer.pid) &&
               (await matchesTarget(socket.path) || await matchesTarget(peer.path)) &&
               await appServerArgs(daemon.pid) !== undefined) {
@@ -127,6 +145,7 @@ export async function inspectDesktop(socketPath, {
     }
 
     let serverPid;
+    let writer;
     for (const server of processes.values()) {
       if (server.executable !== bundledCodex || !helpers.has(server.parent)) continue;
       const args = await appServerArgs(server.pid);
@@ -143,6 +162,15 @@ export async function inspectDesktop(socketPath, {
           return { mode: 'unknown', reason: '发现多个独立 app-server，无法确认 Desktop 当前使用哪条连接。' };
         }
         serverPid = Number(server.pid);
+        if (writerCheck) {
+          writer = {
+            desktop: desktop[0],
+            helper: processes.get(server.parent),
+            server,
+            peers,
+            daemon: daemonListener
+          };
+        }
       }
     }
 
@@ -151,7 +179,8 @@ export async function inspectDesktop(socketPath, {
     }
     if (shared) return { mode: 'shared', reason: '官方 Desktop 的 Aperitif 已连接到配置的共享 app-server。' };
     if (serverPid !== undefined) {
-      return { mode: 'independent', reason: '官方 Desktop 的 Aperitif 通过标准输入输出连接到内嵌 app-server。', serverPid };
+      return { mode: 'independent', reason: '官方 Desktop 的 Aperitif 通过标准输入输出连接到内嵌 app-server。', serverPid,
+        ...(writer && { writer }) };
     }
     return { mode: 'unknown', reason: '未获得足够的 Desktop app-server 连接证据。' };
   } catch {
