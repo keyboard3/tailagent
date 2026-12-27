@@ -1,9 +1,19 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, shallowReactive, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowReactive, watch } from 'vue'
+import SentPicture from './SentPicture.vue'
+import type { Item } from './thread'
 import { parseMessage, renderMessage, type DiagramResult } from './markdown'
 import { renderDiagram } from './diagram-renderer'
 
-const props = defineProps<{ text: string; compact?: boolean }>()
+defineOptions({ inheritAttrs: false })
+const props = defineProps<{
+  text: string
+  compact?: boolean
+  pictures?: Item['assistantPreviews']
+  threadId?: string
+  generation?: string
+}>()
+const thumbnails = ref<HTMLUListElement>()
 const maxDiagrams = 6
 const parsed = computed(() => parseMessage(props.text, props.compact))
 const results = shallowReactive(new Map<string, DiagramResult>())
@@ -38,17 +48,30 @@ watch(() => parsed.value.diagrams, diagrams => {
 
 onScopeDispose(() => pending.clear())
 
+function comparablePath(path: string) {
+  return /^[a-z]:[\\/]/i.test(path) ? path.replaceAll('\\', '/') : path
+}
+
 async function handleLocalLink(event: MouseEvent) {
   if (!(event.target instanceof Element)) return
   const button = event.target.closest<HTMLButtonElement>('.markdown-local-toggle, .markdown-local-copy')
   const path = button?.closest('.markdown-local-link')?.querySelector<HTMLElement>('.markdown-local-path')
   if (!button || !path) return
+  const code = path.querySelector('code')
   if (button.classList.contains('markdown-local-toggle')) {
+    if (code?.textContent && thumbnails.value) {
+      const target = comparablePath(code.textContent)
+      for (const thumb of thumbnails.value.querySelectorAll<HTMLButtonElement>('.sent-thumbnail[data-source]')) {
+        if (comparablePath(thumb.dataset.source!) === target) {
+          thumb.click()
+          return
+        }
+      }
+    }
     path.hidden = !path.hidden
     button.setAttribute('aria-expanded', String(!path.hidden))
     return
   }
-  const code = path.querySelector('code')
   if (!code?.textContent) return
   try {
     await navigator.clipboard.writeText(code.textContent)
@@ -65,10 +88,17 @@ async function handleLocalLink(event: MouseEvent) {
 </script>
 
 <template>
-  <div class="markdown" v-html="html" @click="handleLocalLink"></div>
+  <div v-bind="$attrs" class="markdown" v-html="html" @click="handleLocalLink"></div>
+  <ul v-if="pictures?.length && threadId && generation" ref="thumbnails"
+    class="sent-files sent-files--pictures assistant-pictures" aria-label="助手图片">
+    <SentPicture v-for="picture in pictures" :key="threadId + ':' + generation + ':' + picture.token"
+      :thread-id="threadId" :generation="generation" :token="picture.token"
+      :name="picture.name" :source="picture.source" />
+  </ul>
 </template>
 
 <style scoped>
+.sent-files.sent-files--pictures.assistant-pictures { justify-content: flex-start; }
 .markdown :deep(.markdown-local-toggle),
 .markdown :deep(.markdown-local-copy) {
   padding: 0;

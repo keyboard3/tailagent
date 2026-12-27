@@ -960,10 +960,13 @@ onBeforeUnmount(() => {
                 </dl>
                 <details v-else-if="item.kind === 'progress' && item.text && !item.questions?.length" class="phone-progress-note" :open="turn.id === activeId">
                   <summary><ChevronRight :size="14" />进度<span>{{ item.text.slice(0, 72) }}</span></summary>
-                  <MessageBody :text="item.text" />
+                  <MessageBody :text="item.text" :pictures="direct ? item.assistantPreviews : undefined"
+                    :thread-id="selectedId" :generation="props.generation" />
                 </details>
                 <MessageBody v-else-if="item.text" :class="{ 'phone-user-bubble': item.kind === 'user' }"
-                  :text="item.text" :compact="item.kind === 'user'" />
+                  :text="item.text" :compact="item.kind === 'user'"
+                  :pictures="direct && item.kind !== 'user' ? item.assistantPreviews : undefined"
+                  :thread-id="selectedId" :generation="props.generation" />
                 <PhoneQuestions v-if="item.questions?.length" :questions="item.questions" :replies="replies"
                   :current="turn.id === detail?.turns.at(-1)?.id && turn.items.at(-1)?.id === item.id && !liveRequests.length"
                   :disabled="!writeAllowed" @submit="submitChoices(turn.id, item.id, $event)" />

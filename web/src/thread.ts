@@ -31,6 +31,7 @@ export type Item = {
   images?: { url: string; alt: string }[]
   files?: string[]
   uploadPreviews?: Record<number, string>
+  assistantPreviews?: { token: string; name: string; source: string }[]
   replies?: { key?: string; question: string; answer: string }[]
 }
 export type Activity = {

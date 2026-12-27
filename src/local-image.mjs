@@ -1,4 +1,5 @@
 import { uploadsRoot, isUploadedPath } from './attachment-text.mjs';
+import { localPath } from './install-root.mjs';
 import { constants } from 'node:fs';
 import { windowsPath, readWindowsFile } from './windows-files.mjs';
 import { lstat, open, realpath } from 'node:fs/promises';
@@ -6,6 +7,8 @@ import os from 'node:os';
 import { dirname, extname, isAbsolute, normalize, resolve, sep } from 'node:path';
 
 const maxImageBytes = 12 * 1024 * 1024;
+const maxPreviewBytes = 8 * 1024 * 1024;
+const previewsRoot = localPath('previews');
 const imageExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 const threadIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const homeCollections = new Set([
@@ -52,11 +55,46 @@ function sameFile(before, after) {
     && before.ctimeNs === after.ctimeNs && before.mtimeNs === after.mtimeNs;
 }
 
-function eligibleFile(stat) {
-  return stat.isFile() && stat.nlink === 1n && stat.size <= BigInt(maxImageBytes);
+function eligibleFile(stat, limit = maxImageBytes) {
+  return stat.isFile() && stat.nlink === 1n && stat.size <= BigInt(limit);
 }
 
-async function snapshotDirectories(path) {
+function previewPath(threadId, path) {
+  if (typeof threadId !== 'string' || !threadIdPattern.test(threadId) ||
+      !validPath(path) || !path.isWellFormed() || path.length > 4096 ||
+      /[\x00-\x1f\x7f]/.test(path) || !imageExtensions.has(extname(path).toLowerCase())) {
+    throw new Error();
+  }
+  const file = process.platform === 'win32' ? windowsPath(path) : path;
+  const root = resolve(previewsRoot, threadId.toLowerCase());
+  if (dirname(file) !== root || resolve(file) !== file) throw new Error();
+  return file;
+}
+
+// Open each component without traversing even an intermediate symlink.
+async function previewStat(path, directory = false) {
+  const flags = constants.O_RDONLY | constants.O_NONBLOCK | noFollowAny;
+  const handle = await open(path, directory ? flags | constants.O_DIRECTORY : flags);
+  try {
+    return await handle.stat(statOptions);
+  } finally {
+    await handle.close();
+  }
+}
+
+// Discovery only checks metadata. A later fetch must authorize and validate again.
+export async function hasAssistantImage(threadId, path) {
+  const file = previewPath(threadId, path);
+  if (process.platform === 'win32') {
+    const size = await readWindowsFile(file, '', false);
+    return size > 0 && size <= maxPreviewBytes;
+  }
+  if (process.platform !== 'darwin') return false;
+  const stat = await previewStat(file);
+  return stat.size > 0n && eligibleFile(stat, maxPreviewBytes);
+}
+
+async function snapshotDirectories(path, statPath) {
   const directories = [];
   for (let current = dirname(path); ; current = dirname(current)) {
     directories.unshift(current);
@@ -64,22 +102,22 @@ async function snapshotDirectories(path) {
   }
   const snapshot = [];
   for (const directory of directories) {
-    const stat = await lstat(directory, statOptions);
+    const stat = await statPath(directory, true);
     if (!stat.isDirectory()) throw new Error();
     snapshot.push([directory, stat]);
   }
   return snapshot;
 }
 
-async function verifyFile(handle, path, before, directories) {
+async function verifyFile(handle, path, before, directories, statPath) {
   const opened = await handle.stat(statOptions);
-  const named = await lstat(path, statOptions);
+  const named = await statPath(path);
   if (!eligibleFile(opened) || !eligibleFile(named)
     || !sameFile(before, opened) || !sameFile(opened, named)) {
     throw new Error();
   }
   for (const [directory, snapshot] of directories) {
-    const current = await lstat(directory, statOptions);
+    const current = await statPath(directory, true);
     if (!current.isDirectory() || !sameIdentity(snapshot, current)) throw new Error();
   }
 }
@@ -91,6 +129,7 @@ export async function readWindowsImage({ path, threadId, projectRoot, uploadClie
   const generated = resolve(home, '.codex', 'generated_images');
   const requested = windowsPath(path, true);
   const file = isAbsolute(requested) ? requested : resolve(windowsPath(projectRoot), requested);
+  if (contains(previewsRoot.toLowerCase(), file.toLowerCase())) throw new Error();
   if (isAbsolute(requested) && isUploadedPath(file, threadId, uploadClientId)) {
     return readWindowsFile(file, uploadsRoot, true);
   }
@@ -107,8 +146,19 @@ export async function readWindowsImage({ path, threadId, projectRoot, uploadClie
   return readWindowsFile(file, '', true);
 }
 
-export async function readLocalImage({ path, threadId, projectRoot, uploadClientId } = {}) {
+export async function readLocalImage({ path, threadId, projectRoot, uploadClientId, assistant = false } = {}) {
   try {
+    if (assistant === true) {
+      path = previewPath(threadId, path);
+      if (process.platform === 'win32') {
+        if (!await hasAssistantImage(threadId, path)) throw new Error();
+        const { bytes } = await readWindowsFile(path, '', true);
+        if (!bytes.length || bytes.length > maxPreviewBytes) throw new Error();
+        return bytes;
+      }
+      if (process.platform !== 'darwin') throw new Error();
+      return await readMacImage(path, true);
+    }
     if (process.platform === 'win32') {
       return (await readWindowsImage({ path, threadId, projectRoot, uploadClientId })).bytes;
     }
@@ -131,28 +181,35 @@ export async function readLocalImage({ path, threadId, projectRoot, uploadClient
 
     const file = resolve(root, requested);
     if (!contains(root, file)) throw new Error();
+    if (contains(previewsRoot.toLowerCase(), file.toLowerCase())) throw new Error();
     // Access to uploads is never implied by a parent project registration.
     if (contains(uploadsRoot.toLowerCase(), file.toLowerCase()) &&
         !isUploadedPath(file, threadId, uploadClientId)) throw new Error();
-    const directories = await snapshotDirectories(file);
-    const before = await lstat(file, statOptions);
-    if (!eligibleFile(before)) throw new Error();
-
-    const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK | noFollowAny);
-    try {
-      await verifyFile(handle, file, before, directories);
-      const contents = Buffer.allocUnsafe(Number(before.size));
-      for (let offset = 0; offset < contents.length;) {
-        const { bytesRead } = await handle.read(contents, offset, contents.length - offset, offset);
-        if (bytesRead === 0) throw new Error();
-        offset += bytesRead;
-      }
-      await verifyFile(handle, file, before, directories);
-      return contents;
-    } finally {
-      await handle.close();
-    }
+    return await readMacImage(file, false);
   } catch {
     throw new Error('无法读取此会话引用的本地图片。');
+  }
+}
+
+async function readMacImage(file, assistant) {
+  const statPath = assistant ? previewStat : path => lstat(path, statOptions);
+  const directories = await snapshotDirectories(file, statPath);
+  const before = await statPath(file);
+  if (!eligibleFile(before, assistant ? maxPreviewBytes : maxImageBytes) ||
+      (assistant && !before.size)) throw new Error();
+
+  const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK | noFollowAny);
+  try {
+    await verifyFile(handle, file, before, directories, statPath);
+    const contents = Buffer.allocUnsafe(Number(before.size));
+    for (let offset = 0; offset < contents.length;) {
+      const { bytesRead } = await handle.read(contents, offset, contents.length - offset, offset);
+      if (bytesRead === 0) throw new Error();
+      offset += bytesRead;
+    }
+    await verifyFile(handle, file, before, directories, statPath);
+    return contents;
+  } finally {
+    await handle.close();
   }
 }

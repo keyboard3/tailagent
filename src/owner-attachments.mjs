@@ -1,5 +1,6 @@
 import {basename} from 'node:path'
 import {isUploadedPath,withFiles} from './attachment-text.mjs'
+import {assistantPictures} from './assistant-previews.mjs'
 import {validateFiles} from './uploads.mjs'
 
 export function validateOwnerFiles(files){
@@ -34,11 +35,12 @@ export async function prepareInput(store,id,{clientId,text,files},recheck){
 }
 
 // Keep image-only receipts visible without exposing host paths or publishing arbitrary images.
-export function ownerItems(view,turn,id,publish){
+export async function ownerItems(view,turn,id,publish){
   const items=new Map()
   // A duplicate ID cannot identify which original item passed visibility checks.
   for(const item of turn.items)items.set(item?.id,items.has(item?.id)?undefined:item)
-  view.items=view.items.filter(entry=>{
+  const visible=[]
+  for(const entry of view.items){
     const item=items.get(entry.id)
     if(entry.kind==='user'&&entry.clientId&&item?.type==='userMessage'){
       for(const part of item.content){
@@ -50,7 +52,7 @@ export function ownerItems(view,turn,id,publish){
             name=filename.slice(2)
             if(publish&&item.clientId===entry.clientId){
               entry.uploadPreviews??={}
-              entry.uploadPreviews[entry.files?.length??0]=publish(id,turn.id,item.id,entry.clientId,part.path)
+              entry.uploadPreviews[entry.files?.length??0]=publish(item.id,{uploadClientId:entry.clientId.toLowerCase(),path:part.path})
             }
           }
         }
@@ -58,6 +60,14 @@ export function ownerItems(view,turn,id,publish){
         entry.files.push(name)
       }
     }
-    return entry.text||entry.questions?.length||entry.files?.length
-  })
+    if(publish&&item?.type==='agentMessage'&&!entry.automation&&entry.text&&
+       (entry.kind==='answer'||entry.kind==='progress')){
+      const pictures=await assistantPictures(id,entry.text)
+      if(pictures.length)entry.assistantPreviews=pictures.map(({name,source,path})=>({
+        name,source,token:publish(item.id,{assistant:true,source,path})
+      }))
+    }
+    if(entry.text||entry.questions?.length||entry.files?.length)visible.push(entry)
+  }
+  view.items=visible
 }

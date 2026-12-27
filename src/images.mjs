@@ -53,18 +53,21 @@ function localSource(value, alt) {
   return { kind: 'local', value, alt };
 }
 
-function markdownImage(href, alt, requireExtension) {
+function markdownImage(href, alt, requireExtension, preserveSource) {
   if (!href || /[?#]/.test(href)) return;
   try {
     const path = decodeURIComponent(href);
     if (requireExtension && !extensions.has(extname(path).toLowerCase())) return;
-    return localSource(path, alt.slice(0, 240));
+    const source = localSource(path, alt.slice(0, 240));
+    // Preview copies are keyed by the decoded spelling, including Windows separators.
+    if (source && preserveSource) source.decoded = path;
+    return source;
   } catch {
     return undefined;
   }
 }
 
-function markdownSources(text) {
+export function markdownSources(text, { preserveSource = false } = {}) {
   if (!text || !text.includes(']') || text.length > 256 * 1024) return [];
   const sources = [];
   const seen = new Set();
@@ -73,13 +76,13 @@ function markdownSources(text) {
     for (const [index, token] of children.entries()) {
       let source;
       if (token.type === 'image') {
-        source = markdownImage(token.attrGet('src'), token.content, false);
+        source = markdownImage(token.attrGet('src'), token.content, false, preserveSource);
       } else if (token.type === 'link_open') {
         const label = [];
         for (let i = index + 1; i < children.length && children[i].type !== 'link_close'; i += 1) {
           if (children[i].type === 'text' || children[i].type === 'code_inline') label.push(children[i].content);
         }
-        source = markdownImage(token.attrGet('href'), label.join(''), true);
+        source = markdownImage(token.attrGet('href'), label.join(''), true, preserveSource);
       }
       if (source && !seen.has(source.value)) {
         sources.push(source);

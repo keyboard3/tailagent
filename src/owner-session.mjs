@@ -189,6 +189,17 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
   // visible transcript, never against a file name or a path supplied by a browser.
   const previewSecret=randomBytes(32)
   const previewKey=(...parts)=>createHmac('sha256',previewSecret).update(JSON.stringify(parts)).digest('base64url').slice(0,32)
+  // Use the same visible items for issuing tokens and checking them on every read.
+  async function ownerView(id,turn,previews,refs){
+    const view=await publicTurn(turn,()=>undefined,id)
+    const publish=(itemId,file)=>{
+      const key=previewKey(id,turn.id,itemId,file)
+      refs?.set(key,{threadId:id.toLowerCase(),...file})
+      return key
+    }
+    await ownerItems(view,turn,id,previews?publish:undefined)
+    return view
+  }
   const previewReads=new Map()
   async function previewIndex(id,readers){
     const refs=new Map()
@@ -205,14 +216,11 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
     const turns=await includeUnread(id,{turns:page.data,nextCursor:page.nextCursor})
     for(const turn of turns){
       if(cancelled())break
-      if(!turn.items?.some(item=>item?.type==='userMessage'&&Array.isArray(item.content)&&
-        item.content.some(part=>part?.type==='localImage')))continue
-      const view=await publicTurn(turn,()=>undefined,id)
-      ownerItems(view,turn,id,(threadId,turnId,itemId,clientId,path)=>{
-        const candidate=previewKey(threadId,turnId,itemId,clientId,path)
-        refs.set(candidate,{threadId:threadId.toLowerCase(),uploadClientId:clientId.toLowerCase(),path})
-        return candidate
-      })
+      if(!turn.items?.some(item=>
+        (item?.type==='agentMessage'&&typeof item.text==='string'&&item.text.includes(']'))||
+        (item?.type==='userMessage'&&Array.isArray(item.content)&&item.content.some(part=>part?.type==='localImage'))
+      ))continue
+      await ownerView(id,turn,true,refs)
     }
     return refs
   }
@@ -239,8 +247,7 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
     const s=await snapshot(id)
     const historyTurns=shared?await includeUnread(id,s):s.turns
     const turns=await Promise.all([...historyTurns].reverse().map(async t=>{
-      const view=await publicTurn(t,()=>undefined,id)
-      ownerItems(view,t,id,previews?previewKey:undefined)
+      const view=await ownerView(id,t,shared&&previews)
       const activity=completedActivity(t)
       const edits=changePreview(t,view.items)
       if(edits)view.edits=edits

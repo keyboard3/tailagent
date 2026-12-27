@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {randomUUID} from 'node:crypto'
-import {mkdtemp,readFile,readdir,rm,stat} from 'node:fs/promises'
+import {createHash,randomUUID} from 'node:crypto'
+import {link,mkdir,mkdtemp,readFile,readdir,realpath,rm,stat,symlink,writeFile} from 'node:fs/promises'
+import {localPath,installRoot} from '../src/install-root.mjs'
+import {readLocalImage} from '../src/local-image.mjs'
 import {join} from 'node:path'
 import {homedir,tmpdir} from 'node:os'
 import {Readable} from 'node:stream'
@@ -280,4 +282,126 @@ test('owner upload previews are bound to a visible user message, session, accoun
   state.items=[item]
   state.account={}
   await assert.rejects(session.image(id,key),/账号/)
+})
+
+async function previewDirectory(t,id){
+  const root=localPath('previews')
+  await mkdir(root,{recursive:true,mode:0o700})
+  assert.equal(await realpath(root),root)
+  const directory=join(root,id.toLowerCase())
+  await mkdir(directory,{mode:0o700})
+  t.after(()=>rm(directory,{recursive:true,force:true}))
+  return directory
+}
+
+test('owner previews resolve direct images and exact exported Markdown paths only',async t=>{
+  const {id,state,session}=await fixture(t)
+  const directory=await previewDirectory(t,id)
+  const sibling=await previewDirectory(t,randomUUID())
+  const bytes=Buffer.from(await picture.arrayBuffer())
+  const direct=join(directory,'tiny.png')
+  const other=join(sibling,'tiny.png')
+  const source=join(tmpdir(),'旧 图.PNG')
+  const hash=createHash('sha256').update(source,'utf8').digest('hex')
+  await writeFile(direct,bytes)
+  await writeFile(other,bytes)
+  await writeFile(join(directory,hash+'.png'),bytes)
+  state.items=[
+    {type:'agentMessage',id:'progress',phase:'commentary',text:'![](<'+direct+'>)'},
+    {type:'agentMessage',id:'answer',phase:'final_answer',text:[
+      '[标题](<'+source+'>)',
+      '[同名](<'+other+'>)',
+      '[其他目录](<'+join(directory,'nested','旧 图.PNG')+'>)',
+      '[缺失](<'+join(directory,'missing.png')+'>)'
+    ].join('\n')}
+  ]
+  const detail=async(shared,enabled)=>(await session.detail(id,shared,enabled)).turns[0].items
+  for(const flags of [[true,false],[false,true],[false,false]]){
+    for(const entry of await detail(...flags))assert.equal(entry.assistantPreviews,undefined)
+  }
+  const entries=await detail(true,true)
+  assert.deepEqual(entries.map(entry=>entry.kind),['progress','answer'])
+  for(const [index,path,name] of [[0,direct,'tiny.png'],[1,source,'旧 图.PNG']]){
+    const previews=entries[index].assistantPreviews
+    const {token}=previews[0]
+    assert.match(token,/^[\w-]{32}$/)
+    assert.deepEqual(previews,[{name,source:path,token}])
+    assert.deepEqual(await session.image(id,token),{mime:'image/png',bytes})
+  }
+  state.items[1].text='[标题]('+source.replaceAll(' ','%20')+')'
+  assert.equal((await detail(true,true))[1].assistantPreviews[0].source,source)
+  await rm(join(directory,hash+'.png'))
+  await assert.rejects(session.image(id,entries[1].assistantPreviews[0].token),{statusCode:404})
+  assert.equal((await detail(true,true))[1].assistantPreviews,undefined)
+})
+
+test('assistant preview tokens require current visible membership and owner identity',async t=>{
+  const {id,state,session,options}=await fixture(t)
+  const directory=await previewDirectory(t,id)
+  const path=join(directory,'tiny.png')
+  await writeFile(path,Buffer.from(await picture.arrayBuffer()))
+  const item={type:'agentMessage',id:'answer',phase:'final_answer',text:'[图](<'+path+'>)'}
+  state.items=[item]
+  const detail=async()=>(await session.detail(id,true,true)).turns[0].items
+  const {token}=(await detail())[0].assistantPreviews[0]
+  await assert.rejects(session.image(id,'z'.repeat(32)),{statusCode:404})
+  await assert.rejects(session.image(randomUUID(),token),{statusCode:404})
+  const other=createOwnerSession(options)
+  t.after(()=>other.dispose())
+  await assert.rejects(other.image(id,token),{statusCode:404})
+  for(const items of [
+    [{...item,text:'removed'}],
+    [{...item,moderation:{display:{mode:'hide'}}}],
+    [item,{...item,text:'duplicate'}],
+    [{type:'userMessage',id:item.id,content:[{type:'text',text:item.text}]}]
+  ]){
+    state.items=items
+    for(const entry of await detail())assert.equal(entry.assistantPreviews,undefined)
+    await assert.rejects(session.image(id,token),{statusCode:404})
+  }
+  state.items=[item]
+  state.account={...state.account,userId:'other'}
+  await assert.rejects(detail(),/账号/)
+  await assert.rejects(session.image(id,token),/账号/)
+})
+
+test('assistant previews reject non-images and links to another directory',async t=>{
+  const {id,state,session}=await fixture(t)
+  const directory=await previewDirectory(t,id)
+  const sibling=await previewDirectory(t,randomUUID())
+  const bytes=Buffer.from(await picture.arrayBuffer())
+  const path=join(directory,'tiny.png')
+  const target=join(sibling,'tiny.png')
+  await writeFile(target,bytes)
+  await writeFile(path,bytes)
+  await writeFile(join(directory,'fake.png'),'not an image')
+  await writeFile(join(directory,'image.txt'),bytes)
+  state.items=[{type:'agentMessage',id:'answer',phase:'final_answer',
+    text:['tiny.png','fake.png','image.txt'].map(name=>'[图](<'+join(directory,name)+'>)').join('\n')}]
+  const previews=async()=>(await session.detail(id,true,true)).turns[0].items[0].assistantPreviews
+  // Membership is checked during projection. Bytes are checked on GET.
+  const [preview,fake]=await previews()
+  assert.equal(preview.source,path)
+  assert.equal(fake.source,join(directory,'fake.png'))
+  assert.equal((await previews()).length,2)
+  await assert.rejects(session.image(id,fake.token),{statusCode:404})
+  await rm(fake.source)
+  await assert.rejects(readLocalImage({threadId:id,path,projectRoot:installRoot}))
+  await assert.rejects(readLocalImage({threadId:id,path:target,assistant:true}))
+  await writeFile(path,Buffer.alloc(8*1024*1024+1))
+  assert.equal(await previews(),undefined)
+  await assert.rejects(session.image(id,preview.token),{statusCode:404})
+  await rm(path)
+  await link(target,path)
+  assert.equal(await previews(),undefined)
+  await assert.rejects(session.image(id,preview.token),{statusCode:404})
+  await rm(path)
+  try{await symlink(target,path,'file')}
+  catch(error){
+    if(process.platform!=='win32'||error.code!=='EPERM')throw error
+    t.diagnostic('Windows denied symlink creation')
+    return
+  }
+  assert.equal(await previews(),undefined)
+  await assert.rejects(session.image(id,preview.token),{statusCode:404})
 })

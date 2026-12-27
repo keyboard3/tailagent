@@ -24,6 +24,8 @@ const detail = {
 const peer = {id: 'p'.repeat(43), name: 'MacBook', os: 'Mac', online: true, role: 'control', until: Date.now() + 600000}
 const threadPath = '/threads/' + thread.id
 const picturePath = '/api/owner' + threadPath + '/images/' + token
+const answerPicture = {token: 'a'.repeat(32), name: '图 1.png', source: 'C:\\Temp\\图 1.png'}
+const progressPicture = {token: 'b'.repeat(32), name: 'step.png', source: '/tmp/step.png'}
 const screenshot = async (page, name) => {
   if (process.env.OWNER_IMAGE_SCREENSHOT) await page.screenshot({path: '.tmp/owner-' + name + '.png'})
 }
@@ -38,6 +40,14 @@ function layoutDetail(entry) {
     item('answer', '已完成初步检查。')
   ]}
   if (entry.endsWith('-spacing')) return {...detail, activeId: turn.id, turns: [turn]}
+  if (entry.endsWith('-assistant') || entry === 'delegated') {
+    const progress = item('progress', '[步骤](/tmp/step.png)')
+    progress.assistantPreviews = [progressPicture]
+    const answer = item('answer', '[结果](C:/Temp/图%201.png) [说明](C:/Temp/notes.txt)')
+    answer.assistantPreviews = [answerPicture]
+    const completed = detail.turns[0]
+    return {...detail, turns: [{...completed, items: [...completed.items, progress, answer]}]}
+  }
   if (entry !== 'bottom' && entry !== 'bookmark') return detail
   const pictures = {
     ...item('user', '看看这些图片。'),
@@ -65,7 +75,8 @@ async function checkSpacing(page, desktop) {
 }
 
 async function scene(browser, entry) {
-  const local = entry === 'local' || entry === 'desktop-spacing'
+  const local = entry === 'local' || entry === 'desktop-spacing' || entry === 'desktop-assistant'
+  const assistant = entry.endsWith('-assistant')
   const delegated = entry === 'delegated'
   const delayed = entry === 'bottom' || entry === 'bookmark'
   const fixture = layoutDetail(entry)
@@ -110,12 +121,19 @@ async function scene(browser, entry) {
           const keys = fixture.turns[0].items[1].uploadPreviews
           assert.ok(keys.some(key => url.href === origin + '/api/owner' + threadPath + '/images/' + key))
           await gate
+        } else if (assistant && url.href !== origin + picturePath) {
+          const keys = [answerPicture.token, progressPicture.token]
+          assert.ok(keys.some(key => url.href === origin + '/api/owner' + threadPath + '/images/' + key))
+          if (url.href.endsWith(answerPicture.token) && temporary) {
+            temporary = false
+            return await route.fulfill({status: 503, json: {message: '暂时无法读取'}})
+          }
         } else assert.equal(url.href, origin + picturePath)
         const headers = req.headers()
         assert.equal(headers['x-mobile-request'], '1')
         assert.equal(headers['x-owner-generation'], status.generation)
         if (fail) return await route.fulfill({status: 404, json: {message: '图片已失效'}})
-        if (temporary) {
+        if (temporary && !assistant) {
           temporary = false
           return await route.fulfill({status: 503, json: {message: '暂时无法读取'}})
         }
@@ -178,6 +196,42 @@ async function scene(browser, entry) {
     await button('关闭图片').click()
     await dialog.waitFor({state: 'detached'})
   }
+  async function checkAssistant() {
+    const answer = page.locator('.phone-message--answer')
+    const link = answer.getByRole('button', {name: '结果', exact: true})
+    const pictures = answer.locator('.assistant-pictures')
+    const thumbnail = pictures.locator('.sent-thumbnail')
+    const retry = pictures.getByRole('button', {name: '重试加载 · 图 1.png'})
+    await retry.click()
+    await loadedImage(thumbnail)
+    const box = await thumbnail.boundingBox()
+    assert.equal(box.width, 72)
+    assert.equal(box.height, 72)
+    assert.ok(Math.abs(box.x - (await answer.locator('.markdown').boundingBox()).x) <= 1)
+    for (const target of [link, thumbnail]) {
+      await target.click()
+      await dialog.waitFor()
+      await loadedImage(dialog)
+      await button('关闭图片').click()
+      await dialog.waitFor({state: 'detached'})
+    }
+    await answer.getByRole('button', {name: '说明', exact: true}).click()
+    await answer.getByRole('button', {name: '复制路径'}).waitFor()
+    const progress = page.locator('.phone-progress-note')
+    await progress.locator('summary').click()
+    await loadedImage(progress.locator('.sent-thumbnail'))
+    await progress.getByRole('button', {name: '步骤', exact: true}).click()
+    await dialog.waitFor()
+    await button('关闭图片').click()
+    const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))
+    for (const picture of [answerPicture, progressPicture]) assert.ok(!stored.includes(picture.token))
+    fail = true
+    await page.reload()
+    await pictures.locator('.sent-file').waitFor()
+    await link.click()
+    await answer.getByRole('button', {name: '复制路径'}).waitFor()
+    assert.equal(await dialog.count(), 0)
+  }
   async function checkPosition() {
     const timeline = page.locator('.phone-timeline')
     const measure = () => timeline.evaluate(el => {
@@ -220,6 +274,7 @@ async function scene(browser, entry) {
       const mark = {item: fixture.turns[0].items[1].id, dy: -12}
       await page.evaluate(([key, mark]) => localStorage.setItem(key, JSON.stringify(mark)), [key, mark])
     }
+    temporary = assistant
     await page.locator('.phone-thread').filter({hasText: thread.title}).click()
     if (entry.endsWith('-spacing')) {
       await checkSpacing(page, local)
@@ -235,7 +290,12 @@ async function scene(browser, entry) {
       }
       assert.equal(await thumb.count(), 0)
       assert.equal(await files.locator('img').count(), 0)
+      await page.getByRole('button', {name: '结果', exact: true}).click()
+      await page.getByRole('button', {name: '复制路径'}).waitFor()
+      assert.equal(await page.locator('.assistant-pictures').count(), 0)
       assert.equal(reads, 0)
+    } else if (assistant) {
+      await checkAssistant()
     } else {
       await preview()
       assert.ok(reads > 0)
@@ -271,7 +331,8 @@ async function scene(browser, entry) {
 
 const browser = await chromium.launch({channel: 'chrome'})
 try {
-  for (const entry of ['local', 'trusted', 'delegated', 'bottom', 'bookmark', 'desktop-spacing', 'mobile-spacing']) {
+  for (const entry of ['local', 'trusted', 'delegated', 'desktop-assistant', 'mobile-assistant',
+    'bottom', 'bookmark', 'desktop-spacing', 'mobile-spacing']) {
     await scene(browser, entry)
   }
 } finally {

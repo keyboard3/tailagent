@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { FileText, RotateCw, X, ZoomIn, ZoomOut } from 'lucide-vue-next'
 
-const props = defineProps<{ threadId: string; token: string; generation: string; name: string }>()
+const props = defineProps<{ threadId: string; token: string; generation: string; name: string; source?: string }>()
 const item = ref<HTMLLIElement>()
 const dialog = ref<HTMLDialogElement>()
 const visible = ref(false)
@@ -82,7 +82,7 @@ function imageError(event: Event) {
       :title="name" @click="failure = undefined"><RotateCw :size="18" />重试</button>
     <span v-else-if="!url" class="sent-placeholder" :title="name">{{ name }}</span>
     <template v-else>
-      <button type="button" class="sent-thumbnail" :aria-label="'查看大图 · ' + name" :title="name" @click="preview">
+      <button type="button" class="sent-thumbnail" :data-source="source" :aria-label="'查看大图 · ' + name" :title="name" @click="preview">
         <img :key="url" :src="url" :alt="name" decoding="async" @error="imageError" />
       </button>
       <dialog ref="dialog" class="picture-preview" aria-label="图片预览" @close="opened = false" @click.self="dialog?.close()">
