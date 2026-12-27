@@ -31,7 +31,7 @@ const split=computed(()=>splitCodex&&!device&&!state.value?.platformOverview)
 const namespace=(scope:string)=>device?device.id+':'+scope:scope
 type Status = {
   delegated?:boolean; role?:'read'|'control';platformOverview?:boolean
-  platforms?:boolean; host:string; mode:'desktop'|'waiting'|'phone'|'blocked'; generation:string
+  platforms?:boolean; threadDesktop?:boolean; host:string; mode:'desktop'|'waiting'|'phone'|'blocked'; generation:string
   local:boolean; paired:boolean; claimed?:boolean; workspace?:boolean; trusted:boolean; changing:boolean; scope?:string; activeCount?:number; activityRevision?:number
   phase?:'checking'|'busy'|'quitting'|'starting'|'failed'
   message?:string; automatic?:boolean; cancellable?:boolean
@@ -374,6 +374,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
     :scope="namespace(state.scope||state.generation)" @take="open" @home="emit('home')"
     @selection="id=>{initialId=id||undefined;emit('selection',id)}" @control="emit('control')"/>
   <PhoneWorkspace v-else-if="state?.scope && canEnterWorkspace(state)" :key="state.generation+':'+state.scope" :generation="state.generation" :host="label" :scope="namespace(state.scope)" :base="base"
+    :thread-desktop="windows && state.threadDesktop===true"
     :activity-revision="state.activityRevision" :initial-id="initialNew ? undefined : initialId" :initial-new="initialNew" :busy="busy||disconnected||state.changing" :api="api" :resume="resume"
     @refresh="refresh()" @selected="id => phoneSelected = id || undefined" @release="openRelease" />
   <main v-else-if="automaticWaiting" class="control-landing automatic-landing">

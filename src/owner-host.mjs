@@ -67,7 +67,9 @@ if (!(Test-Path -LiteralPath $desktop -PathType Leaf) -or !(Test-Path -LiteralPa
 const openWindows = windowsPackage + String.raw`
 if (![Diagnostics.Process]::GetCurrentProcess().SessionId) { throw 'Desktop session required' }
 $manifest = Get-AppxPackageManifest -Package $package
-$apps = @($manifest.Package.Applications.Application | Where-Object { $_.Executable -eq $appRelative })
+$apps = @($manifest.Package.Applications.Application | Where-Object {
+  $_.Executable -and $_.Executable.Replace('/','\') -eq $appRelative
+})
 if ($apps.Count -ne 1 -or $apps[0].Id -notmatch '^[a-zA-Z][a-zA-Z0-9.]{0,63}$') {
   throw 'Unverified desktop entry point'
 }

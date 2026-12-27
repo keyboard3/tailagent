@@ -1,10 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { extname, isAbsolute, resolve } from 'node:path';
 import MarkdownIt from 'markdown-it';
+import { windowsLinks } from './markdown-windows.mjs';
 import { readLocalImage, readWindowsImage } from './local-image.mjs';
 import { windowsPath } from './windows-files.mjs';
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true });
+if (process.platform === 'win32') markdown.use(windowsLinks);
 const inlineLimit = 8 * 1024 * 1024;
 const localLimit = 12 * 1024 * 1024;
 const inlineLength = 4 * Math.ceil(inlineLimit / 3);

@@ -1,12 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import {dirname,join} from 'node:path'
+import {basename,dirname,join} from 'node:path'
 import os, {tmpdir} from 'node:os'
 import {syncBuiltinESMExports} from 'node:module'
 import {mkdtemp,mkdir,realpath,symlink,rm,rename,unlink} from 'node:fs/promises'
 import {randomUUID} from 'node:crypto'
 import {createOwnerSession} from '../src/owner-session.mjs'
 import {changePreview} from '../src/change-preview.mjs'
+import {installRoot} from '../src/install-root.mjs'
+import {folderRegistry} from '../src/project-folders.mjs'
 
 async function setup(t){
   const home=await mkdtemp(join(await realpath(tmpdir()),'md-projects-'))
@@ -96,8 +98,12 @@ test('delegation keeps the original default roots and cannot reuse direct folder
   const s=createOwnerSession({...options,projectOptions:{scratchBase:join(home,'scratch')}})
   const direct=await s.manageProject({action:'browse'})
   const proxy=await s.manageProject({action:'browse'},true)
-  assert.deepEqual(direct.folders.map(row=>row.name),['Developer','dev','work','projects'])
-  assert.deepEqual(proxy.folders.map(row=>row.name),['Developer','dev'])
+  // An eligible installation parent is appended after the home roots, even for a duplicate basename.
+  const parent=dirname(installRoot)
+  const extra=/^(dev|developer|projects)$/i.test(basename(parent))
+    ? (await folderRegistry({scope:'test',roots:[parent]}).available()).map(row=>row.name) : []
+  assert.deepEqual(direct.folders.map(row=>row.name),['Developer','dev','work','projects',...extra])
+  assert.deepEqual(proxy.folders.map(row=>row.name),['Developer','dev',...extra])
   const [base,remote]=[direct,proxy].map(result=>result.folders.find(row=>row.name==='dev'))
   const work=direct.folders.find(row=>row.name==='work')
   const child=async (folder,delegated)=>(await s.manageProject({action:'browse',key:folder.key},delegated)).folders[0]

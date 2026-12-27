@@ -13,6 +13,7 @@ import {completedActivity} from './owner-activity.mjs'
 import {createOwnerLive} from './owner-live.mjs'
 import {OwnerTurns} from './owner-replies.mjs'
 import {ownerCreation} from './owner-create.mjs'
+import {createThreadDesktop} from './owner-thread-desktop.mjs'
 import {changePreview} from './change-preview.mjs'
 import {ownerAccount} from './owner-account.mjs'
 import {createUploadStore} from './uploads.mjs'
@@ -50,7 +51,7 @@ export async function ownedRows(client,account,id,home=homedir()) {
   return accepted
 }
 
-export function createOwnerSession({client,account,host,lookup=ownedRows,verify=identity,projectOptions,uploadStore=createUploadStore(),
+export function createOwnerSession({client,account,host,desktopGateway,lookup=ownedRows,verify=identity,projectOptions,uploadStore=createUploadStore(),
   directory=localPath('owner-submissions'),legacy=localPath('submissions')}){
   const active=new OwnerTurns(), requests=new Map(), loaded=new Set(), ambiguous=new Set()
   const {ended}=active
@@ -58,6 +59,8 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
   const live=createOwnerLive()
   let choices
   const rpc=(method,params)=>client.request(method,params)
+  const desktop=createThreadDesktop({client,host,gateway:desktopGateway,confirmAccount:other=>same(other,account),
+    authorize,rowFor,snapshot,loaded,active,requests,problem,uuid,ensureWriter})
   async function authorize(){
     requireOk(client.alive && same(await verify(client),account),'账号或工作区已变化，请先交还电脑。')
   }
@@ -76,6 +79,7 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
       if(isScratch(row.cwd)){summary.project='';delete summary.projectKey}
       if(loaded.has(row.id)&&row.status?.type==='idle')
         summary.canPin=threadSummary({...row,status:{type:'notLoaded'}}).canPin
+      if(desktop.has(row.id))summary.canPin=false
       if(active.has(row.id)){
         summary.canPin=false
         if(shared)summary.running=true
@@ -255,8 +259,10 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
       return view
     }))
     await authorize()
+    const ownership=desktop.has(id)?await desktop.describe(id,s):undefined
+    if(ownership)await authorize()
     const unreadReply=shared&&active.unread(id)
-    return {turns,...(shared?{activityRevision:active.revision}:{}),...(unreadReply?{unreadReply}:{}),
+    return {turns,...(ownership&&{desktop:ownership}),...(shared?{activityRevision:active.revision}:{}),...(unreadReply?{unreadReply}:{}),
       settings:{model:s.info.model??null,reasoningEffort:s.info.reasoningEffort??null},
       activeId:active.get(id)??null,requests:[...requests.values()].filter(v=>v.threadId===id).map(v=>v.view),
       blocked:s.blocked||undefined,uncertain:s.unresolved}
@@ -353,9 +359,21 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
     requireOk(!creating.has(id),'新会话仍在创建，请稍候。')
     validateOwnerFiles(data.files)
     if(data.files!==undefined)requireOk(['send','steer'].includes(data.action),'此操作不支持附件。')
-    if(data.action==='pin')return setOwnerPin({client,id,pinned:data.pinned,authorize,rowFor,host,loaded,active})
+    if(data.action==='pin'){
+      requireOk(!desktop.has(id),'请先接回会话再调整置顶。')
+      return setOwnerPin({client,id,pinned:data.pinned,authorize,rowFor,host,loaded,active,webAllowed:desktop.webAllowed})
+    }
     const row=await rowFor(id)
     const kind=data.action
+    if(kind==='desktop'||kind==='reclaim'||data.desktop!==undefined||desktop.has(id)){
+      requireOk(data.files===undefined,'桌面模式不支持附件。')
+      try{return await desktop.action(id,data,recheck)}
+      catch(error){
+        if(kind==='send'&&data.desktop===true&&!error.uncertain&&(error.publicMessage||error.notDispatched))
+          return {state:'rejected',message:error.publicMessage||'桌面暂时无法接收消息，已保留草稿。'}
+        throw error
+      }
+    }
     const current=active.get(id)
     if(['steer','interrupt','answer'].includes(kind)){
       requireOk(current&&current===data.turnId,'执行轮次已变化，请核对后再操作。')
@@ -367,7 +385,7 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
         return {state:'requested',turnId:current}
       }
     }else requireOk(['send','settings'].includes(kind)&&!current,'正在执行，请使用追加或停止。')
-    requireOk(!(host.running ? await host.running() : (await host.inspect()).running),'电脑端已打开，请先退出桌面端或交还电脑。')
+    requireOk(await desktop.webAllowed(),'无法确认桌面身份，请先核对电脑主控状态。')
     if(kind!=='settings')requireOk(typeof data.text==='string'&&(data.text.trim()||data.files?.length)&&data.text.length<=100000,'消息为空或过长。')
     if(kind==='settings'){
       const {models:catalog}=await models()
@@ -401,7 +419,7 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
       await rowFor(id)
       const pids=await host.owners(id)
       requireOk(pids.length===1&&pids[0]===client.pid,'当前会话的控制权已变化。')
-      requireOk(!(host.running?await host.running():(await host.inspect()).running),'电脑端已打开，请先交还电脑。')
+      requireOk(await desktop.webAllowed(),'无法确认桌面身份，请先核对电脑主控状态。')
       const now=await snapshot(id,true)
       if(kind==='steer'){
         requireOk(!now.unresolved&&now.head?.id===current&&now.head.status==='inProgress','执行轮次已变化，请核对后重试。')
@@ -437,6 +455,7 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
   }
   async function canRelease(){
     requireOk(!active.size&&!requests.size,'任务或请求还未结束。请等待完成，或在原会话中停止。')
+    await desktop.checkRelease()
     for(const id of loaded){
       const t=await meta(id)
       requireOk(['idle','notLoaded'].includes(t.status?.type),'尚未确认所有任务结束。')
@@ -453,7 +472,7 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
   }
   const accountInfo=()=>ownerAccount({client,account,authorize})
   const {create,creation,projects,creating,manageProject,isScratch}=ownerCreation({client,host,authorize,lookup,account,directory,models,projectOptions,
-    loaded,active,ended,ambiguous,rowFor,reserveFirst:reserve,uploadStore,
+    loaded,active,ended,ambiguous,rowFor,reserveFirst:reserve,uploadStore,webAllowed:desktop.webAllowed,
     async clearFirst(id,key){
       const value=await readFile(pendingFile(id),'utf8').catch(()=>null)
       if(value===key)await unlink(pendingFile(id)).catch(()=>{})

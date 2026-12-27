@@ -4,7 +4,7 @@ import { Check, ChevronDown, X } from 'lucide-vue-next'
 
 type Model = { id: string; displayName: string; efforts: string[] }
 type Kind = 'model' | 'effort'
-const props = defineProps<{ models: Model[]; model: string; effort: string; disabled: boolean }>()
+const props = defineProps<{ models: Model[]; model: string; effort: string; disabled: boolean; hasModelAction?: boolean }>()
 const emit = defineEmits<{ model: [value: string]; effort: [value: string] }>()
 
 const efforts: Record<string, string> = {
@@ -16,7 +16,7 @@ const effortName = (effort: string) => (efforts[effort] ?? effort) + '思考'
 const currentModel = computed(() => props.models.find(model => model.id === props.model))
 const modelText = computed(() => currentModel.value ? modelName(currentModel.value) : props.model || '模型')
 const effortText = computed(() => props.effort ? effortName(props.effort) : '思考强度')
-const modelDisabled = computed(() => props.disabled || !props.models.some(model => model.efforts.length))
+const modelDisabled = computed(() => props.disabled || (!props.hasModelAction && !props.models.some(model => model.efforts.length)))
 const effortDisabled = computed(() => props.disabled || !currentModel.value?.efforts.length)
 
 const panel = ref<HTMLDialogElement>()
@@ -115,6 +115,7 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
           <X :size="19" aria-hidden="true" />
         </button>
       </header>
+      <slot v-if="active === 'model'" name="model-action" :close="close" />
       <div ref="list" class="picker-options" role="group" :aria-label="title" @keydown="navigate">
         <button v-for="option in options" :key="option.value" class="picker-option" type="button"
           :aria-pressed="selected === option.value" :disabled="option.disabled" @click="choose(option.value)">

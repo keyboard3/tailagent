@@ -1,6 +1,8 @@
 import MarkdownIt from 'markdown-it'
+import { windowsLinks } from '../../src/markdown-windows.mjs'
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true })
+markdown.use(windowsLinks)
 type Token = ReturnType<typeof markdown.parse>[number]
 
 export interface Diagram {

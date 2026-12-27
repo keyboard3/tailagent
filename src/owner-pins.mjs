@@ -28,7 +28,7 @@ function conflict(publicMessage) {
   return Object.assign(new Error(publicMessage), { publicMessage, statusCode: 409 });
 }
 
-export async function setOwnerPin({ client, id, pinned, authorize, rowFor, host, loaded, active }) {
+export async function setOwnerPin({ client, id, pinned, authorize, rowFor, host, loaded, active, webAllowed }) {
   if (typeof pinned !== 'boolean') throw conflict('置顶状态无效。');
   await authorize();
   const row = await rowFor(id);
@@ -41,7 +41,7 @@ export async function setOwnerPin({ client, id, pinned, authorize, rowFor, host,
   let running;
   let owners;
   try {
-    running = host.running ? await host.running() : (await host.inspect()).running;
+    running = webAllowed ? !(await webAllowed()) : host.running ? await host.running() : (await host.inspect()).running;
     if (running === false) owners = await host.owners(id);
   } catch {
     throw conflict('无法确认当前会话允许更新置顶。');

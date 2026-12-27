@@ -17,7 +17,7 @@ const pathKey=value=>{
   return process.platform==='win32'?path.toLowerCase():path
 }
 
-export function ownerCreation({client,host,authorize,lookup,account,directory,models,loaded,active,ended,ambiguous,rowFor,reserveFirst,clearFirst,projectOptions,uploadStore}){
+export function ownerCreation({client,host,authorize,lookup,account,directory,models,loaded,active,ended,ambiguous,rowFor,reserveFirst,clearFirst,projectOptions,uploadStore,webAllowed}){
   const manager=projectManager({client,authorize,alone,account,...projectOptions})
   let managing=false
   const root=join(directory,'creations',digest([account.userId,account.accountId,account.sessionId]))
@@ -100,6 +100,11 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
     valid(!(host.running?await host.running():(await host.inspect()).running),'电脑已打开，请先核对主控状态。')
     await authorize()
   }
+  async function canCreate(){
+    if(!webAllowed)return alone()
+    valid(await webAllowed(),'无法确认桌面身份，未新建会话。')
+    await authorize()
+  }
   async function create(data,recheckUpload,delegated=false){
     const {clientId:key,text,projectKey,model,effort,files}=data
     validateOwnerFiles(files)
@@ -118,7 +123,7 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       if(choice.temporary)await manager.prepareScratch()
       const {cwd,projectId}=choice
       if(model||effort)valid(model&&effort&&(await models()).models.some(m=>m.id===model&&m.efforts.includes(effort)),'模型或思考强度不可用，请重新选择。')
-      await alone()
+      await canCreate()
       valid(await checked(cwd),'项目目录不可用，请更换项目。')
       // Never accept a filesystem path, provider, approval or sandbox override from the phone.
       const {thread}=await client.request('thread/start',{cwd,ephemeral:false,...(projectId?{projectId}:{}),
@@ -133,7 +138,7 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       async function checkWriter(){
         const pids=await host.owners(id)
         valid(Number.isSafeInteger(client.pid)&&client.pid>0&&pids.length===1&&pids[0]===client.pid,'未能确认 Web 主控，尚未发送。')
-        await alone()
+        await canCreate()
         valid(!active.has(id)&&loaded.has(id),'会话状态发生变化，尚未发送。')
       }
       await checkWriter()

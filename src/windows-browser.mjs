@@ -10,6 +10,7 @@ import {readWindowsIndex} from './windows-index.mjs';
 import {readWindowsHeader,readWindowsEvent} from './windows-rollout.mjs';
 
 const sources = ['vscode','cli','exec'];
+const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/;
 const limit = 24;
 const denied = () => failure(404,'找不到当前可访问的会话。');
 const changed = () => Object.assign(failure(409,'会话范围已变化，请刷新列表。'),{scopeChanged:true});
@@ -129,7 +130,7 @@ export function createWindowsBrowser(connection,{
 }={}) {
   const secret=randomBytes(32);
   const cursors=new Map(),writing=new Map();
-  let active,images,paused=false;
+  let active,images,paused;
   const changes=createSettingsQueue({
     delay:settingsDelay,ttl:settingsTtl,
     probe:(id,desktop)=>guard===windowsGuard
@@ -160,9 +161,15 @@ export function createWindowsBrowser(connection,{
     return key;
   }
 
-  async function run(expected,action,args,options) {
-    if (paused) throw conflict('正在交接控制权，请刷新页面。');
-    const target=['pin','history','image','send','wake','control','controls'].includes(action)?args[0]:null;
+  // Only internal owner operations receive the current pause token. Never
+  // accept it via forScope options, or reuse it across handoffs.
+  async function run(expected,action,args,options,pauseToken) {
+    function checkAccess() {
+      if (paused && !pauseToken) throw conflict('正在交接控制权，请刷新页面。');
+      if (paused!==pauseToken) throw changed();
+    }
+    checkAccess();
+    const target=['pin','history','image','send','wake','control','controls','writer'].includes(action)?args[0]:null;
     const write=action==='send' || action==='pin' || action==='control';
     if (write && writing.has(target)) {
       if (action==='send' && writing.get(target)===args[1].clientId) return unknown();
@@ -174,7 +181,12 @@ export function createWindowsBrowser(connection,{
       return await connection.read(async(client,desktop,fresh)=>{
         options?.signal?.throwIfAborted();
         const account=await identity(client);
-        if (options?.confirmOwnerAccount && !options.confirmOwnerAccount(account)) return {accountChanged:true};
+        checkAccess();
+        if (options?.confirmOwnerAccount && await options.confirmOwnerAccount(account)!==true) {
+          if (action==='list') return {accountChanged:true};
+          throw changed();
+        }
+        checkAccess();
         const scope=fingerprint(desktop,account);
         activate(scope);
         if (expected!=null && scope!==expected) throw changed();
@@ -190,7 +202,10 @@ export function createWindowsBrowser(connection,{
         }
         async function confirm() {
           client=await fresh();
-          const current=fingerprint(desktop,await identity(client));
+          const login=await identity(client);
+          if (options?.confirmOwnerAccount && await options.confirmOwnerAccount(login)!==true) throw changed();
+          checkAccess();
+          const current=fingerprint(desktop,login);
           activate(current);
           if (scope!==current) throw changed();
         }
@@ -289,6 +304,7 @@ export function createWindowsBrowser(connection,{
             const queued=page(await client.request('thread/queue/list',{threadId:target,limit:1}),1);
             if (queued.nextCursor || queued.data.length!==1 || queued.data[0]?.clientUserMessageId!==args[1]) return;
           await preflight(true);
+          checkAccess();
           await wake(target,desktop);
           return;
         }
@@ -312,10 +328,16 @@ export function createWindowsBrowser(connection,{
                   // File preparation can be slow. Take the final status sample
                   // after it and keep the same expected turn across the check.
                   try {
+                    if (pauseToken) {
+                      await confirm();
+                      if ((await lock()).loaded!==true) throw conflict('桌面已释放会话，请刷新后再发送。');
+                    }
                     const [turn]=await latest();
                     const queue=page(await client.request('thread/queue/list',{threadId:target,limit:1}),1);
                     const event=await readEvent(location(checkRow(target)));
-                    if (queue.data.length || queue.nextCursor || turn?.id!==lastTurn || turn.status!=='completed' ||
+                    checkAccess();
+                    if (queue.data.length || queue.nextCursor || turn?.id!==lastTurn ||
+                        (args[1].expectedTurnId && turn.id!==args[1].expectedTurnId) || turn.status!=='completed' ||
                         turn.error!=null || event?.turnId!==lastTurn || event.type!=='task_complete') {
                       throw conflict('会话状态已变化，请重新核对。');
                     }
@@ -376,7 +398,9 @@ export function createWindowsBrowser(connection,{
           wake:async()=>{
             if (!dispatched || !lastTurn) return;
             const wakeArgs=[target,args[1].clientId,lastTurn];
-            setTimeout(()=>run(scope,'wake',wakeArgs,{background:true}).catch(()=>{
+            setTimeout(()=>run(scope,'wake',wakeArgs,{
+              background:true,confirmOwnerAccount:options?.confirmOwnerAccount
+            },pauseToken).catch(()=>{
               // Consumption may have won the race. Never repeat an enqueue or URI.
             }),wakeDelay).unref();
           }
@@ -392,7 +416,10 @@ export function createWindowsBrowser(connection,{
         async function checkGoal() {
           if (await goalStatus()==='active') throw conflict('目标正在执行，请先在电脑上核对。');
         }
-        if (action==='controls') {
+        if (action==='writer') {
+          const loaded=await lock().then(value=>value.loaded,()=>undefined);
+          result={writer:loaded===true?'desktop':loaded===false?'free':'unknown'};
+        } else if (action==='controls') {
           const {models}=await gateway.models();
           // Only disclose the status of this thread. Keep the goal and budget local.
           const status=await goalStatus().catch(()=> 'unknown');
@@ -407,6 +434,7 @@ export function createWindowsBrowser(connection,{
             await confirm();
             rows=await gather();
             checkRow(target);
+            checkAccess();
           };
           result=await controlDesktop(args[1],{
             authorize,
@@ -511,16 +539,44 @@ export function createWindowsBrowser(connection,{
   }
   return {check:connection.check,scope:options=>run(null,'scope',[],options),forScope,checkHandoff,
     async ownerDesktopReady(confirmOwnerAccount,{signal}={}){
-      const result=await run(null,'list',[null],{confirmOwnerAccount,signal});
+      if (typeof confirmOwnerAccount!=='function') throw changed();
+      const result=await run(null,'list',[null],{confirmOwnerAccount,signal},paused);
       if (result.accountChanged) return result;
       if (!Array.isArray(result.threads)) throw unavailable();
       return {ready:true,desktopScope:result.scope};
     },
+    async ownerThreadDesktop(confirmOwnerAccount,id){
+      const token=paused;
+      if (!token || typeof confirmOwnerAccount!=='function') throw changed();
+      if (typeof id!=='string' || !uuid.test(id.toLowerCase())) throw denied();
+      const target=id.toLowerCase();
+      const options={confirmOwnerAccount};
+      const {scope}=await run(null,'scope',[],options,token);
+      return {
+        scope,
+        async check(){
+          await run(scope,'scope',[],options,token);
+          return true;
+        },
+        async writer(){
+          return (await run(scope,'writer',[target],options,token)).writer;
+        },
+        open:()=>run(scope,'control',[target,{action:'open'}],options,token),
+        history:()=>run(scope,'history',[target,null],options,token),
+        async send(input){
+          const {clientId,text,files,expectedTurnId}=input??{};
+          if (typeof clientId!=='string' || !uuid.test(clientId))
+            throw Object.assign(failure(400,'消息 ID 无效。'),{notDispatched:true});
+          if (!valid(expectedTurnId)) throw Object.assign(conflict('请先核对最近一轮。'),{notDispatched:true});
+          return run(scope,'send',[target,{clientId,text,files,expectedTurnId}],options,token);
+        }
+      };
+    },
     pauseDesktop(){
       checkHandoff();
-      paused=true;
+      paused=Symbol();
     },
-    resumeDesktop(){ paused=false; active=undefined; },
+    resumeDesktop(){ paused=undefined; active=undefined; },
     ownerIdentity:()=>connection.read(client=>identity(client)),
   };
 }

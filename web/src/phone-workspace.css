@@ -238,6 +238,18 @@
 .phone-notice p { margin: 0; overflow-wrap: anywhere; }
 .phone-notice p + p { margin-top: 3px; }
 .phone-notice button { margin-block-start: 5px; }
+.phone-handoff, .phone-thread-desktop {
+  display: flex; align-items: center; gap: 10px; border-radius: 12px;
+  color: var(--ink); background: var(--control); text-align: start;
+}
+.phone-handoff { flex: none; margin: 8px 3px 0; padding: 10px 12px; border: 0; font-size: 14px; font-weight: 600; }
+.phone-handoff:hover:not(:disabled) { background: var(--control-hover); }
+.phone-handoff:disabled { opacity: .6; }
+.phone-handoff small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; font-weight: 400; }
+.phone-handoff svg, .phone-thread-desktop svg { flex: none; color: var(--green); }
+.phone-thread-desktop { padding: 5px 8px 5px 12px; margin-bottom: 6px; min-height: 42px; font-size: 13px; line-height: 1.45; }
+.phone-thread-desktop span { flex: 1; overflow-wrap: anywhere; }
+.phone-thread-desktop button { flex: none; color: var(--green); }
 .phone-composer {
   padding: 6px 8px 7px;
   border: 1px solid var(--edge);

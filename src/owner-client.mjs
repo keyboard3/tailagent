@@ -31,7 +31,7 @@ function notify(handler, ...args) {
 
 export function createOwnerClient({
   executable, cwd, env, spawnProcess = spawn, onEvent, onExit, onRequest,
-  experimentalSteps = false, timeoutMs = 30_000, acpArgs
+  experimentalSteps = false, timeoutMs = 30_000, acpArgs, immediateUnload = false
 }) {
   // ACP also uses newline-delimited JSON-RPC. Only internal launchers supply argv.
   const frameFor = acpArgs ? value => encode({jsonrpc:'2.0', ...value}) : encode;
@@ -198,6 +198,8 @@ export function createOwnerClient({
 
   async function launch() {
     const args = acpArgs ?? ['app-server', '--listen', 'stdio://'];
+    // Only this Web owner process should unload idle, unsubscribed threads immediately.
+    if (!acpArgs && immediateUnload === true) args.unshift('-c', 'thread_unload_delay_secs=0');
     if (experimentalSteps === true) args.unshift('--enable', 'step_model_switching');
     const spawnError = failure('spawn', 'Could not start the official app-server.');
     try {

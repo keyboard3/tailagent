@@ -69,6 +69,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
   const workspace=ctx=>mode==='phone'&&!delegates.has(ctx)&&(ctx.local===true||
     !!ctx.principal?.key&&(!principalKey||eq(principalKey,ctx.principal.key)))
   const canUseSession=ctx=>authorized(ctx)||workspace(ctx)
+  const threadDesktop=host.platform==='win32'&&typeof gateway?.ownerThreadDesktop==='function'
   async function recheckIdentity(ctx){
     if(ctx.principal?.key)check(await ctx.principal.recheck?.(),'请重新验证身份。',403)
   }
@@ -79,7 +80,8 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
     const auto=mode==='waiting'&&!!job
     const shared=workspace(ctx)
     return {mode,generation,local,paired:mine,claimed:mine&&(localClaim||!!principalKey),platformOverview:true,
-      workspace:shared,trusted,platforms:!!(local||trusted)&&(mode==='desktop'||shared),host:host.platform==='darwin'?'Mac':'Windows',
+      workspace:shared,trusted,...(shared&&threadDesktop&&{threadDesktop:true}),
+      platforms:!!(local||trusted)&&(mode==='desktop'||shared),host:host.platform==='darwin'?'Mac':'Windows',
       automatic:auto,phase:auto&&visible?job.phase:undefined,message:auto&&visible?job.message:undefined,
       cancellable:mode==='waiting'&&visible&&(!job||job.cancellable),
       scope:mode==='phone'&&(mine||shared)?scope:undefined,changing:transitioning,
@@ -194,6 +196,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
     endStreams()
     try{
       const current=makeClient({executable:info.executable,cwd,env,
+        immediateUnload:threadDesktop,
         onEvent:(method,p)=>{if(client===current)session?.event(method,p)},
         onRequest:(method,p)=>client===current&&session?session.onRequest(method,p):undefined,
         onExit:()=>{if(client===current&&mode==='phone'&&!transitioning){session?.dispose();change('blocked')}}
@@ -204,7 +207,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
       scope=accountKey(account)
       check(!expected||expected===scope,'电脑登录账号已改变，请取消交接并重新申请接管。')
       bound=scope
-      session=makeSession({client,account,host,verify})
+      session=makeSession({client,account,host,verify,desktopGateway:threadDesktop?gateway:undefined})
       await session.list()
       const after=await host.inspect()
       check(client.alive&&!after.running&&info.executable===after.executable,'电脑端已经重新打开或安装发生变化，未接管。')
@@ -359,6 +362,9 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
         }finally{creating=false}
       }
       if(data!==undefined&&id){
+        if(['desktop','reclaim'].includes(data.action)||data.desktop!==undefined){
+          check(threadDesktop&&workspace(ctx)&&!delegates.has(ctx),'仅限直连 Windows 的主控页面。',403)
+        }
         if(writing.has(id))throw Object.assign(problem('上一项操作仍在确认，请勿重复提交。'),{uncertain:true})
         writing.add(id)
         try{

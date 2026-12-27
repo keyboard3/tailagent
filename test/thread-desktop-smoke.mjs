@@ -1,0 +1,150 @@
+// Run after npm run build. Playwright intercepts the entire owner API, including sends.
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+import { chromium, devices } from 'playwright'
+import { createWebAssets } from '../src/web-assets.mjs'
+
+const dist = process.env.MOBIDESK_SMOKE_DIST || fileURLToPath(new URL('../dist/', import.meta.url))
+const asset = createWebAssets({ dist, windows: true })
+const origin = 'https://relay.example.ts.net:10443'
+const browser = await chromium.launch({ channel: 'chrome' })
+async function scene(mode) {
+  const page = await browser.newPage({ ...devices['Pixel 7'], deviceScaleFactor: 1, serviceWorkers: 'block' })
+  page.setDefaultTimeout(6500)
+  const errors = [], posts = []
+  page.on('pageerror', e => errors.push(e))
+  const thread = { id: randomUUID(), title: '示例会话', project: '示例项目', updatedAt: Date.now() / 1000 }
+  const status = {
+    host: mode === 'mac' ? 'Mac' : 'Windows', mode: 'phone', scope: 's'.repeat(43), generation: randomUUID(),
+    trusted: true, workspace: true, paired: false, local: false, changing: false, platforms: false, threadDesktop: mode !== 'off'
+  }
+  const detail = {
+    activeId: null, requests: [], settings: { model: 'fixture', reasoningEffort: 'high' },
+    turns: [{ id: 'before', status: 'completed', items: [{ id: 'answer', kind: 'answer', text: '上一轮回复' }] }]
+  }
+  const path = '/api/owner/threads/' + thread.id
+  await page.route('**/*', async route => {
+    try {
+      const request = route.request()
+      const url = new URL(request.url())
+      assert.equal(url.origin, origin)
+      const key = url.pathname
+      if (!key.startsWith('/api/')) return await route.fulfill(await asset(key))
+      const reply = json => route.fulfill({ json })
+      if (request.method() === 'POST') {
+        assert.equal(key, path)
+        const body = request.postDataJSON()
+        posts.push(body)
+        if (body.action === 'desktop') {
+          detail.desktop = { phase: 'opening', canSend: false, message: '正在打开桌面' }
+          return await reply({ state: 'requested' })
+        }
+        if (body.action === 'reclaim') {
+          detail.desktop = { phase: 'waiting', canSend: false, message: '等待桌面退出' }
+          return await reply({ state: 'waiting' })
+        }
+        assert.equal(body.action, 'send')
+        if (body.desktop) {
+          detail.desktop.canSend = false
+          return await reply({ state: 'queued' })
+        }
+        detail.turns.push({ id: 'web', status: 'completed', items: [{ id: 'normal', kind: 'user', text: body.text, clientId: body.clientId }] })
+        return await reply({ state: 'accepted' })
+      }
+      if (key === '/api/scope') return await route.fulfill({ status: 409, json: { message: 'Web 主控中' } })
+      if (key === '/api/threads') return await reply({ scope: status.scope, threads: [] })
+      if (key === '/api/owner/status') return await reply(status)
+      if (key === '/api/owner/devices') return await reply({ devices: [], directConnect: true })
+      if (key === '/api/owner/threads') return await reply({ threads: [thread] })
+      if (key === '/api/owner/models') return await reply({ models: [{ id: 'fixture', displayName: '示例模型', efforts: ['high'] }] })
+      if (key === '/api/owner/projects') return await reply({ projects: [] })
+      if (key === '/api/owner/account') return await reply({ limits: [] })
+      if (key === path + '/live') return await route.fulfill({ contentType: 'application/x-ndjson', body: '{"type":"ready"}\n' })
+      assert.equal(key, path)
+      return await reply(detail)
+    } catch (e) {
+      errors.push(e)
+      await route.abort().catch(() => {})
+    }
+  })
+  try {
+    await page.goto(origin)
+    await page.locator('.phone-thread').filter({ hasText: thread.title }).click()
+    const send = page.locator('.phone-send')
+    const model = page.locator('.model-trigger')
+    const handoff = page.locator('.phone-handoff')
+    const draft = page.getByLabel('会话草稿')
+    const sync = () => page.getByLabel('重新同步会话').click()
+    await draft.fill('交接不会发送这条草稿')
+    await model.click()
+    await page.locator('.picker-sheet[open]').waitFor()
+    if (mode !== 'windows') {
+      assert.equal(await handoff.count(), 0)
+      assert.deepEqual(posts, [])
+      return
+    }
+    await handoff.click()
+    await page.getByText('正在打开桌面').waitFor()
+    assert.deepEqual(posts, [{ action: 'desktop', expectedTurnId: 'before' }])
+    assert.equal(await draft.inputValue(), '交接不会发送这条草稿')
+    assert.ok(await send.isDisabled())
+    assert.ok(await model.isDisabled())
+    assert.equal(await page.locator('.attachment-toggle,.phone-finished').count(), 0)
+    detail.desktop = { phase: 'desktop', canSend: true, message: '桌面可接收文字' }
+    await sync()
+    await page.getByText('桌面可接收文字').waitFor()
+    await draft.fill('字'.repeat(16001))
+    assert.ok(await send.isDisabled())
+    await page.getByText(/桌面消息最多/).waitFor()
+    await draft.fill('交接不会发送这条草稿')
+    await send.click()
+    const queued = page.getByText(/消息已入队/)
+    await queued.waitFor()
+    assert.deepEqual(posts[1], { action: 'send', desktop: true, expectedTurnId: 'before', turnId: null,
+      text: '交接不会发送这条草稿', clientId: posts[1].clientId })
+    assert.ok(posts[1].clientId)
+    assert.equal(await draft.inputValue(), '')
+    await page.reload()
+    await queued.waitFor()
+    await draft.fill('下一条草稿')
+    await draft.press('Control+Enter')
+    assert.ok(await send.isDisabled())
+    assert.equal(posts.length, 2)
+    detail.turns.push({ id: 'running', status: 'inProgress', items: [
+      { id: 'user', kind: 'user', clientId: posts[1].clientId, text: posts[1].text },
+      { id: 'progress', kind: 'progress', text: '更新桌面进度' }
+    ] })
+    detail.requests = [{ id: 'approval', kind: 'approval', title: '需要确认', detail: '示例请求' }]
+    await sync()
+    await page.locator('.phone-progress-note[open]').waitFor()
+    assert.equal(await queued.count(), 0)
+    assert.equal(await page.locator('.phone-stop,.phone-local').count(), 0)
+    assert.ok(await page.getByRole('button', { name: '批准' }).isDisabled())
+    assert.ok(await send.isDisabled())
+    detail.requests = []
+    detail.turns.at(-1).status = 'completed'
+    detail.desktop = { phase: 'unknown', canSend: false, message: '桌面状态待核对' }
+    await sync()
+    await page.getByText('桌面状态待核对').waitFor()
+    await page.getByRole('button', { name: '核对并接回' }).click()
+    await page.getByText(/尚未接回。等待桌面退出/).waitFor()
+    assert.deepEqual(posts[2], { action: 'reclaim', expectedTurnId: 'running' })
+    assert.ok(await send.isDisabled())
+    delete detail.desktop
+    await page.locator('.phone-thread-desktop').waitFor({ state: 'detached' })
+    assert.equal(posts.length, 3)
+    assert.equal(await draft.inputValue(), '下一条草稿')
+    await send.click()
+    await page.locator('.phone-turn').getByText('下一条草稿').waitFor()
+    assert.equal(posts.length, 4)
+    assert.equal('desktop' in posts[3], false)
+  } finally {
+    await page.close()
+    assert.deepEqual(errors, [])
+  }
+}
+try {
+  for (const mode of ['windows', 'mac', 'off']) await scene(mode)
+  console.log('PASS single-thread desktop handoff, queue, progress, reclaim and capability gates')
+} finally { await browser.close() }

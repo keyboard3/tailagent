@@ -48,6 +48,7 @@ type PhoneRequest = {
   questions?: Question[]
 }
 type Detail = {
+  desktop?: { phase: 'opening' | 'desktop' | 'waiting' | 'unknown'; canSend: boolean; message: string }
   turns: Turn[]
   settings: ThreadSettings
   activityRevision?: number
@@ -57,11 +58,12 @@ type Detail = {
   blocked?: string
   uncertain?: boolean
 }
-type Pending = { clientId: string; draft: string; card?: boolean; cleared?: boolean; accepted?: boolean; attachmentNames?: string[] }
-type Action = 'settings' | 'send' | 'steer' | 'interrupt' | 'answer'
+type Pending = { clientId: string; draft: string; card?: boolean; cleared?: boolean; accepted?: boolean; queued?: boolean; attachmentNames?: string[] }
+type Action = 'settings' | 'send' | 'steer' | 'interrupt' | 'answer' | 'desktop' | 'reclaim'
 
 const props = defineProps<{
   base?: string
+  threadDesktop?: boolean
   generation: string
   activityRevision?: number
   host: string
@@ -204,19 +206,42 @@ const groups = computed(() => {
   ].filter(group => group.name === '项目' ? projects.value.length : group.rows.length)
 })
 const replies = computed(() => questionReplies(detail.value?.turns ?? []))
-const activeId = computed(() => detail.value?.activeId ?? null)
+const desktop = computed(() => detail.value?.desktop)
+const latestTurn = computed(() => detail.value?.turns.at(-1))
+// Desktop progress arrives through history even if the Web client owns no active turn.
+const activeId = computed(() => detail.value?.activeId ??
+  (desktop.value && latestTurn.value?.status === 'inProgress' ? latestTurn.value.id : null))
 const liveRequests = computed(() => detail.value?.requests ?? [])
 const blocked = computed(() => detail.value?.blocked?.trim() ?? '')
 const uncertain = computed(() => Boolean(detail.value?.uncertain))
 const awaitingEcho = computed(() => !!pending.value && !actionError.value && (!!action.value || !!pending.value.accepted))
-const writeAllowed = computed(() =>
-  Boolean(detail.value && !loading.value && !syncError.value && !blocked.value && !uncertain.value &&
-    !pending.value && !props.busy && !action.value && !checking.value))
+const desktopSupported = computed(() => props.threadDesktop === true && props.base === '/api/owner' && props.host === 'Windows')
+const reclaimWaiting = ref(false)
+const desktopTooLong = computed(() => !!desktop.value && draft.value.length > 16000)
+const blockedNotice = computed(() => !uncertain.value && blocked.value !== desktop.value?.message && blocked.value)
+const ready = computed(() => !!detail.value && !loading.value && !syncError.value && !props.busy && !action.value && !checking.value)
+const canSubmit = computed(() => ready.value && !blocked.value && !uncertain.value && !pending.value)
+const writeAllowed = computed(() => canSubmit.value && !desktop.value)
 const settingsAllowed = computed(() => writeAllowed.value && !activeId.value && !liveRequests.value.length)
+const canHandoff = computed(() => desktopSupported.value && settingsAllowed.value && !!latestTurn.value?.id &&
+  ['completed', 'failed', 'interrupted'].includes(latestTurn.value.status) && !pinning.value &&
+  !attachments.value.state.preparing && !attachments.value.state.items.length)
+const canReclaim = computed(() => desktopSupported.value && ready.value && !!desktop.value && !activeId.value &&
+  !liveRequests.value.length && !pending.value?.queued && !!latestTurn.value?.id)
+const canSend = computed(() => {
+  if (!canSubmit.value || liveRequests.value.length || !hasContent.value || attachments.value.state.preparing) return false
+  if (!desktop.value) return true
+  return desktopSupported.value && desktop.value.phase === 'desktop' && desktop.value.canSend === true &&
+    !activeId.value && !!latestTurn.value?.id && !desktopTooLong.value && !attachments.value.state.items.length
+})
 const currentModel = computed(() => models.value.find(model => model.id === detail.value?.settings?.model))
-const composerHint = computed(() => activeId.value ? '追加给当前轮次…' : '给 Codex 发消息…')
+const composerHint = computed(() => desktop.value
+  ? (desktop.value.canSend && !activeId.value ? '给桌面 Codex 发文字消息…' : '暂时无法发送，可先写草稿…')
+  : activeId.value ? '追加给当前轮次…' : '给 Codex 发消息…')
+const sendLabel = computed(() => desktop.value ? '发送文字到桌面' : activeId.value ? '追加给当前轮次' : '发送消息')
 const syncLabel = computed(() => {
   if (syncError.value) return '连接中断'
+  if (desktop.value) return desktop.value.phase === 'unknown' ? '待核对' : '桌面模式'
   if (awaitingEcho.value) {
     return connected.value ? '实时连接' : '同步中'
   }
@@ -389,6 +414,7 @@ async function readThread(id: string, read: number) {
     filterReceipt(id, result)
     const resume = !detail.value && !!restore('reading', id)
     detail.value = result
+    if (!result.desktop) reclaimWaiting.value = false
     syncError.value = ''
     const sent = pending.value
     if (sent && result.turns.some(turn => turn.items.some(item => item.clientId === sent.clientId))) {
@@ -507,6 +533,7 @@ function select(id: string) {
   store('selected', id)
   draft.value = restore('draft', id)
   pending.value = resumePending(id)
+  reclaimWaiting.value = false
   answers.value = {}
   customAnswers.value.clear()
   detail.value = undefined
@@ -541,7 +568,7 @@ async function checkSync() {
   finally { checking.value = false }
 }
 async function clearPendingAfterCheck() {
-  if (!pending.value || checking.value || action.value) return
+  if (!pending.value || pending.value.queued || checking.value || action.value) return
   checking.value = true
   try {
     if (await readDetail() && !uncertain.value) {
@@ -563,11 +590,18 @@ function requestClientId() {
 }
 
 async function perform(kind: Action, payload: Record<string, unknown>, submission?: Pending) {
-  if (!writeAllowed.value) return
+  if (kind === 'desktop') {
+    if (!canHandoff.value) return
+  } else if (kind === 'reclaim') {
+    if (!canReclaim.value) return
+  } else if (kind === 'send' && payload.desktop === true) {
+    if (!desktop.value || !canSend.value) return
+  } else if (!writeAllowed.value) return
   const id = selectedId.value
   const started = performance.now()
   const expectedTurnId = detail.value?.turns.at(-1)?.id ?? null
   action.value = kind
+  reclaimWaiting.value = false
   actionError.value = ''
   if (submission) {
     firstOutput = undefined
@@ -579,8 +613,16 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
   try {
     const result = await props.api(threadPath(id), { action: kind, ...payload, expectedTurnId })
     if (destroyed) return
+    if ((kind === 'desktop' || kind === 'reclaim') && !['requested', 'confirmed', 'waiting'].includes(result?.state)) {
+      throw new Error(result?.message || '交接结果待核对，请重新同步。')
+    }
+    if (kind === 'reclaim') reclaimWaiting.value = result.state === 'waiting'
     if (submission) {
-      if (result?.state === 'rejected' && submission.attachmentNames) {
+      if (result?.state === 'queued' && payload.desktop === true) {
+        if (pending.value?.clientId === submission.clientId) holdPending({ ...submission, queued: true })
+        return
+      }
+      if (result?.state === 'rejected' && (submission.attachmentNames || payload.desktop === true)) {
         if (!draft.value) rememberDraft(submission.draft)
         holdPending(null)
         actionError.value = result.message || '消息未发送，草稿已保留。'
@@ -605,6 +647,8 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
     }
   } finally {
     if (!destroyed) {
+      // A live refresh may have begun before the handoff or queued send was acknowledged.
+      if (kind === 'desktop' || kind === 'reclaim' || payload.desktop === true) ++detailRead
       await readDetail()
       action.value = undefined
     }
@@ -617,12 +661,13 @@ function agree(turn: string, item: string, text: string) {
   void perform('send', { text: submission.draft, clientId: submission.clientId, turnId: null }, submission)
 }
 function send() {
-  if (!writeAllowed.value || liveRequests.value.length || !hasContent.value || attachments.value.state.preparing) return
+  if (!canSend.value) return
   const files = attachments.value.state.items.map(item => item.file)
   const submission = { clientId: requestClientId(), draft: draft.value, cleared: true,
     ...(files.length ? { attachmentNames: files.map(file => file.name) } : {}) }
   void perform(activeId.value ? 'steer' : 'send', {
     text: submission.draft, clientId: submission.clientId, turnId: activeId.value,
+    ...(desktop.value ? { desktop: true } : {}),
     ...(files.length ? { files } : {}),
   }, submission)
 }
@@ -668,9 +713,9 @@ function confirmAnswer() {
     respond(request, true, pendingAnswer.key)
   }
 }
-watch([selectedId, activeId, liveRequests], () => {
+watch([selectedId, activeId, liveRequests, desktop], () => {
   const current = answerConfirmation.value
-  if (current && !liveRequests.value.some(r => responseKey(r) === current.key)) answerConfirmation.value = undefined
+  if (current && (desktop.value || !liveRequests.value.some(r => responseKey(r) === current.key))) answerConfirmation.value = undefined
 }, { deep: true, flush: 'sync' })
 function respond(request: PhoneRequest, accept: boolean, confirmedKey?: string) {
   if (!writeAllowed.value || !liveRequests.value.includes(request)) return
@@ -791,7 +836,7 @@ onMounted(() => {
   timer = window.setInterval(() => {
     if (document.hidden || props.busy || action.value || checking.value) return
     ++pollCount
-    if (!connected.value || pollCount % 5 === 0) void readDetail()
+    if (desktop.value || pending.value?.queued || !connected.value || pollCount % 5 === 0) void readDetail()
     if (pollCount % 5 === 0) void readList()
     if (modelsError.value && pollCount % 5 === 0) void readModels()
   }, 3000)
@@ -986,7 +1031,7 @@ onBeforeUnmount(() => {
               <ChangePreview v-if="editsAt(turn,item.id)" :edits="editsAt(turn,item.id)!" />
               </template>
               <ToolActivity v-if="turn.activity?.total" :activity="turn.activity" />
-              <p v-if="turn.status === 'completed' && turn.id === detail?.turns.at(-1)?.id && !pending && !activeId && !turn.items.some(i => i.questions?.length)" class="phone-finished">
+              <p v-if="turn.status === 'completed' && turn.id === detail?.turns.at(-1)?.id && !desktop && !pending && !activeId && !turn.items.some(i => i.questions?.length)" class="phone-finished">
                 <Check :size="14" /> 已完成
               </p>
               <p v-else-if="statusLabels[turn.status.toLowerCase()]" class="phone-turn-status">{{ statusLabels[turn.status.toLowerCase()] }}</p>
@@ -1038,20 +1083,28 @@ onBeforeUnmount(() => {
 
         <div ref="composerRegion" class="phone-composer-region" :inert="immersive">
           <div class="phone-composer-wrap">
-            <div v-if="syncError || (blocked && !uncertain) || (uncertain && !pending) || actionError || modelsError" class="phone-notice" role="status">
+            <div v-if="syncError || blockedNotice || (uncertain && !pending) || actionError || modelsError || desktopTooLong" class="phone-notice" role="status">
               <p v-if="syncError">{{ syncError }} 草稿已保留。</p>
-              <p v-if="blocked && !uncertain">{{ blocked }}</p>
+              <p v-if="blockedNotice">{{ blockedNotice }}</p>
+              <p v-if="desktopTooLong">桌面消息最多 16000 字，请缩短后再发送。</p>
               <p v-if="uncertain && !pending">当前操作结果待核对。会话同步后再继续。</p>
               <p v-if="actionError">{{ actionError }}</p>
               <p v-if="modelsError">{{ modelsError }}</p>
             </div>
-            <div v-if="pending && !action && (!pending.accepted || slowSend)" class="phone-byline" role="status">
+            <div v-if="desktop || action === 'desktop'" class="phone-thread-desktop" role="status">
+              <Monitor :size="17" aria-hidden="true" />
+              <span><strong v-if="reclaimWaiting">尚未接回。</strong>{{ desktop?.message || (desktop ? '正在核对桌面状态…' : '正在请求桌面打开此会话…') }}</span>
+              <button v-if="desktop && desktopSupported" type="button" class="phone-secondary" :disabled="!canReclaim"
+                @click="perform('reclaim', {})">{{ action === 'reclaim' ? '核对中…' : '核对并接回' }}</button>
+            </div>
+            <div v-if="pending?.queued" class="phone-byline" role="status">消息已入队，等待桌面处理。请勿重复发送。</div>
+            <div v-else-if="pending && !action && (!pending.accepted || slowSend)" class="phone-byline" role="status">
               <span>{{ pending.accepted ? '等待同步' : '发送结果待核对，请先确认会话中是否已有这条消息。' }}</span>
               <button v-if="!uncertain" class="phone-secondary" type="button"
                 :disabled="checking" @click="clearPendingAfterCheck">已核对会话，恢复操作</button>
             </div>
             <form class="phone-composer" @submit.prevent="send">
-              <OwnerAttachments :direct="direct" :key="selectedId" :thread-id="selectedId" :draft="attachments"
+              <OwnerAttachments :direct="direct && !desktop" :key="selectedId" :thread-id="selectedId" :draft="attachments"
                 :disabled="!writeAllowed || !!liveRequests.length">
                 <textarea :value="draft" :placeholder="composerHint" aria-label="会话草稿" rows="2"
                   v-on="sendKeys" @input="rememberDraft(($event.target as HTMLTextAreaElement).value)"></textarea>
@@ -1063,15 +1116,21 @@ onBeforeUnmount(() => {
                 <div class="phone-model-options">
                   <PhonePicker :models="models" :model="detail?.settings?.model ?? ''"
                     :effort="detail?.settings?.reasoningEffort ?? ''" :disabled="!settingsAllowed"
-                    @model="changeModel" @effort="changeEffort" />
+                    :has-model-action="canHandoff" @model="changeModel" @effort="changeEffort">
+                    <template #model-action="{ close }">
+                      <button v-if="desktopSupported && detail?.turns.length" type="button" class="phone-handoff"
+                        :disabled="!canHandoff" @click="close(); perform('desktop', {})">
+                        <Monitor :size="18" aria-hidden="true" />
+                        <span>将此会话交给桌面<small>{{ canHandoff ? '用于原生 Computer Use。其他会话仍由 Web 主控，草稿不会自动发送。' : '请先移除附件或等待当前操作结束。' }}</small></span>
+                      </button>
+                    </template>
+                  </PhonePicker>
                 </div>
-                <button v-if="activeId" class="phone-stop phone-icon" type="button" aria-label="停止当前轮次"
+                <button v-if="activeId && !desktop" class="phone-stop phone-icon" type="button" aria-label="停止当前轮次"
                   title="停止当前轮次" :disabled="!writeAllowed" @click="perform('interrupt', { turnId: activeId })">
                   <Square :size="15" aria-hidden="true" />
                 </button>
-                <button class="phone-send" type="submit" :aria-label="activeId ? '追加给当前轮次' : '发送消息'"
-                  :title="activeId ? '追加给当前轮次' : '发送消息'"
-                  :disabled="!writeAllowed || !hasContent || attachments.state.preparing || !!liveRequests.length">
+                <button class="phone-send" type="submit" :aria-label="sendLabel" :title="sendLabel" :disabled="!canSend">
                   <LoaderCircle v-if="action === 'send' || action === 'steer' || pending?.accepted" :size="19" class="phone-spin" aria-hidden="true" />
                   <ArrowUp v-else :size="20" aria-hidden="true" />
                 </button>
