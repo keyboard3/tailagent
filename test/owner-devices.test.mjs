@@ -1,5 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import {withFiles} from '../src/attachment-text.mjs'
 import {once} from 'node:events'
 import {tailnetDirectory} from '../src/device-link.mjs'
 import {fixture,thread,other} from './device-fixture.mjs'
@@ -34,6 +35,7 @@ test('two relays: short-lived code, browser binding, read-only projection and ex
   assert.equal((await via('/status',undefined,{Cookie:''})).code,403)
   const info=(await via('/status')).data
   assert.equal(info.delegated,true)
+  assert.equal(info.workspace,false)
   assert.equal(info.role,'read')
   assert.equal(info.paired,false)
   assert.equal((await via('/threads')).data.threads.length,1)
@@ -50,13 +52,38 @@ test('two relays: short-lived code, browser binding, read-only projection and ex
   assert.equal((await via('/status')).code,403)
 })
 
+test('read-only projection never forwards document trailers after local verification fails',async t=>{
+  const {mac,via,start,share}=await setup(t)
+  const files=[{name:'private.pdf',path:'/private/1-private.pdf'}]
+  mac.messages=['正文',''].map((text,i)=>({id:String(i),kind:'user',text:withFiles(text,files)}))
+  assert.equal((await share(await start())).code,200)
+  const read=async()=>{
+    const detail=await via('/threads/'+thread)
+    assert.equal(detail.code,200)
+    assert.deepEqual(detail.data.turns[0].items.map(i=>i.text),['正文','MacBook 正文'])
+    assert.doesNotMatch(JSON.stringify(detail.data),/private/)
+  }
+  await read()
+  mac.messages=[{id:'0',kind:'user',text:'正文',files:['private.pdf']},{id:'1',kind:'user',text:'',files:['private.pdf']}]
+  await read()
+})
+
 test('two relays: independent control, model, actions, live events and revocation',async t=>{
   const {win,mac,via,start,share}=await setup(t)
   await win.take()
   await mac.take()
   const ticket=mac.cookie
+  const direct={Cookie:''}
+  const shared=(await mac.call('/status',undefined,direct)).data
+  assert.equal(shared.workspace,true)
+  assert.equal(shared.paired,false)
+  assert.equal((await mac.call('/threads',undefined,direct)).code,200)
+  assert.equal((await mac.call('/devices/share',{id:win.id,code:await start(),role:'control'},direct)).code,403)
+  assert.equal((await win.call('/devices/start',{id:mac.id},direct)).code,403)
   assert.equal((await share(await start(),'control')).code,200)
-  assert.equal((await via('/status')).data.role,'control')
+  const delegated=(await via('/status')).data
+  assert.equal(delegated.role,'control')
+  assert.equal(delegated.workspace,false)
   assert.equal((await via('/threads')).data.threads[0].title,'MacBook 会话')
   assert.equal((await win.call('/threads')).data.threads[0].title,'Windows 会话')
   assert.deepEqual((await via('/platforms')).data.installed,['hermes'])

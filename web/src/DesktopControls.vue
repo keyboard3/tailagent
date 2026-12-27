@@ -29,7 +29,7 @@ const reserved = computed(() => props.change?.state === 'waiting' || props.chang
 const editable = computed(() => props.writable && (available.value || defer.value) && !reserved.value)
 const hint = computed(() => {
   if (loading.value) return '正在核对会话状态…'
-  if (reserved.value) return '等待期间暂停手机发送。取消预约后可继续使用原模型。'
+  if (reserved.value) return '等待期间暂停浏览器发送。取消预约后可继续使用原模型。'
   if (stale.value) return '会话已变化，请重新打开面板核对。'
   if (goal.value === statusNames.active) return '目标正在执行，结束或暂停后可修改。'
   if (!props.writable) return '请等当前一轮和排队消息处理完毕，再修改模型。'

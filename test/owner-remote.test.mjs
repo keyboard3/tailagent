@@ -110,8 +110,15 @@ for(const platform of ['win32','darwin'])test(platform+' waits and takes over wi
   assert.equal(f.quits,0);f.ready=true
   const s=await f.until('phone');assert.equal(f.quits,1);assert.equal(f.launches,1);assert.ok(s.scope)
   const other={principal:f.ctx.principal}
-  assert.equal((await f.status(other)).scope,undefined)
-  await assert.rejects(f.owner.request('/threads',undefined,other),{statusCode:403})
+  const shared=await f.status(other)
+  assert.equal(shared.paired,false)
+  assert.equal(shared.workspace,true)
+  assert.equal(shared.scope,s.scope)
+  await assert.rejects(f.owner.request('/threads',undefined,other),{statusCode:409})
+  await f.owner.request('/threads',undefined,{...other,generation:s.generation})
+  const foreign={principal:{...f.ctx.principal,key:'different'}}
+  assert.equal((await f.status(foreign)).scope,undefined)
+  await assert.rejects(f.owner.request('/threads',undefined,{...foreign,generation:s.generation}),{statusCode:403})
   await f.post('/release',{reopen:true},other)
   assert.equal(f.opened,1);assert.equal(f.owner.mode,'desktop')
 })

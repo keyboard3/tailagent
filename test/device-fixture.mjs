@@ -18,7 +18,7 @@ export async function fixture(){
     const host=local.dns+':10443'
     local.origin='https://'+host
     const list=async()=>({threads:[{id:thread,title:name+' 会话',project:'demo',updatedAt:1}]})
-    const detail=async()=>({turns:[{id:'turn',status:'completed',items:[{id:'msg',kind:'answer',text:name+' 正文'}]}],requests:[],settings:{}})
+    const detail=async()=>({turns:[{id:'turn',status:'completed',items:[...(local.messages||[]),{id:'msg',kind:'answer',text:name+' 正文'}]}],requests:[],settings:{}})
     const gateway={
       async list(){return {threads:[...(await list()).threads,{id:other,title:'private',sharedPin:true}]}},
       async history(id,cursor,options){

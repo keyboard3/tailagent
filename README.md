@@ -16,7 +16,8 @@ Same sample conversation, text size and starting point. In Edge touch emulation 
 
 - Browse projects and pinned threads, read Markdown, Mermaid diagrams and images, and add the web app to your home screen.
 - On supported Windows setups, take control from the sidebar, create a thread, choose a model, steer or interrupt a running task, then hand control back. See the [Windows guide](WINDOWS.md).
-- During phone control, follow streamed answers and tool activity. When the app detects a single suggestion at the end of the latest reply, tapping **同意** sends that word immediately and keeps your draft. Tool approvals remain separate.
+- While the Web workspace controls Codex, browsers on the host and browsers verified under the same Tailscale account can read and write together. Other local users may also have access. Use a trusted personal computer. Cross-host pairing remains separate.
+- Start or steer a conversation with images and files on the host’s direct page. Recognized suggestions can be sent with one click. Check the choice before sending. The UI asks for confirmation when it detects sensitive actions such as pushing code. Tool approvals remain separate.
 
 ## Local platform switching (experimental)
 

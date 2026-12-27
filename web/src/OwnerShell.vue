@@ -4,14 +4,14 @@ import { activate, aim, navigate, receive, splitCodex, forgetDevice } from './re
 import PlatformWorkspace from './PlatformWorkspace.vue'
 import { platformKey, localGet, localSet, type Platform, type External } from './platform'
 import {watch, computed, onMounted, onBeforeUnmount, provide, reactive, ref} from 'vue'
-import { ArrowLeftRight, Check, CircleAlert, Monitor, ShieldCheck, Smartphone, X, LoaderCircle } from 'lucide-vue-next'
+import { ArrowLeftRight, Check, CircleAlert, Globe, Monitor, ShieldCheck, X, LoaderCircle } from 'lucide-vue-next'
 import WindowsSession from './WindowsSession.vue'
 import App from './App.vue'
 import PhoneWorkspace from './PhoneWorkspace.vue'
 import RemoteLibrary from './RemoteLibrary.vue'
 import type { Device } from './devices'
 const props=defineProps<{device?:Device;initialPlatform?:Platform}>()
-const emit=defineEmits<{devices:[];home:[]}>()
+const emit=defineEmits<{devices:[];home:[];restricted:[value:boolean]}>()
 const device=props.device
 const base=device?'/api/owner/via/'+device.id:'/api/owner'
 const split=splitCodex&&!device
@@ -19,7 +19,7 @@ const namespace=(scope:string)=>device?device.id+':'+scope:scope
 type Status = {
   delegated?:boolean; role?:'read'|'control'
   platforms?:boolean; host:string; mode:'desktop'|'waiting'|'phone'|'blocked'; generation:string
-  local:boolean; paired:boolean; trusted:boolean; changing:boolean; scope?:string; activeCount?:number
+  local:boolean; paired:boolean; workspace?:boolean; trusted:boolean; changing:boolean; scope?:string; activeCount?:number
   phase?:'checking'|'busy'|'quitting'|'starting'|'failed'
   message?:string; automatic?:boolean; cancellable?:boolean
 }
@@ -27,6 +27,13 @@ type Action = 'take'|'cancel'|'release'|'code'|'pair'|'unpair'
 type ActionResult = {message?:string; code?:string; ready?:boolean; sameAccount?:boolean; desktopScope?:string}
 const windows = !device&&document.documentElement.hasAttribute('data-windows')
 const state=ref<Status>()
+if(!device)watch(state,s=>emit('restricted',!s||(!s.paired&&s.mode!=='desktop')),{immediate:true})
+function canEnterWorkspace(status?:Status){
+  if(status?.mode!=='phone'||!status.scope||status.role==='read')return false
+  if(device)return status.delegated===true&&status.role==='control'
+  // The original ticket remains valid even without a shared browser identity.
+  return !status.delegated&&(status.paired||status.workspace===true)
+}
 const dialog=ref<HTMLDialogElement>()
 const dialogOpen=ref(false)
 const code=ref('')
@@ -65,7 +72,7 @@ async function scan() {
   const current = state.value
   discovered.value = false
   discoveryError.value = ''
-  if (split && current && (current.mode === 'desktop' || current.mode === 'phone' && current.paired)) {
+  if (split && current && (current.mode === 'desktop' || canEnterWorkspace(current))) {
     installed.value = ['hermes', 'deepseek']
     discovered.value = true
     return
@@ -97,7 +104,7 @@ async function scan() {
     if (id === scanId) discoveryError.value = '暂时无法读取本机平台，请重新检测。'
   }
 }
-watch(() => [state.value?.generation, state.value?.platforms, state.value?.paired, state.value?.mode].join(':'), () => { void scan() })
+watch(() => [state.value?.generation, state.value?.platforms, canEnterWorkspace(state.value), state.value?.mode].join(':'), () => { void scan() })
 const companion = split ? () => { void navigate('platforms') } : undefined
 provide(platformKey, { current: platform, installed, ready: discovered, error: discoveryError, choose, rescan: companion || scan, companion })
 
@@ -105,19 +112,22 @@ const waiting=computed(()=>state.value?.mode==='waiting')
 const automaticWaiting=computed(()=>waiting.value&&!!state.value?.automatic)
 const failed=computed(()=>state.value?.phase==='failed')
 const isPhone=computed(()=>state.value?.mode==='phone')
+const sharingHint=computed(()=>state.value?.workspace===undefined
+  ?'请使用已配对的浏览器访问 Web 工作区。'
+  :'本机浏览器和通过同一 Tailscale 账号验证的浏览器可以直接加入，共享会话读写权限。')
 const held=computed(()=>isPhone.value||state.value?.mode==='blocked')
 const label=computed(()=>device?.name ?? state.value?.host ?? (windows?'Windows':'Mac'))
 const canRelease=computed(()=>state.value?.local||state.value?.paired||state.value?.trusted)
 const canRetry=computed(()=>!!(failed.value&&state.value?.trusted&&(state.value.paired||state.value.delegated)))
 const canCancel=computed(()=>canRelease.value&&state.value?.cancellable===true)
-const progressSteps=['等待当前任务结束','正常退出桌面 Codex','启动手机独占']
+const progressSteps=['等待当前任务结束','正常退出桌面 Codex','启动 Web 工作区']
 const progressStep=computed(()=>state.value?.phase==='starting'?2:state.value?.phase==='quitting'?1:0)
 const progressMessage=computed(()=>{
   if(state.value?.message)return state.value.message
   switch(state.value?.phase){
     case 'busy': return state.value.activeCount? `电脑上还有 ${state.value.activeCount} 个任务在运行，完成后会自动继续。` : '正在等电脑任务完成。'
     case 'quitting': return '正在正常退出电脑上的 Codex。'
-    case 'starting': return '正在为这部手机启动独占会话。'
+    case 'starting': return '正在启动 Web 工作区。'
     case 'failed': return '这次接管未完成，请重试或取消等待。'
     default: return '正在检查电脑上是否有任务运行。'
   }
@@ -206,7 +216,12 @@ async function refresh(force=false){
     const fresh=await api('/status') as Status
     if(destroyed||id!==read)return
     if(device&&!fresh.delegated)throw Error('无法核对副端授权。')
-    const joined=waiting.value&&fresh.mode==='phone'&&(fresh.paired||fresh.delegated)&&!!fresh.scope
+    const joined=canEnterWorkspace(fresh)&&!canEnterWorkspace(state.value)
+    if(joined&&!fresh.paired&&!fresh.delegated){
+      // Another browser took over while this one was still on the desktop page.
+      initialId.value=undefined
+      initialNew.value=false
+    }
     const beganWaiting=!automaticWaiting.value&&fresh.mode==='waiting'&&fresh.automatic
     disconnected.value=false
     if(state.value&&fresh.generation!==state.value.generation)generated.value=''
@@ -304,7 +319,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEvent
     :name="platform" :scope="platformScope" :api="api" />
   <RemoteLibrary v-else-if="device&&state&&(state.mode==='desktop'||state.role==='read')" :key="state.generation" :name="device.name"
     :api="api" :control="state.role==='control'" @take="openDialog" @home="emit('home')"/>
-  <PhoneWorkspace v-else-if="isPhone && state?.scope && (state.paired||state.delegated)" :key="state.generation" :generation="state.generation" :host="label" :scope="namespace(state.scope)" :base="base"
+  <PhoneWorkspace v-else-if="state?.scope && canEnterWorkspace(state)" :key="state.generation" :generation="state.generation" :host="label" :scope="namespace(state.scope)" :base="base"
     :initial-id="initialNew ? undefined : initialId" :initial-new="initialNew" :busy="busy||disconnected||state.changing" :api="api"
     @refresh="refresh()" @selected="id => phoneSelected = id || undefined" @release="openRelease" />
   <main v-else-if="automaticWaiting" class="control-landing automatic-landing">
@@ -337,9 +352,9 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEvent
     </section>
   </main>
   <main v-else-if="held || waiting" class="control-landing">
-    <Smartphone v-if="isPhone" :size="29"/><ArrowLeftRight v-else :size="29"/>
-    <h1>{{waiting?'等待电脑释放':isPhone?'手机独占中':'控制连接已断开'}}</h1>
-    <p>{{waiting?'请等当前任务结束，正常退出电脑上的 Codex，然后继续交接。':isPhone?'只有已配对的手机能操作会话。':'请核对后台状态，确认释放后再由电脑接手。'}}</p>
+    <Globe v-if="isPhone" :size="29"/><ArrowLeftRight v-else :size="29"/>
+    <h1>{{waiting?'等待电脑释放':isPhone?'Web 主控中':'控制连接已断开'}}</h1>
+    <p>{{waiting?'请等当前任务结束，正常退出电脑上的 Codex，然后继续交接。':isPhone?'当前浏览器无法加入工作区。请使用已配对的浏览器。':'请核对后台状态，确认释放后再由电脑接手。'}}</p>
     <PlatformMenu />
     <button v-if="canRelease" class="mode-action" @click="openDialog">{{waiting?'继续交接':'交还电脑'}}</button>
   </main>
@@ -354,12 +369,12 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEvent
       <h2 id="mode-title">{{releasing?'正在交还电脑':initialNew&&!held?'接管后新建会话':'设备控制'}}</h2>
       <button class="icon-button" aria-label="关闭设备控制" :disabled="busy" @click="close()"><X :size="19"/></button>
     </div>
-    <div class="mode-host"><component :is="isPhone?Smartphone:Monitor" :size="20"/>
-      <strong>{{label}}</strong><span>{{waiting?'等待交接':isPhone?'手机独占':held?'待核对':'电脑主控'}}</span>
+    <div class="mode-host"><component :is="isPhone?Globe:Monitor" :size="20"/>
+      <strong>{{label}}</strong><span>{{waiting?'等待交接':isPhone?'Web 主控':held?'待核对':'电脑主控'}}</span>
     </div>
     <template v-if="held">
       <p v-if="state?.activeCount">还有 {{state.activeCount}} 个任务在运行。请等待完成，或先在会话中停止任务。</p>
-      <p v-else>释放手机持有的会话，确认写锁已解除后，打开电脑上的 Codex。不会自动发送草稿。</p>
+      <p v-else>交还后，所有浏览器都会退出 Web 工作区。确认写锁已解除后，打开电脑上的 Codex。不会自动发送草稿。</p>
       <button v-if="canRelease" class="mode-action" :disabled="busy||!!state?.activeCount" @click="change('release')">确认交还电脑</button>
     </template>
     <template v-else-if="waiting">
@@ -370,30 +385,32 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEvent
     </template>
     <template v-else-if="state?.trusted&&!state.local">
       <div class="mode-verified"><ShieldCheck :size="17"/><span>Tailscale 身份已核验</span></div>
-      <p>无需配对码。点击接管后，MobiDesk 会等当前任务完成，正常退出电脑上的 Codex，然后在此设备上开启手机独占。</p>
+      <p>无需配对码。点击接管后，MobiDesk 会等当前任务完成，正常退出电脑上的 Codex，然后开启 Web 工作区。</p>
+      <p v-if="!device">{{sharingHint}}</p>
       <button class="mode-action" :disabled="busy||disconnected||state.changing" @click="change('take')">{{initialNew?'接管并打开新建草稿':'接管电脑'}}</button>
     </template>
     <template v-else>
       <template v-if="state?.local">
-        <p>在自己的手机上打开同一台电脑的 MobiDesk，输入下方配对码。新配对会替换原控制设备。</p>
+        <p>在另一个浏览器中打开同一台电脑的 MobiDesk，输入下方配对码。新配对会替换原浏览器的配对凭据。</p>
         <output v-if="generated">{{generated}}</output>
         <p v-if="generated">5 分钟有效，仅可使用一次，请勿转发。</p>
-        <button class="mode-action" :disabled="busy" @click="change('code')">{{generated?'重新生成':'生成手机配对码'}}</button>
+        <button class="mode-action" :disabled="busy" @click="change('code')">{{generated?'重新生成':'生成配对码'}}</button>
       </template>
       <template v-if="!state?.paired">
-        <p v-if="!state?.local">首次接管需要配对。请在此电脑浏览器打开 <strong>http://127.0.0.1:4327</strong>，在侧栏的「手机独占」里生成配对码。</p>
+        <p v-if="!state?.local">首次接管需要配对。请在此电脑浏览器打开 <strong>http://127.0.0.1:4327</strong>，在侧栏的「Web 主控」里生成配对码。</p>
         <form @submit.prevent="change('pair')">
           <input v-model="code" aria-label="8 位配对码" inputmode="numeric" maxlength="8" placeholder="输入 8 位配对码" autocomplete="off" />
           <button :class="state?.local?'mode-alt':'mode-action'" :disabled="busy||!/^\d{8}$/.test(code)">配对此设备</button>
         </form>
       </template>
       <template v-else>
-        <p>切换后，这台电脑的会话由本设备控制。请先让正在执行的任务结束。若桌面仍在运行，需要先正常退出。</p>
-        <button class="mode-action" :disabled="busy" @click="change('take')">{{initialNew?'接管并打开新建草稿':'切换到手机独占'}}</button>
+        <p>请先让正在执行的任务结束。若桌面仍在运行，需要先正常退出。</p>
+        <p>{{sharingHint}}</p>
+        <button class="mode-action" :disabled="busy" @click="change('take')">{{initialNew?'接管并打开新建草稿':'切换到 Web 主控'}}</button>
       </template>
       <button v-if="state?.paired||state?.local" class="mode-alt" :disabled="busy" @click="change('unpair')">解除配对</button>
     </template>
-    <p v-if="busy" role="status"><LoaderCircle class="spinning" :size="14"/> {{releasing?'正在释放手机控制权并等待电脑启动…':'正在核对，请稍候…'}}</p>
+    <p v-if="busy" role="status"><LoaderCircle class="spinning" :size="14"/> {{releasing?'正在关闭 Web 工作区并等待电脑启动…':'正在核对，请稍候…'}}</p>
     <p v-if="error" class="mode-error" role="alert">{{error}}</p>
   </dialog>
 </template>

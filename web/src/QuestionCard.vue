@@ -50,7 +50,7 @@ const needsDesktop = computed(() => cards.value.some(card => card.answer === und
       </li>
     </ol>
     <p v-if="needsDesktop" class="question-desktop-note">
-      {{ canDraft ? '选项仅填入手机草稿，仍需在电脑上回答。' : '请在电脑上查看或回答。' }}
+      {{ canDraft ? '选项仅填入当前浏览器的草稿，仍需在电脑上回答。' : '请在电脑上查看或回答。' }}
       <button v-if="desktop" type="button" class="text-button" @click="$emit('desktop')">会话控制</button>
     </p>
   </div>

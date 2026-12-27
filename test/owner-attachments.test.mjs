@@ -206,7 +206,8 @@ test('owner multipart requires one JSON payload, trusted route and file parts',a
 
 test('owner mode rechecks remote principal after saving and rejects a stale generation before saving',async t=>{
   const {id,state,send,path,options}=await fixture(t)
-  const ctx={principal:{key:'owner',recheck:async()=>false},setTicket(token){this.token=token}}
+  let valid=true
+  const ctx={principal:{key:'owner',recheck:async()=>valid},setTicket(token){this.token=token}}
   const owner=createOwnerMode({
     host:{...options.host,inspect:async()=>({running:false,executable:'mock'})},
     makeClient:()=>({...options.client,start:async()=>{}}),
@@ -222,8 +223,18 @@ test('owner mode rechecks remote principal after saving and rejects a stale gene
   await owner.request('/claim',{generation:await status()},ctx)
   await owner.request('/take',{generation:await status()},ctx)
   const route='/threads/'+id
+  state.afterSave=()=>{valid=false}
   await assert.rejects(owner.request(route,send,{...ctx,generation:'stale'}),{statusCode:409})
   await assert.rejects(owner.request(route,send,{...ctx,generation:await status()}),{statusCode:403})
   assert.equal(state.sent.length,0)
   await assert.rejects(stat(path),{code:'ENOENT'})
+  valid=true
+  const shared={principal:ctx.principal,generation:await status()}
+  await assert.rejects(owner.request(route,send,shared),{statusCode:403})
+  assert.equal(state.sent.length,0)
+  await assert.rejects(stat(path),{code:'ENOENT'})
+  valid=true
+  state.afterSave=undefined
+  assert.equal((await owner.request(route,send,shared)).state,'accepted')
+  assert.equal(state.sent.length,1)
 })

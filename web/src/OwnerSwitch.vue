@@ -13,7 +13,7 @@ defineProps<{ thread?:string; action?:'new'|'continue' }>()
   </button>
   <button v-else-if="control?.ready" type="button" class="owner-switch" @click="control.open(thread)">
     <Monitor :size="17" /><span class="owner-host">{{control.host}} · {{control.waiting ? '等待交接' : '电脑主控'}}</span>
-    <span class="owner-action">{{control.waiting ? '查看交接' : control.trusted ? '接管电脑' : '手机独占'}} <ArrowLeftRight :size="15" /></span>
+    <span class="owner-action">{{control.waiting ? '查看交接' : control.trusted ? '接管电脑' : 'Web 主控'}} <ArrowLeftRight :size="15" /></span>
   </button>
 </template>
 <style scoped>

@@ -1,5 +1,5 @@
 function unavailable() {
-  const publicMessage = '无法核对当前登录账号，请重新打开手机独占。';
+  const publicMessage = '无法核对当前登录账号，请重新打开 Web 主控。';
   return Object.assign(new Error(publicMessage), { publicMessage, statusCode: 403 });
 }
 

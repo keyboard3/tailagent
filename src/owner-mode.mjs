@@ -9,6 +9,7 @@ import {createOwnerHost} from './owner-host.mjs'
 import {identity} from './windows-browser.mjs'
 import {accountKey,createOwnerSession,problem,uuid} from './owner-session.mjs'
 import {createPlatforms} from './platforms.mjs'
+import {peerText} from './attachment-text.mjs'
 import {startHandoff} from './owner-handoff.mjs'
 
 const eq=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length>0&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b))
@@ -49,15 +50,23 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
   const delegates=new WeakSet()
   const delegated=ctx=>delegates.has(ctx)&&ctx.valid()
   const authorized=ctx=>paired(ctx)||delegated(ctx)
+  // A revoked grant is still a delegated request, even when its peer has a valid identity.
+  const workspace=ctx=>mode==='phone'&&!delegates.has(ctx)&&(ctx.local===true||
+    !!ctx.principal?.key&&(!principalKey||eq(principalKey,ctx.principal.key)))
+  const canUseSession=ctx=>authorized(ctx)||workspace(ctx)
+  async function recheckIdentity(ctx){
+    if(ctx.principal?.key)check(await ctx.principal.recheck?.(),'请重新验证身份。',403)
+  }
   function status(ctx){
     const {local,principal}=ctx
     const mine=paired(ctx),trusted=!!principal?.key
     const visible=mine||local||trusted
     const auto=mode==='waiting'&&!!job
-    return {mode,generation,local,paired:mine,trusted,platforms:!!(local||trusted)&&(mode==='desktop'||mode==='phone'&&mine),host:host.platform==='darwin'?'Mac':'Windows',
+    const shared=workspace(ctx)
+    return {mode,generation,local,paired:mine,workspace:shared,trusted,platforms:!!(local||trusted)&&(mode==='desktop'||shared),host:host.platform==='darwin'?'Mac':'Windows',
       automatic:auto,phase:auto&&visible?job.phase:undefined,message:auto&&visible?job.message:undefined,
       cancellable:mode==='waiting'&&visible&&(!job||job.cancellable),
-      scope:mine&&mode==='phone'?scope:undefined,changing:transitioning,
+      scope:mode==='phone'&&(mine||shared)?scope:undefined,changing:transitioning,
       activeCount:visible?session?.active.size??0:undefined}
   }
   function legacy(req,res){
@@ -255,7 +264,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
         return await activate(info,bound)
       }
       if(path==='/release'){
-        check(['phone','blocked'].includes(mode),'当前没有手机独占。')
+        check(['phone','blocked'].includes(mode),'当前没有 Web 主控。')
         if(mode==='phone')await session.canRelease()
         const expected=scope||bound
         try{await stopOwner()}catch(err){change('blocked');throw err}
@@ -266,30 +275,67 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
     }finally{transitioning=false}
   }
   async function request(path,data,ctx){
-    if(path==='/status'&&data===undefined)return status(ctx)
+    if(path==='/status'&&data===undefined){
+      if(workspace(ctx)&&ctx.principal?.key&&!await ctx.principal.recheck?.()){
+        return status({...ctx,principal:undefined})
+      }
+      return status(ctx)
+    }
     if(path==='/platforms'||path.startsWith('/platforms/')){
       check(!closing&&!transitioning&&!job&&['desktop','phone'].includes(mode),'请等待设备交接完成。')
       check(ctx.local||ctx.principal?.key,'仅限本机或已验证的 Tailscale 账号。',403)
-      check(mode==='desktop'||authorized(ctx),'请使用已接管的设备。',403)
-      check(data===undefined||ctx.generation===generation,'设备控制状态已变更，请刷新。')
+      check(mode==='desktop'||workspace(ctx)||delegated(ctx),'请使用已接管的设备。',403)
+      check((mode==='desktop'&&data===undefined)||ctx.generation===generation,'设备控制状态已变更，请刷新。')
       activeCalls++
-      try{return await platforms.request(path,data,ctx.local?'local':ctx.principal.key)}
+      try{
+        if(mode==='phone'&&ctx.principal?.key){
+          await recheckIdentity(ctx)
+          check(workspace(ctx)||delegated(ctx),'设备授权已变化。',403)
+          check(ctx.generation===generation,'设备控制状态已变更，请刷新。')
+        }
+        return await platforms.request(path,data,ctx.local?'local':ctx.principal.key)
+      }
       finally{activeCalls--}
     }
     if(['/claim','/pair','/code','/unpair','/take','/cancel','/release'].includes(path)){
       check(data&&typeof data==='object','请求缺少交接信息。',400)
       return transition(path,data,ctx)
     }
-    check(authorized(ctx),'此设备没有控制权。',403)
-    check(!closing&&!transitioning&&mode==='phone'&&ctx.generation===generation,'控制权已变化，请刷新。')
-    check(client?.alive&&session,'手机主控已断开，请重新核对。')
+    function checkSession(){
+      check(canUseSession(ctx),'此设备没有控制权。',403)
+      check(!closing&&!transitioning&&mode==='phone'&&ctx.generation===generation,'控制权已变化，请刷新。')
+      check(client?.alive&&session,'Web 主控已断开，请重新核对。')
+    }
+    checkSession()
     const id=/^\/threads\/([0-9a-f-]{36})$/.exec(path)?.[1]
+    async function recheckSession(){
+      await recheckIdentity(ctx)
+      checkSession()
+    }
     async function recheckUpload(){
-      if(principalKey)check(await ctx.principal.recheck(),'请重新验证身份。',403)
-      check(!closing&&!transitioning&&mode==='phone'&&ctx.generation===generation&&paired(ctx)&&client?.alive&&session,'控制权已变化，请刷新。')
+      await recheckSession()
+      check(paired(ctx)||workspace(ctx),'请在当前主控浏览器提交。',403)
     }
     activeCalls++
     try{
+      // Reserve the writer before awaiting identity checks, including for a second browser.
+      if(data!==undefined&&path==='/threads'){
+        if(creating)throw Object.assign(problem('上一项新建会话操作仍在确认，请勿重复提交。'),{uncertain:true})
+        creating=true
+        try{
+          if(ctx.principal?.key)await recheckSession()
+          return await session.create(data,recheckUpload)
+        }finally{creating=false}
+      }
+      if(data!==undefined&&id){
+        if(writing.has(id))throw Object.assign(problem('上一项操作仍在确认，请勿重复提交。'),{uncertain:true})
+        writing.add(id)
+        try{
+          if(ctx.principal?.key)await recheckSession()
+          return await session.action(id,data,recheckUpload)
+        }finally{writing.delete(id)}
+      }
+      if(ctx.principal?.key)await recheckSession()
       if(data===undefined){
         if(path==='/threads')return await session.list()
         if(path==='/projects')return await session.projects()
@@ -301,21 +347,13 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
         if(streamId&&ctx.stream){
           const current=session
           return await current.listen(streamId,ctx.stream,async()=>{
-            check(!closing&&mode==='phone'&&session===current&&authorized(ctx)&&ctx.generation===generation,'已交还控制权。')
-            if(principalKey||delegated(ctx))check(await ctx.principal.recheck(),'请重新验证身份。')
+            await recheckSession()
+            check(session===current,'已交还控制权。')
           })
         }
         if(id)return await session.detail(id)
       }else if(path==='/projects'){
         return await session.manageProject(data)
-      }else if(path==='/threads'){
-        if(creating)throw Object.assign(problem('上一项新建会话操作仍在确认，请勿重复提交。'),{uncertain:true})
-        creating=true
-        try{return await session.create(data,recheckUpload)}finally{creating=false}
-      }else if(id){
-        if(writing.has(id))throw Object.assign(problem('上一项操作仍在确认，请勿重复提交。'),{uncertain:true})
-        writing.add(id)
-        try{return await session.action(id,data,recheckUpload)}finally{writing.delete(id)}
       }
       throw problem('未知接口。',404)
     }finally{activeCalls--}
@@ -373,7 +411,8 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
           const view=desktop?await gateway.history(thread,null,{currentOnly:true}):await session.detail(thread)
           check(permitted()&&generation===target.generation,'设备授权已变化。',403)
           return {turns:view.turns.map(({id,status,items})=>({id,status,
-            items:items.filter(i=>i.text&&['user','answer'].includes(i.kind)).map(({id,kind,text})=>({id,kind,text}))}))}
+            items:items.filter(i=>i.text&&['user','answer'].includes(i.kind)).map(({id,kind,text})=>
+              ({id,kind,text:kind==='user'?peerText(text):text})).filter(i=>i.text)}))}
         }finally{activeCalls--}
       }
       const allowed=control&&(data===undefined

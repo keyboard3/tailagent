@@ -5,6 +5,7 @@ import { platformKey, names, type Platform } from './platform'
 import { deviceKey } from './devices'
 import { Laptop } from 'lucide-vue-next'
 const devices=inject(deviceKey)
+const windows=document.documentElement.hasAttribute('data-windows')
 
 defineProps<{ disabled?: boolean }>()
 const hub = inject(platformKey)
@@ -29,7 +30,8 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
       <ChevronDown :size="15" :class="{ turned: open }" />
     </button>
     <div v-if="open" class="platform-choices" role="group" aria-label="本机平台">
-      <button v-if="devices" type="button" class="device-link" @click="open=false;devices.open()"><Laptop :size="16"/>设备管理</button>
+      <p v-if="devices&&windows&&devices.restricted.value&&!devices.current.value">请在原接管浏览器中管理设备。</p>
+      <button v-else-if="devices" type="button" class="device-link" @click="open=false;devices.open()"><Laptop :size="16"/>设备管理</button>
       <button v-for="name of (['codex', ...hub.installed.value] as Platform[])" :key="name"
         type="button" :aria-pressed="hub.current.value === name" @click="choose(name)">
         {{ names[name] }} <Check v-if="hub.current.value === name" :size="15" />

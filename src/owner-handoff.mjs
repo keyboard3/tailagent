@@ -25,7 +25,7 @@ export function startHandoff({host,probe,activate,bound,principal,checkReady,now
           ensure(await principal.recheck(),'无法确认 Tailscale 身份，请重新连接。')
           valid()
           job.cancellable=false
-          progress('starting','桌面已退出，正在恢复手机会话。')
+          progress('starting','桌面已退出，正在恢复 Web 工作区。')
           return await activate(info,expected)
         }
         ensure(info.instance,'无法唯一确认桌面实例，本次未请求退出。')
@@ -56,7 +56,7 @@ export function startHandoff({host,probe,activate,bound,principal,checkReady,now
           await wait(850)
           const after=await host.inspect()
           if(!after.running){
-            progress('starting','正在核对账号并恢复手机会话。')
+            progress('starting','正在核对账号并恢复 Web 工作区。')
             return await activate(after,expected)
           }
           ensure(after.instance===target,'检测到新启动的桌面端，已停止交接。')

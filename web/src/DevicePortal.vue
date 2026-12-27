@@ -9,6 +9,7 @@ import { aim, changeDevice, forgetDevice } from './recent'
 const windows=document.documentElement.hasAttribute('data-windows')
 const current=ref<Device>()
 const initial=ref<Platform>()
+const restricted=ref(true)
 const panel=ref<HTMLDialogElement>()
 const peers=ref<Device[]>([])
 const busy=ref(false)
@@ -115,23 +116,24 @@ async function jump(id:string,platform:Platform,alias:string){
   })
   if(message.value)panel.value?.showModal()
 }
-if(deviceEntry)provide(deviceKey,{current,open,jump})
+if(deviceEntry)provide(deviceKey,{current,restricted,open,jump})
 onBeforeUnmount(reset)
 </script>
 <template>
-  <OwnerShell :key="current?.id||'local'" :device="current" :initial-platform="initial" @devices="open" @home="switchTo()" />
+  <OwnerShell :key="current?.id||'local'" :device="current" :initial-platform="initial" @restricted="restricted=$event" @devices="open" @home="switchTo()" />
   <dialog ref="panel" class="devices" aria-label="设备管理" @close="reset" @cancel="busy&&$event.preventDefault()" @click.self="!busy&&panel?.close()">
     <div>
       <header><strong>设备管理</strong><button aria-label="刷新设备" :disabled="busy" @click="run(refresh)"><RefreshCw :size="17"/></button><button aria-label="关闭设备管理" :disabled="busy" @click="panel?.close()"><X :size="19"/></button></header>
       <button class="device" :disabled="busy" @click="switchTo()"><Monitor :size="20"/><span>{{ windows?'Windows · 主端':'Mac · 本机' }}<small>当前网页所在的电脑</small></span><Check v-if="!current" :size="18"/></button>
-      <p>{{windows?'选择 Mac 生成配对码，再到 Mac 的 MobiDesk 网页授权。':'选择 Windows 主端，输入主端显示的配对码。'}}</p>
+      <p v-if="restricted">请在原接管浏览器中配对设备。</p>
+      <p v-else>{{windows?'选择 Mac 生成配对码，再到 Mac 的 MobiDesk 网页授权。':'选择 Windows 主端，输入主端显示的配对码。'}}</p>
       <template v-for="peer in peers" :key="peer.id">
-        <button class="device" :disabled="busy||!peer.online||(!windows&&!!peer.role)" @click="choose(peer)">
+        <button class="device" :disabled="busy||restricted||!peer.online||(!windows&&!!peer.role)" @click="choose(peer)">
           <Laptop :size="20"/><span>{{ peer.name }}<small>{{ peer.online?'在线':'离线' }} · {{ peer.role==='control'?'允许控制':peer.role==='read'?'只读':'未配对' }}</small></span>
           <Check v-if="current?.id===peer.id" :size="18"/><ChevronRight v-else-if="peer.online" :size="18"/>
         </button>
         <div v-if="peer.role" class="revoke"><small>有效至 {{new Date(peer.until!).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}}</small><button :disabled="busy" @click="revoke(peer)">{{ windows?'移除设备':'撤销授权' }}</button></div>
-        <section v-if="selected?.id===peer.id">
+        <section v-if="!restricted&&selected?.id===peer.id">
           <template v-if="windows">
             <output>{{pin || '生成中…'}}</output><p>5 分钟内有效，仅使用一次。请在 Mac 对应网页的「设备管理」中输入。</p>
           </template>

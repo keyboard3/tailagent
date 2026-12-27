@@ -2,8 +2,8 @@
 import PlatformMenu from './PlatformMenu.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, History, LoaderCircle, Menu,
-  MessageSquare, Monitor, RefreshCw, Search, Smartphone, Square, X,
+  Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, Globe, History, LoaderCircle, Menu,
+  MessageSquare, Monitor, RefreshCw, Search, Square, X,
 } from 'lucide-vue-next'
 import AgreeButton from './AgreeButton.vue'
 import ConfirmReply from './ConfirmReply.vue'
@@ -685,7 +685,7 @@ onBeforeUnmount(() => {
           <X v-if="drawerOpen" :size="21" /><Menu v-else :size="21" />
         </button>
         <div class="phone-heading">
-          <div class="phone-owner"><Smartphone :size="15" aria-hidden="true" />手机独占<span class="phone-host">· {{ host }}</span></div>
+          <div class="phone-owner"><Globe :size="15" aria-hidden="true" />Web 主控<span class="phone-host">· {{ host }}</span></div>
           <h1 v-if="!selectedId">{{ creating ? '新建会话' : '会话工作区' }}</h1>
         </div>
         <template v-if="selectedId && (!isNarrow || !drawerOpen)">
@@ -783,7 +783,7 @@ onBeforeUnmount(() => {
         @lock="action = $event ? 'send' : undefined" @open="created" />
       <div v-else-if="!selectedId" class="phone-empty">
         <MessageSquare :size="28" aria-hidden="true" />
-        <p>选择会话，继续在手机上工作。</p>
+        <p>选择会话，继续在浏览器中工作。</p>
         <button v-if="!drawerOpen" class="phone-secondary phone-menu" type="button" @click="toggleDrawer">打开最近会话</button>
       </div>
       <template v-else>

@@ -38,19 +38,32 @@ async function stored({name,path}) {
   return stat.isFile() && stat.nlink === 1 && !(stat.mode & 0o077) && stat.uid === process.getuid()
 }
 
-export async function showAttachments(entry, threadId, verify = stored) {
-  if (entry.kind !== 'user' || !entry.clientId || !entry.text.endsWith(end)) return
-  const index = entry.text.lastIndexOf(start)
-  if (index < 0 || (index && entry.text.slice(index - 2, index) !== '\n\n')) return
+function trailer(text) {
+  if (!text.endsWith(end)) return
+  const index = text.lastIndexOf(start)
+  if (index < 0 || (index && text.slice(index - 2, index) !== '\n\n')) return
   try {
-    const rows = JSON.parse(entry.text.slice(index + start.length, -end.length))
+    const rows = JSON.parse(text.slice(index + start.length, -end.length))
     if (!Array.isArray(rows) || rows.length < 1 || rows.length > 6 ||
       !rows.every(row => row && typeof row.name === 'string' && row.name.length > 0 &&
-        isUploadedPath(row.path, threadId, entry.clientId))) return
-    const body = index ? entry.text.slice(0, index - 2) : ''
-    if (entry.text !== withFiles(body, rows)) return
-    if (!(await Promise.all(rows.map(verify))).every(Boolean)) return
-    entry.files = rows.map(row => row.name)
-    entry.text = body
+        typeof row.path === 'string')) return
+    const body = index ? text.slice(0, index - 2) : ''
+    if (text === withFiles(body, rows)) return {body, rows}
   } catch { /* Leave malformed or quoted content untouched. */ }
+}
+
+// A read-only peer never needs upload metadata, even after local files expire.
+export function peerText(text) {
+  return trailer(text)?.body ?? text
+}
+
+export async function showAttachments(entry, threadId, verify = stored) {
+  if (entry.kind !== 'user' || !entry.clientId) return
+  const parsed = trailer(entry.text)
+  if (!parsed || !parsed.rows.every(row => isUploadedPath(row.path, threadId, entry.clientId))) return
+  try {
+    if (!(await Promise.all(parsed.rows.map(verify))).every(Boolean)) return
+    entry.files = parsed.rows.map(row => row.name)
+    entry.text = parsed.body
+  } catch { /* Keep the original message for the owner. */ }
 }

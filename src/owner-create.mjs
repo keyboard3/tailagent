@@ -129,7 +129,7 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       await write(key,'thread',id)
       async function checkWriter(){
         const pids=await host.owners(id)
-        valid(Number.isSafeInteger(client.pid)&&client.pid>0&&pids.length===1&&pids[0]===client.pid,'未能确认手机独占，尚未发送。')
+        valid(Number.isSafeInteger(client.pid)&&client.pid>0&&pids.length===1&&pids[0]===client.pid,'未能确认 Web 主控，尚未发送。')
         await alone()
         valid(!active.has(id)&&loaded.has(id),'会话状态发生变化，尚未发送。')
       }

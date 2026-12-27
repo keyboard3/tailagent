@@ -237,7 +237,7 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
       loaded.add(id)
     }
     const writer=await host.owners(id)
-    requireOk(loaded.has(id)&&writer.length===1&&writer[0]===client.pid,'无法确认手机独占，已暂停写入。')
+    requireOk(loaded.has(id)&&writer.length===1&&writer[0]===client.pid,'无法确认 Web 主控，已暂停写入。')
   }
   async function action(id,data,recheck){
     await authorize()
