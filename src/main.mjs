@@ -38,7 +38,7 @@ async function macRuntime(web) {
   try {
     push=await createPush({
       gateway,root:localPath('push'),
-      subject:process.env.MOBILE_PUSH_SUBJECT || 'https://github.com/keyboard3/mobidesk-relay/issues'
+      subject:process.env.MOBILE_PUSH_SUBJECT || 'https://github.com/keyboard3/tailagent/issues'
     });
   } catch {
     console.warn('通知服务启动失败，请检查本地通知配置和存储权限。会话服务继续运行。');
@@ -92,7 +92,7 @@ server.once('error',async error=>{
   process.exitCode=1;
 });
 server.listen(4327,'127.0.0.1',()=>{
-  console.log('MobiDesk Relay · http://127.0.0.1:4327');
+  console.log('TailAgent · http://127.0.0.1:4327');
   onReady?.();
   report('listening');
 });

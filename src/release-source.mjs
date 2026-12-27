@@ -7,7 +7,7 @@ import {dirname, join, resolve} from 'node:path'
 import {promisify} from 'node:util'
 
 const execute = promisify(execFile)
-const remote = 'https://github.com/keyboard3/mobidesk-relay.git'
+const remote = 'https://github.com/keyboard3/tailagent.git'
 const branch = 'refs/heads/main'
 const fetchedBranch = 'refs/heads/release-main'
 const revisionFile = '.mobidesk-revision'

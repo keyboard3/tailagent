@@ -16,7 +16,7 @@ onBeforeUnmount(() => clearTimeout(timer))
         <header class="sidebar-header" aria-hidden="true">
           <div class="brand">
             <img src="/mark.svg" width="37" height="37" alt="" />
-            <div><strong>MobiDesk Relay</strong><span>Windows · 个人自托管</span></div>
+            <div><strong>TailAgent</strong><span>Windows · 个人自托管</span></div>
           </div>
           <span class="icon-button"><Menu :size="21" /></span>
         </header>

@@ -22,6 +22,6 @@ if($existing){
   Write-Output "Already registered: $name"
   return
 }
-if($PSCmdlet.ShouldProcess($name,'Register MobiDesk for the current interactive user at next login')){
-  Register-ScheduledTask -TaskName $name -TaskPath '\' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description 'Start the MobiDesk Relay manager at user sign-in. Wait for any previous instance to exit.' |Select-Object TaskName,State
+if($PSCmdlet.ShouldProcess($name,'Register TailAgent for the current interactive user at next login')){
+  Register-ScheduledTask -TaskName $name -TaskPath '\' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description 'Start the TailAgent manager at user sign-in. Wait for any previous instance to exit.' |Select-Object TaskName,State
 }

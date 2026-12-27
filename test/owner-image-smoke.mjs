@@ -67,9 +67,11 @@ async function checkSpacing(page, desktop) {
     node.getBoundingClientRect().top - nodes[index].getBoundingClientRect().bottom))
   assert.equal(gaps.length, 4)
   for (const gap of gaps.slice(1, 3)) {
-    assert.ok(desktop ? gap >= 4 && gap <= 6 : Math.abs(gap - 18) <= 1, JSON.stringify(gaps))
+    assert.ok(Math.abs(gap - (desktop ? 5 : 6)) <= 0.5, JSON.stringify(gaps))
   }
-  assert.ok(Math.abs(gaps[3] - (desktop ? 12 : 18)) <= 1, JSON.stringify(gaps))
+  for (const gap of [gaps[0], gaps[3]]) {
+    assert.ok(Math.abs(gap - (desktop ? 12 : 18)) <= 1, JSON.stringify(gaps))
+  }
   await screenshot(page, desktop ? 'desktop-spacing' : 'mobile-spacing')
   console.log('PASS progress spacing', desktop ? 'desktop' : 'mobile', gaps)
 }

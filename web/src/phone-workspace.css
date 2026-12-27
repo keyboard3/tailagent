@@ -378,6 +378,9 @@
 .phone-progress-note[open] summary svg { transform: rotate(90deg); }
 .phone-progress-note summary span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .phone-progress-note[open] summary span { display: none; }
+@media (width <= 700px) {
+  .phone-turn > .phone-message--progress:has(+ .phone-message--progress) { margin-bottom: 6px; }
+}
 @media (width > 700px) {
   .phone-progress-note summary { font-size: 14px; line-height: 1.6; }
   .phone-progress-note summary svg { width: 16px; height: 16px; }

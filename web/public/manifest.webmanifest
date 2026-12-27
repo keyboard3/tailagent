@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "MobiDesk Relay",
-  "short_name": "MobiDesk Relay",
+  "name": "TailAgent",
+  "short_name": "TailAgent",
   "lang": "zh-CN",
   "start_url": "/",
   "scope": "/",

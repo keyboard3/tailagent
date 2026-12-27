@@ -27,7 +27,7 @@ onMounted(check)
 
 <template>
   <div class="connection" :class="{ embedded }">
-    <header v-if="!embedded"><img src="/mark.svg" alt="" width="36" height="36"> MobiDesk Relay</header>
+    <header v-if="!embedded"><img src="/mark.svg" alt="" width="36" height="36"> TailAgent</header>
     <section aria-live="polite">
       <h1>{{ busy ? '正在检查 Windows 连接…' : status?.state === 'connected' ? '连接检查通过' : '暂时无法连接' }}</h1>
       <p>{{ status?.message || '正在核对官方 Desktop 和本地服务。' }}</p>

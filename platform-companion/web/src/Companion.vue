@@ -90,7 +90,7 @@ onBeforeUnmount(()=>window.removeEventListener('pageshow',resume))
   <PlatformWorkspace v-if="!home && current!=='codex'" :key="current+scope" :name="current" :scope="scope" :api="api" @home="overview" />
   <main v-else class="platform-home">
     <div class="chooser">
-      <header><img src="/mark.svg" alt="" width="34" height="34"/>MobiDesk
+      <header><img src="/mark.svg" alt="" width="34" height="34"/>TailAgent
         <button aria-label="重新检测平台" :disabled="refreshing" @click="scan()"><RefreshCw :size="17" :class="{spinning:refreshing}"/></button>
       </header>
       <h1>选择平台</h1>

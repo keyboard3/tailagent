@@ -1771,7 +1771,7 @@ onBeforeUnmount(() => {
         </button>
         <div class="brand">
           <img src="/mark.svg" width="36" height="36" alt="" />
-          <div><strong>MobiDesk Relay</strong><span role="status">{{ handoffLoading ? '正在恢复电脑会话' : cachedList ? (listBusy ? '正在更新最近会话' : '上次同步的会话') : scope ? 'Windows · 个人自托管' : '个人自托管' }}</span></div>
+          <div><strong>TailAgent</strong><span role="status">{{ handoffLoading ? '正在恢复电脑会话' : cachedList ? (listBusy ? '正在更新最近会话' : '上次同步的会话') : scope ? 'Windows · 个人自托管' : '个人自托管' }}</span></div>
         </div>
         <button v-if="drawerOpen" ref="drawerClose" class="icon-button drawer-close" type="button" aria-label="关闭侧栏" @click="closeDrawer()">
           <X :size="21" />

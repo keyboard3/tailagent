@@ -7,7 +7,7 @@ import {createReleaseSource} from '../src/release-source.mjs'
 
 const sha = '1'.repeat(40)
 const otherSha = '2'.repeat(40)
-const remote = 'https://github.com/keyboard3/mobidesk-relay.git'
+const remote = 'https://github.com/keyboard3/tailagent.git'
 const branch = 'refs/heads/main'
 const checkout = {
   'package.json': '{"name":"relay","dependencies":{"ws":"1"}}',
