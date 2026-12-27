@@ -1,4 +1,4 @@
-import {randomUUID,createHash} from 'node:crypto'
+import {randomUUID,createHash,randomBytes,createHmac} from 'node:crypto'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {mkdir,readFile,writeFile,unlink} from 'node:fs/promises'
@@ -16,6 +16,8 @@ import {ownerCreation} from './owner-create.mjs'
 import {changePreview} from './change-preview.mjs'
 import {ownerAccount} from './owner-account.mjs'
 import {createUploadStore} from './uploads.mjs'
+import {readLocalImage} from './local-image.mjs'
+import {imageType} from './images.mjs'
 import {ownerItems,prepareInput,validateOwnerFiles} from './owner-attachments.mjs'
 
 export const uuid=/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
@@ -183,14 +185,62 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
     }
     return turns
   }
-  async function detail(id,shared=true){
+  // References belong to this owner session. Resolve them against the current
+  // visible transcript, never against a file name or a path supplied by a browser.
+  const previewSecret=randomBytes(32)
+  const previewKey=(...parts)=>createHmac('sha256',previewSecret).update(JSON.stringify(parts)).digest('base64url').slice(0,32)
+  const previewReads=new Map()
+  async function previewIndex(id,readers){
+    const refs=new Map()
+    const cancelled=()=>readers.every(isClosed=>isClosed())
+    await authorize()
+    if(cancelled())return refs
+    await rowFor(id)
+    if(cancelled())return refs
+    const info=await meta(id)
+    requireOk(info?.id===id&&!info.ephemeral,'无法确认原会话。')
+    if(cancelled())return refs
+    const page=await historyPage(id)
+    if(cancelled())return refs
+    const turns=await includeUnread(id,{turns:page.data,nextCursor:page.nextCursor})
+    for(const turn of turns){
+      if(cancelled())break
+      if(!turn.items?.some(item=>item?.type==='userMessage'&&Array.isArray(item.content)&&
+        item.content.some(part=>part?.type==='localImage')))continue
+      const view=await publicTurn(turn,()=>undefined,id)
+      ownerItems(view,turn,id,(threadId,turnId,itemId,clientId,path)=>{
+        const candidate=previewKey(threadId,turnId,itemId,clientId,path)
+        refs.set(candidate,{threadId:threadId.toLowerCase(),uploadClientId:clientId.toLowerCase(),path})
+        return candidate
+      })
+    }
+    return refs
+  }
+  async function image(id,key,cancelled=()=>false){
+    if(cancelled())throw problem('图片请求已取消。',409)
+    // Share only the in-flight membership check. Never cache bytes or authorizations.
+    let batch=previewReads.get(id)
+    if(!batch){
+      const readers=[cancelled]
+      batch={readers,refs:previewIndex(id,readers).finally(()=>previewReads.delete(id))}
+      previewReads.set(id,batch)
+    }else batch.readers.push(cancelled)
+    const file=(await batch.refs).get(key)
+    if(!file||cancelled())throw problem('这张图片已不可用。',404)
+    const bytes=await readLocalImage(file).catch(()=>undefined)
+    const mime=bytes&&imageType(bytes)
+    if(!mime||cancelled())throw problem('这张图片已不可用。',404)
+    await authorize()
+    return {bytes,mime}
+  }
+  async function detail(id,shared=true,previews=false){
     await authorize()
     await rowFor(id)
     const s=await snapshot(id)
     const historyTurns=shared?await includeUnread(id,s):s.turns
     const turns=await Promise.all([...historyTurns].reverse().map(async t=>{
       const view=await publicTurn(t,()=>undefined,id)
-      ownerItems(view,t,id)
+      ownerItems(view,t,id,previews?previewKey:undefined)
       const activity=completedActivity(t)
       const edits=changePreview(t,view.items)
       if(edits)view.edits=edits
@@ -401,7 +451,7 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
       const value=await readFile(pendingFile(id),'utf8').catch(()=>null)
       if(value===key)await unlink(pendingFile(id)).catch(()=>{})
     }})
-  return {create,creation,projects,manageProject,list,detail,markRead,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active,
+  return {create,creation,projects,manageProject,list,detail,image,markRead,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active,
     browserTools:createBrowserTools(client,loaded,authorize),
     get activityRevision(){return active.revision}}
 }

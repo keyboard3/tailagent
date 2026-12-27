@@ -212,3 +212,16 @@
   .composer-caption { margin-top: 9px; }
   .composer-wrap { padding-block: 6px max(9px,env(safe-area-inset-bottom)); }
 }
+
+@media (width > 700px) {
+  .transcript { padding-block: 16px 6px; }
+  .transcript-date { margin-block: 0 16px; }
+  .transcript > .turn { gap: 0; margin-bottom: 0; }
+  .turn > .changes { margin-block: 0; }
+  .turn > * + * { margin-top: 12px; }
+  .turn > .progress-message + .progress-message { margin-top: 5px; }
+  .turn > * + .changes { margin-top: 8px; }
+  .turn + .turn, .transcript > .user-message.pending-message { margin-block: 16px 0; }
+  .transcript > .turn-status { margin-block: 8px 0; }
+  .answer-body > .markdown + .question-group { margin-top: 8px; }
+}

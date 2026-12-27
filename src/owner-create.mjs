@@ -1,7 +1,8 @@
 import {createHash} from 'node:crypto'
 import {projectManager} from './owner-projects.mjs'
+import {checked} from './project-folders.mjs'
 import {prepareInput,validateOwnerFiles} from './owner-attachments.mjs'
-import {mkdir, readFile, writeFile, realpath, stat} from 'node:fs/promises'
+import {mkdir, readFile, writeFile} from 'node:fs/promises'
 import {basename, dirname, isAbsolute, join, normalize, parse} from 'node:path'
 
 const uuid=/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
@@ -22,7 +23,10 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
   const root=join(directory,'creations',digest([account.userId,account.accountId,account.sessionId]))
   const creating=new Set()
   const keys=new Set()
-  async function catalog(){
+  // Keep the native project idempotency key stable while isolating browser choices.
+  const choiceKey=(cwd,projectId,delegated)=>digest(delegated?['delegated',cwd,projectId]:[cwd,projectId])
+  const temporaryKey=delegated=>delegated?digest(['delegated',manager.temporary.key]):manager.temporary.key
+  async function catalog(delegated){
     await authorize()
     const rows=await lookup(client,account,null)
     const choices=new Map()
@@ -31,32 +35,32 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       const cwd=pathKey(row.cwd)
       if(!cwd||manager.isScratch(cwd))continue
       const projectId=typeof row.projectId==='string'&&row.projectId.trim()?row.projectId:null
-      const key=digest([cwd,projectId])
+      const key=choiceKey(cwd,projectId,delegated)
       if(!choices.has(key))choices.set(key,{key,cwd:row.cwd,projectId,source:row.id,name:basename(row.cwd),parent:basename(dirname(row.cwd))})
     }
-    const registered=await manager.catalog().catch(()=>[])
+    const registered=await manager.catalog(delegated).catch(()=>[])
     for(const row of registered){
       const cwd=pathKey(row.cwd)
       if(!cwd)continue
-      const key=digest([cwd,row.projectId])
+      const key=choiceKey(cwd,row.projectId,delegated)
       if(!choices.has(key))choices.set(key,{...row,key})
     }
     await authorize()
     return choices
   }
-  async function projects(){
-    const choices=await catalog()
-    const {key,name}=manager.temporary
+  async function projects(delegated=false){
+    const choices=await catalog(delegated)
+    const key=temporaryKey(delegated), {name}=manager.temporary
     return {projects:[...choices.values()].map(({key,name,parent,source})=>({key,name,parent,source})),temporary:{key,name,parent:'',source:'',temporary:true},manage:true}
   }
-  async function manageProject(data){
+  async function manageProject(data,delegated=false){
     valid(!managing,'上一个项目操作仍在进行。')
     managing=true
     try{
-      const result=await manager.manage(data)
+      const result=await manager.manage(data,delegated)
       if(result.folders)return result
-      const key=digest([pathKey(result.cwd),result.projectId])
-      const choice=(await catalog()).get(key)
+      const key=choiceKey(pathKey(result.cwd),result.projectId,delegated)
+      const choice=(await catalog(delegated)).get(key)
       valid(choice,'未能确认项目，请刷新后再试。')
       return {project:{key,name:choice.name,parent:choice.parent,source:choice.source}}
     }finally{managing=false}
@@ -96,7 +100,7 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
     valid(!(host.running?await host.running():(await host.inspect()).running),'电脑已打开，请先核对主控状态。')
     await authorize()
   }
-  async function create(data,recheck){
+  async function create(data,recheckUpload,delegated=false){
     const {clientId:key,text,projectKey,model,effort,files}=data
     validateOwnerFiles(files)
     valid(typeof key==='string'&&uuid.test(key)&&typeof text==='string'&&(text.trim()||files?.length)&&text.length<=100000,'请输入有效的首条消息。')
@@ -109,14 +113,13 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       await mkdir(root,{recursive:true,mode:0o700})
       try{await write(key,'start','1')}catch(e){if(e.code==='EEXIST')return await creation(key);throw e}
       started=true
-      const choice=projectKey===manager.temporary.key?manager.temporary:(await catalog()).get(projectKey)
+      const choice=projectKey===temporaryKey(delegated)?manager.temporary:(await catalog(delegated)).get(projectKey)
       valid(choice,'项目列表已变化，请重新选择。')
       if(choice.temporary)await manager.prepareScratch()
       const {cwd,projectId}=choice
-      const canonical=await realpath(cwd).catch(()=>null)
-      valid(canonical&&pathKey(canonical)===pathKey(cwd)&&(await stat(canonical)).isDirectory(),'项目目录不可用，请更换项目。')
       if(model||effort)valid(model&&effort&&(await models()).models.some(m=>m.id===model&&m.efforts.includes(effort)),'模型或思考强度不可用，请重新选择。')
       await alone()
+      valid(await checked(cwd),'项目目录不可用，请更换项目。')
       // Never accept a filesystem path, provider, approval or sandbox override from the phone.
       const {thread}=await client.request('thread/start',{cwd,ephemeral:false,...(projectId?{projectId}:{}),
         ...(model?{model,config:{model_reasoning_effort:effort}}:{})})
@@ -135,7 +138,7 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       }
       await checkWriter()
       prepared=await prepareInput(uploadStore,id,data,async()=>{
-        await recheck?.()
+        await recheckUpload?.()
         await checkWriter()
       })
       await reserveFirst(id,key)

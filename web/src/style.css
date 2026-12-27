@@ -206,6 +206,10 @@ svg { flex-shrink: 0; }
 .markdown h3 { font-size: 1.12em; }
 .markdown p, .markdown pre, .markdown ul, .markdown ol { margin: .7em 0; }
 .markdown li > p { margin: .25em 0; }
+@media (width > 700px) {
+  :is(.phone-transcript, .transcript) .markdown > :first-child { margin-top: 0; }
+  :is(.phone-transcript, .transcript) .markdown > :last-child { margin-bottom: 0; }
+}
 .markdown a { color: var(--link); text-underline-offset: 3px; }
 .markdown blockquote { margin-inline: 0; padding-inline-start: 12px; border-inline-start: 3px solid #a9beb0; color: #51675a; }
 .markdown pre, .markdown table { max-width: 100%; overflow: auto; }

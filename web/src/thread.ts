@@ -30,6 +30,7 @@ export type Item = {
   questions?: Question[]
   images?: { url: string; alt: string }[]
   files?: string[]
+  uploadPreviews?: Record<number, string>
   replies?: { key?: string; question: string; answer: string }[]
 }
 export type Activity = {

@@ -16,7 +16,7 @@ export const activityKey:InjectionKey<Feed>=Symbol('activity')
 export const rowKey=(r:ActivityRow)=>[r.device,r.platform,r.scope,r.id].join(':')
 
 // Only list metadata, kept in this tab. Never connect a platform or issue a grant on a timer.
-export function provideActivity(windows:boolean,select:Feed['select']){
+export function provideActivity(windows:boolean,select:Feed['select'],allowPeers:boolean){
   const rows=shallowRef<ActivityRow[]>([]),loading=shallowRef(false),note=shallowRef('')
   let timer=0,version=0,focused=false,last=0,stopped=false
   const sources=new Map<string,ActivityRow[]>()
@@ -59,7 +59,7 @@ export function provideActivity(windows:boolean,select:Feed['select']){
         const s=await get(base+'/status')
         if(n!==version)return
         if(!s.generation||s.changing||!['phone','desktop'].includes(s.mode)||
-          (peer?(!s.delegated||s.role!==peer.role):(!s.trusted||s.delegated)))throw Error('scope')
+          (peer?(!s.delegated||s.role!==peer.role):(!(s.trusted||s.local)||s.delegated)))throw Error('scope')
         const desktop=windows&&!peer&&s.mode==='desktop'
         const codex=desktop||peer||s.mode==='phone'&&(s.workspace||s.paired)
         const external=s.platforms&&s.platformOverview&&(!peer||s.role==='control')
@@ -99,7 +99,7 @@ export function provideActivity(windows:boolean,select:Feed['select']){
       }
     }
     async function peers(){
-      if(!windows)return
+      if(!windows||!allowPeers)return
       let allowed:Device[]=[]
       try{
         const data=await get('/devices')
@@ -130,8 +130,8 @@ export function provideActivity(windows:boolean,select:Feed['select']){
       timer=window.setTimeout(refresh,Math.max(0,1200-(Date.now()-last)))
     }
   }
-  onMounted(()=>{timer=window.setTimeout(refresh,800);document.addEventListener('visibilitychange',visible)})
-  onBeforeUnmount(()=>{stopped=true;version++;clearTimeout(timer);document.removeEventListener('visibilitychange',visible)})
+  onMounted(()=>{timer=window.setTimeout(refresh,800);document.addEventListener('visibilitychange',visible);window.addEventListener('platform-ready',visible)})
+  onBeforeUnmount(()=>{stopped=true;version++;clearTimeout(timer);document.removeEventListener('visibilitychange',visible);window.removeEventListener('platform-ready',visible)})
   function seen(row:ActivityRow){
     if(row.ended){delete row.ended;publish()}
   }

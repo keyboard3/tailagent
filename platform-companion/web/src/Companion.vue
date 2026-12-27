@@ -66,6 +66,15 @@ async function scan(initial=false){
         else { overview();error.value=names[last]+' 暂不可用，请重新检测。' }
       }
     }
+    if(result.autoConnect===true){
+      const identity=scope.value
+      for(const name of installed.value){
+        if(!home.value&&name===current.value)continue
+        void api('/platforms/'+name,{action:'ensure'}).catch(()=>{
+          if(scope.value===identity)error.value=names[name]+' 暂未连接，选择平台可重试。'
+        })
+      }
+    }
   }catch(e){
     if(!scope.value)ready.value=false
     error.value=e instanceof Error?e.message:'请检查 Tailscale 连接。'

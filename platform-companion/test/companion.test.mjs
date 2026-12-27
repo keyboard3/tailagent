@@ -60,9 +60,12 @@ test('mobile platform selector, drafts, pause, resume and Codex link',async t=>{
   return r.fulfill(await call(url.pathname,req.postData()))
  })
  const button=name=>page.getByRole('button',{name,exact:true})
+ const automatic=['hermes','deepseek'].map(name=>page.waitForResponse(r=>
+  r.url()===origin+'/api/platforms/'+name&&r.request().postDataJSON()?.action==='ensure'&&r.ok()))
  await page.goto(origin)
  await page.waitForSelector('button[aria-label="Hermes"]:enabled')
- assert.equal(events.length,0)
+ await Promise.all(automatic)
+ assert.deepEqual(events.map(e=>[e.name,e.method]).sort(),[['deepseek','session/list'],['hermes','session/list']])
  await page.screenshot({path:'.tmp/chooser.png'})
  await button('Hermes').click()
  await page.locator('.ext-row').first().click()

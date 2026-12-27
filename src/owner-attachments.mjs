@@ -34,8 +34,10 @@ export async function prepareInput(store,id,{clientId,text,files},recheck){
 }
 
 // Keep image-only receipts visible without exposing host paths or publishing arbitrary images.
-export function ownerItems(view,turn,id){
-  const items=new Map(turn.items.map(item=>[item?.id,item]))
+export function ownerItems(view,turn,id,publish){
+  const items=new Map()
+  // A duplicate ID cannot identify which original item passed visibility checks.
+  for(const item of turn.items)items.set(item?.id,items.has(item?.id)?undefined:item)
   view.items=view.items.filter(entry=>{
     const item=items.get(entry.id)
     if(entry.kind==='user'&&entry.clientId&&item?.type==='userMessage'){
@@ -44,7 +46,13 @@ export function ownerItems(view,turn,id){
         let name='图片'
         if(part.type==='localImage'&&isUploadedPath(part.path,id.toLowerCase(),entry.clientId.toLowerCase())){
           const filename=basename(part.path)
-          if(/^[1-6]-[^\\/:]+\.(png|jpe?g|webp|gif)$/.test(filename))name=filename.slice(2)
+          if(/^[1-6]-[^\\/:]+\.(png|jpe?g|webp|gif)$/.test(filename)){
+            name=filename.slice(2)
+            if(publish&&item.clientId===entry.clientId){
+              entry.uploadPreviews??={}
+              entry.uploadPreviews[entry.files?.length??0]=publish(id,turn.id,item.id,entry.clientId,part.path)
+            }
+          }
         }
         entry.files??=[]
         entry.files.push(name)

@@ -10,7 +10,7 @@ const limit=400000
 const uploadLimit=20*1024**2+128*1024
 const activity=/^\/api\/platforms\/(hermes|deepseek)\/activity$/
 const route=/^\/api\/platforms(?:\/(hermes|deepseek)(?:\/([\w-]{43})(?:\/(\d{1,12}))?)?)?$/
-const actions=new Set(['connect','more','new','disconnect'])
+const actions=new Set(['connect','ensure','more','new','disconnect','browse','add','create'])
 const sessionActions=new Set(['open','older','read','send','cancel'])
 
 export function createCompanion({host,identify=createServeIdentity(host),platforms=createPlatforms(),assets=createWebAssets({dist:fileURLToPath(new URL('../dist/',import.meta.url)),windows:true})}){
@@ -83,9 +83,9 @@ export function createCompanion({host,identify=createServeIdentity(host),platfor
       }
       const recheck=async()=>{
         if((await identify(req,true))?.key!==who.key)
-          throw Object.assign(new Error(),{statusCode:403,publicMessage:'设备身份已变化，未发送。'})
+          throw Object.assign(new Error(),{statusCode:403,publicMessage:'设备身份已变化，请重新核对。'})
       }
-      json(200,await platforms.request(path.slice(4),data,who.key,...(data?.files?[recheck]:[])))
+      json(200,await platforms.request(path.slice(4),data,who.key,data?.files?recheck:undefined,{authorize:recheck}))
     }catch(e){
       if(e.publicMessage)return json(e.statusCode,{message:e.publicMessage})
       json(503,{message:'平台未能确认操作，请重新核对会话。'})

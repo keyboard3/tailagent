@@ -49,3 +49,43 @@
 - 发布前回归命令包含 npm test、两包 python3 -B test/gateway_test.py 和 npm run build、主包 node test/platform-activity-smoke.mjs、node test/platform-history-smoke.mjs、node test/suggestions-smoke.mjs、node test/desktop-cards-smoke.mjs、node test/owner-upload-smoke.mjs、npm run test:roundtrip、npm run test:devices 和独立包 npm test。未向真实平台上传或提交，未在 Windows 实机验收。
 - 2026-12-27，F1 整合后主程序 422 项通过，7 项 Windows 专用测试跳过，其中附件专项 33 项通过。独立包 2 项、两套 Python 网关各 23 项通过。两包构建、四组混合附件浏览器模拟、Codex 附件回归、跨平台与跨设备模拟均通过。没有验证真实代理能否读取文档内容。
 - C1 基于 main 88a79f5 整合。跨设备概览 GET /platforms/{name} 只读缓存。已连接工作区通过 GET /platforms/{name}/activity 刷新列表，沿用原有授权范围。主程序 433 项通过，7 项 Windows 专用测试跳过。两侧网关各 24 项、独立包 2 项、两包构建及浏览器模拟的活动、附件、历史、设备跳转回归通过。
+
+## 统一平台体验 B1（2026-12-27，独立于先前历史补齐 B1）
+
+目标是在同一台执行主机上切换平台时，项目、会话、账号和运行状态遵循相同操作习惯。改动基于 8078558，发布前移植到 6319c89，保留 Windows 端的跨设备交接和 PC 字号调整。用户确认 C2 提交并推送 main、直接部署 Mac。Windows 由另一端同步，GitHub 改名和更新器迁移另行处理。不发真实消息、不接管或修改原会话。
+
+### 依据与取舍
+
+- 现场同一台 Mac，回环接口返回 Hermes 26 条、DeepSeek 33 条，私网入口两者均为 disconnected。owner-mode 给两种直连传了不同身份，platforms 每个平台只保留一个身份的连接。缓存未连接和原生列表确实为空要分别表示。默认根实际在 Mac 只列 dev，Windows 为空。
+- Codex 的 owner-projects、owner-create 通过项目注册和 [thread/start](https://developers.openai.com/codex/app-server/) 工作。owner-account 读取账号与额度。维持其原生流程。
+- 本机 Hermes gateway/session_policy.py 和 session_controls.py 支持显式本机工作目录，项目归属不决定工作目录。session.list 与已打开快照有模型等信息。独立查询账单、模型库存可能联网，枚举不调用这些接口。优先原生网关，降级 ACP 时明示范围。
+- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/acp-app/README.md) 采用 ACP。[新会话](https://agentclientprotocol.com/protocol/session-setup)接受绝对目录，[模型配置](https://agentclientprotocol.com/protocol/session-config-options)按返回内容投影。[认证方式](https://agentclientprotocol.com/protocol/initialization)不能证明账号身份。两端具体版本返回哪些可选字段仍待实测。
+
+### 实施顺序与验收
+
+1. P1 服务端按同机已核验主体共享直连，离线保持本机可用，不合并未知身份。跨设备控制保持原授权，不能借共享读取回环专有连接。仅直连入口首次发现后连接并列举，不在轮询、代理、GET 中启动，无自动新建或发送，手动断开后保持断开。测试两种先后顺序、账号变化、重复连接和断开。
+2. P2 R1 只增加已存在的 work、projects，显式配置优先。主机目录浏览、添加与创建用短期句柄，在执行前复核权限与目录。第三方选择工作目录，保留默认新建，不伪造 Codex 注册或跨平台写入。测试链接、越界、过期、失败与实际传入目录。
+3. P3 共用账号入口。服务端只投影明示模型、供应商、用量与来源，缺失说明能力边界。上下文、会话计数与账号配额分开，不读取凭据，不把连接当登录。测试无数据、恶意值、跨会话隔离。
+4. P4 对齐项目分组、运行优先、未读、历史、附件与停止的入口和状态。旧页不得授予停止，未经确认的发送不重试。两份网页用合成数据验证。
+5. P5 以平台能力和共享组件约束后续接入，保留两个安装包的独立运行性。执行两包构建、网关、主套件和浏览器回归，记录缺口。回退仅弃用隔离产物，已创建的真实目录不可自动删除。
+
+### 进度
+
+- P1–P5、R1、V1 和 PC 间距调整已在隔离副本完成本地开发与合成验证。在 6319c89 上主站测试通过 470 项、跳过 7 项，独立站通过 2 项，两份网关各通过 33 项。浏览器回归覆盖图片隔离、项目与输入区、工具状态、历史、跨端共享和更新恢复。没有在真实会话测试发送、创建目录或停止操作。
+
+### 接入契约与实施记录
+
+- P1 首次直连发现平台后通过 ensure 列表预热。相同平台同一时间只启动一次，已连接时保留分页和运行状态。缓存概览 GET 不启动程序。手动断开会阻止其他页面自动恢复，用户在平台页主动刷新可以重新连接。回环发起的连接在 Tailscale 离线后仍允许本机访问，不会绑定新账号。离线时新建的连接需先在本机断开再联网共享。
+- P2 目录选择用服务端实例里闲置 30 分钟过期的句柄，项目键与浏览键分离。第三方执行端只接收服务端复核的目录。Hermes 检查 session_create 参数与创建快照，实际目录或后端无法确认时不重试，原生端可能已生成空会话。R1 仅扩充直连的默认根，Codex 代理继续原范围，显式根配置优先。代理不可操作第三方目录。
+- P3、P5 新接入方在 platform-discovery 注册固定启动器，在 platforms 中接入经验证的连接范围、epoch、目录与历史适配。两包的 platform-capabilities.mjs 提供 transport、projects 和 account。列表和详情保持 ID 不透明。info 仅投影会话明确报告的 model、provider、totalTokens、contextUsed、contextSize，缺失时隐藏，不猜测额度和身份。共享 PlatformPanels 展示来源和可用字段，禁止把认证方式、路径、密钥、原始计费响应传给浏览器。账号切换与账单查询尚未接入。
+- P4 外部工作区复用 Codex 的输入框布局和附件控件，按项目分组，保留运行、未读、手动置顶顺序，桌面工具与文字居中对齐。单行文字区 PC 44px、手机 46px。列表轮询、分页、早到 ACP 用量事件、迟到 Hermes 回执、授权撤销和断开场景分别使用合成数据覆盖。
+- V1 用户追加授权。仅本机与同账号直连可按 owner 代次读取当前 Codex 历史里的本机上传图片。凭证与当前会话、轮次、条目、上传批次和文件绑定。批量并发共享在途历史复核，读取前检查当前可见条目和上传路径，返回前复核账号和控制状态。图片不写浏览器持久缓存。文档、失效文件以及第三方无法核实归属的图片不开放读取。
+- 验证入口包括两包构建与网关测试、主套件、独立包 test、test/platform-experience-smoke.mjs、test/owner-image-smoke.mjs、test/platform-activity-smoke.mjs、test/platform-history-smoke.mjs、test/owner-upload-smoke.mjs、test/workspace-roundtrip.mjs、test/workspace-update-roundtrip.mjs 及 test:roundtrip、test:devices。测试必须覆盖两种直连顺序、非授权身份、无能力老版本、入口切换、目录替换、可见历史、失败不重放、已读和停止归属。验证时不得访问真实任务。
+
+### 验证结果（2026-12-27）
+
+- 主程序与独立包构建通过。主套件在短路径副本通过 470 项，跳过 7 项 Windows 专用测试。独立包通过 2 项，两包 Python 网关各通过 33 项。独立端首页测试按用户确认的自动发现语义更新，核对只发两次 session/list，不发 prompt。最终主包构建入口与短路径测试副本一致。
+- 两包电脑和手机的项目、账号、自动列举、附件、运行状态、未读和分页浏览器模拟通过。回环和同账号直连的「全部会话」都能看到另一平台的模拟历史。跨设备、跨平台、上传、工作区多端、自动更新和输入区测试通过。
+- V1 只为已核验的历史图片保留 72px 缩略图位置，可放大、切换原尺寸和关闭。已测试同页重试、文件失效、重复消息标识、换账号、代理不取图、6 图同时加载时保持底部和阅读位置。第三方原生图片目前缺少同等的可复核关联，保留原展示。
+- 用户追加 PC 整体间距调整。宽度大于 700px 时，普通消息间距 12px，连续进度 5px，工具及状态项 8px，轮次 16px。Web 主控合成页面实测四个相邻间隔为 12、5、5、12px，手机四项保持 18px。Codex 新建、发送和追加时，PC 上单行文本区高 44px，两侧按钮与文字居中。两包第三方工作区按相同桌面尺寸验证。浏览器在 Mac 运行，Windows 行为仅模拟。
+- 仍需单独确认改名涉及的 Windows 更新器迁移策略。真实平台支持的可选用量、历史图是否仍在磁盘，以及部署后的连接共享尚未实机验收。没有修改系统或部署配置。

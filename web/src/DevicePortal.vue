@@ -10,7 +10,7 @@ import { provideActivity, type ActivityRow } from './activity'
 const windows=document.documentElement.hasAttribute('data-windows')
 const current=ref<Device>()
 const jumpVersion=ref(0)
-const resetActivity=deviceEntry?provideActivity(windows,row=>void jump(row.device,row.platform,'',row)):undefined
+const resetActivity=provideActivity(windows,row=>void jump(row.device,row.platform,'',row),deviceEntry)
 const initial=ref<Platform>()
 const restricted=ref(true)
 const panel=ref<HTMLDialogElement>()

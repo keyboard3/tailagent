@@ -32,13 +32,21 @@ On phones, the lower-left switcher shows up to four conversations with platform 
 
 In phone control mode, **新建会话 → 选择项目** lets you select a recent project, register an existing folder, create an empty project or start an unassigned conversation. Unassigned conversations share an account-specific scratch directory and retain their history. Registration does not send the draft.
 
-The folder picker uses existing `~/Developer` and `~/dev` directories, plus the parent of the installation if named dev, Developer or projects. Override with `MOBIDESK_PROJECT_ROOTS` using absolute directories separated by semicolons on Windows or colons on macOS. Choose trusted project folders only. This setting controls adding projects. Existing conversations retain their original working directories.
+For direct connections the picker uses existing `~/Developer`, `~/dev`, `~/work` and `~/projects` directories, plus the parent of the installation if named dev, Developer or projects. Override with `MOBIDESK_PROJECT_ROOTS` using absolute directories separated by semicolons on Windows or colons on macOS. Choose trusted project folders only. This setting controls adding projects. Existing conversations retain their original working directories.
 
 Expand **代码变更** to inspect completed file edits recorded by Codex for the current account. Large patches are truncated and labeled. Direct shell writes may be absent. Folder management and previews require the updated Relay backend.
 
 ### Local agents
 
-Open the sidebar and tap the current platform to select Codex, Hermes or DeepSeek Harness when detected. Choosing an external platform connects to its local service. A view change keeps running tasks alive. The Codex handoff controls stay independent. Drafts and reading positions are scoped per platform and session.
+Open the sidebar and tap the current platform to select Codex, Hermes or DeepSeek Harness when detected. Direct pages connect to detected agents and list conversations automatically. Discovery never starts a conversation or sends a prompt. A view change keeps running tasks alive. The Codex handoff controls stay independent. Drafts and reading positions are scoped per platform and session.
+
+The **全部会话** overview uses cached lists. Loopback and verified same-account Tailscale browsers share connections. Connections started offline stay local. Once online, disconnect and refresh the platform to share it.
+
+Use **选择项目** to select or create a folder on the execution host before starting a conversation. Selections expire after 30 minutes of inactivity. **新建会话** uses the default working directory. Delegated browsers retain their original Codex scope and cannot manage third-party directories.
+
+**账号与用量** shows available model, provider and usage fields. Context usage and session tokens are distinct from account balances. Third-party billing and account switching are unavailable.
+
+In the Codex web workspace, direct browsers can enlarge thumbnails of verified uploads in the current conversation. Missing images fall back to names. Delegated browsers cannot retrieve these images.
 
 - [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/acp-app/README.md) groups sessions by project and shows six per group by default. Native ACP replay takes priority. When ACP only supports resuming, Relay can preview titles, timestamps and visible dialogue from local v3/v4 logs. Both the session ID and working directory must match the current ACP listing. A successful preview defers resuming the session until you send a message.
 - Compressed history requires built-in Node.js Zstandard decompression. Previews keep up to 400 recent messages and 800,000 UTF-16 code units, excluding reasoning and raw tool records. On Node.js 20 or with oversized or unverifiable logs, only resume may be available. Titles for large logs may update after opening.

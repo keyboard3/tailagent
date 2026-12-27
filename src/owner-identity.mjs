@@ -35,7 +35,7 @@ export function createServeIdentity(host,{read=readSelf,now=Date.now}={}){
     })().catch(()=>undefined).then(result=>{cached=result;until=now()+5000;return result}).finally(()=>{inFlight=undefined})
     return inFlight
   }
-  return async function identify(req,fresh=false){
+  async function identify(req,fresh=false){
     if(!host||req.headers.host!==host||!loopback.has(req.socket.remoteAddress)||
        req.headers['tailscale-funnel-request']!==undefined)return
     const logins=req.headersDistinct?.['tailscale-user-login']
@@ -46,4 +46,7 @@ export function createServeIdentity(host,{read=readSelf,now=Date.now}={}){
       recheck:async()=> (await current(true))?.key===self.key
     }
   }
+  // A local browser remains local. Only platform connections use this verified host identity.
+  identify.platformKey=async fresh=>host?(await current(fresh))?.key:undefined
+  return identify
 }

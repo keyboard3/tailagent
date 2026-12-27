@@ -15,7 +15,7 @@ const imageLimit = 8;
 const registryLimit = 2048;
 export const imageKeyPattern = /^[A-Za-z0-9_-]{32}$/;
 
-function imageType(bytes) {
+export function imageType(bytes) {
   if (bytes.subarray(0, 8).equals(png)) return 'image/png';
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
   const header = bytes.toString('latin1', 0, 6);

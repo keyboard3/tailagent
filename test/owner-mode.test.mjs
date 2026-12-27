@@ -13,7 +13,7 @@ function fixture(platform='win32'){
     makeClient:opts=>f.client={alive:true,start:async()=>{},async close(){this.alive=false;opts.onExit()}},
     platforms:{busy:()=>false,close:async()=>{},request:async(path,data,principal)=>({principal})},
     makeSession:()=>({loaded:new Set(),active:new Map(),get activityRevision(){return f.revision},
-      markRead:async(id,key)=>f.markRead(id,key),list:async()=>['ok'],dispose(){},
+      image:(id,key)=>f.image(id,key),markRead:async(id,key)=>f.markRead(id,key),list:async()=>['ok'],dispose(){},
       action:async(...args)=>f.action(...args),listen:async(...args)=>f.listen(...args),
       canRelease:async()=>{if(f.active)throw Error('active')}})
   })
@@ -234,4 +234,35 @@ test('a current direct workspace or control grant acknowledges a reply independe
   assert.deepEqual(received,[[id,key],[id,key]])
   await f.post('/release',{},f.desktop)
   await assert.rejects(read(f.desktop))
+})
+
+test('uploaded image bytes require direct workspace access before and after reading',async()=>{
+  const f=fixture()
+  f.running=false
+  await f.claim()
+  await f.post('/take')
+  const {generation}=await f.status()
+  const id='00000000-0000-4000-8000-000000000000',key='x'.repeat(32)
+  const path='/threads/'+id+'/images/'+key
+  const image={bytes:Buffer.from('fake'),mime:'image/png'}
+  const read=ctx=>f.owner.request(path,undefined,{...ctx,generation})
+  let valid=true,reads=0
+  const principal={key:'owner',recheck:async()=>valid}
+  const peer={generation,principal}
+  f.image=(thread,token)=>{
+    assert.equal(thread,id)
+    assert.equal(token,key)
+    reads++
+    return image
+  }
+  assert.equal(await read(f.desktop),image)
+  assert.equal(await read(peer),image)
+  await assert.rejects(read({principal:{...principal,key:'foreign'}}),{statusCode:403})
+  for(const role of ['read','control']){
+    const grant=f.owner.grantDevice({...f.phone,generation},role,()=>true)
+    await assert.rejects(grant(path,undefined,peer),{statusCode:403})
+  }
+  assert.equal(reads,2)
+  f.image=()=>{valid=false;return image}
+  await assert.rejects(read(peer),{statusCode:403})
 })

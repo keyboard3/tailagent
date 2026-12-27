@@ -306,9 +306,19 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
         const recheckFiles=async()=>{
           await recheckIdentity(ctx)
           check(!delegates.has(ctx)&&ctx.generation===generation&&!closing&&!transitioning&&!job&&
+            (!ctx.local||identity===await ctx.platformKey?.(true))&&
             (mode==='desktop'||workspace(ctx)),'附件发送权限已变化，未发送。',403)
         }
-        return await platforms.request(path,data,ctx.local?'local':ctx.principal.key,data?.files?recheckFiles:undefined)
+        const proxy=delegates.has(ctx)
+        const identity=ctx.local?await ctx.platformKey?.(data!==undefined):ctx.principal.key
+        const authorize=async()=>{
+          await recheckIdentity(ctx)
+          check(!proxy&&ctx.generation===generation&&!closing&&!transitioning&&!job&&
+            (mode==='desktop'||workspace(ctx))&&(!ctx.local||identity===await ctx.platformKey?.(true)),
+            '项目访问权限已变化，请重新选择。',403)
+        }
+        return await platforms.request(path,data,identity||'local',data?.files?recheckFiles:undefined,
+          {local:ctx.local===true,proxy,authorize:proxy?undefined:authorize})
       }
       finally{activeCalls--}
     }
@@ -345,7 +355,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
         creating=true
         try{
           if(ctx.principal?.key)await recheckSession()
-          return await session.create(data,recheckUpload)
+          return await session.create(data,recheckUpload,delegates.has(ctx))
         }finally{creating=false}
       }
       if(data!==undefined&&id){
@@ -367,7 +377,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
           return result
         }
         if(path==='/threads')return await session.list(workspace(ctx)||delegated(ctx))
-        if(path==='/projects')return await session.projects()
+        if(path==='/projects')return await session.projects(delegates.has(ctx))
         const creation=path.startsWith('/creations/')?path.slice('/creations/'.length):''
         if(uuid.test(creation))return await session.creation(creation)
         if(path==='/models')return await session.models()
@@ -380,9 +390,18 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
             check(session===current,'已交还控制权。')
           })
         }
-        if(id)return await session.detail(id,workspace(ctx)||delegated(ctx))
+        const picture=/^\/threads\/([0-9a-f-]{36})\/images\/([\w-]{32})$/.exec(path)
+        if(picture){
+          check(workspace(ctx)&&!delegates.has(ctx),'请使用当前工作区直连入口。',403)
+          const current=session
+          const result=await current.image(picture[1],picture[2],ctx.cancelled)
+          await recheckSession()
+          check(current===session&&workspace(ctx),'已交还控制权。',403)
+          return result
+        }
+        if(id)return await session.detail(id,workspace(ctx)||delegated(ctx),workspace(ctx))
       }else if(path==='/projects'){
-        return await session.manageProject(data)
+        return await session.manageProject(data,delegates.has(ctx))
       }
       throw problem('未知接口。',404)
     }finally{activeCalls--}

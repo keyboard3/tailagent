@@ -212,7 +212,9 @@ defineExpose({canReload:()=>!working.value&&!loading.value&&!locked.value&&!shee
               :placeholder="current ? '给 Codex 发消息…' : '先写下想法，再选择项目…'"></textarea>
           </OwnerAttachments>
           <div class="phone-tools">
-            <PhonePicker :models="models" :model="model" :effort="effort" :disabled="locked" @model="chooseModel" @effort="effort = $event" />
+            <div class="phone-model-options">
+              <PhonePicker :models="models" :model="model" :effort="effort" :disabled="locked" @model="chooseModel" @effort="effort = $event" />
+            </div>
             <button class="phone-send" type="submit" aria-label="创建并发送"
               :disabled="locked || !current || !hasContent || attachments.state.preparing">
               <LoaderCircle v-if="saving" class="phone-spin" :size="20" /><ArrowUp v-else :size="20" />

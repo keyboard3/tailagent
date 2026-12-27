@@ -1,57 +1,19 @@
 import { createHash } from 'node:crypto'
-import { lstat, mkdir, realpath, readdir } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, delimiter, dirname, isAbsolute, join, normalize, parse, relative, sep } from 'node:path'
-import {installRoot} from './install-root.mjs'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { checked, defaultRoots, folderRegistry, safe, same } from './project-folders.mjs'
+
+export {defaultRoots}
 
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('base64url')
 const insist=(ok,message)=>{if(!ok)throw Object.assign(Error(message),{statusCode:409,publicMessage:message})}
-const projectParent=dirname(installRoot)
-export function defaultRoots(){
-  if(process.env.MOBIDESK_PROJECT_ROOTS!==undefined)return process.env.MOBIDESK_PROJECT_ROOTS.split(delimiter).filter(isAbsolute)
-  return [...new Set([join(homedir(),'Developer'),join(homedir(),'dev'),
-    ...(/^(dev|developer|projects)$/i.test(basename(projectParent))?[projectParent]:[])])]
-}
-const safe=name=>typeof name==='string' && name.length>0 && name.length<=120 && name===name.trim() &&
-  !/^[.$]|[. ]$|[\\/:*?"<>|\u0000-\u001f\u007f]|\p{Cf}/u.test(name) &&
-  !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)|^(?:node_modules|windows|system volume information|__pycache__)$/i.test(name)
-const same=(a,b)=>relative(a,b)===''
-async function checked(path){
-  try{
-    const info=await lstat(path)
-    if(info.isDirectory() && !info.isSymbolicLink() && same(await realpath(path),path))return info
-  }catch{}
-}
-export function projectManager({client,authorize,alone,account,roots=defaultRoots(),scratchBase=join(homedir(),'MobiDesk Chats')}){
+export function projectManager({client,authorize,alone,account,roots,scratchBase=join(homedir(),'MobiDesk Chats')}){
   const scope=hash([account.userId,account.accountId,account.sessionId])
   const scratch=join(scratchBase,scope)
   const temporary={key:hash(['temporary',scope]),name:'临时会话',parent:'',source:'',cwd:scratch,projectId:null,temporary:true}
-  const handles=new Map()
-  function remember(path,base,info){
-    const key=hash([scope,base,path,info.dev,info.ino])
-    handles.set(key,{path,base})
-    if(handles.size>4096)handles.delete(handles.keys().next().value)
-    return {key,name:basename(path),root:path===base}
-  }
-  async function available(){
-    const result=[]
-    for(const value of roots.slice(0,16)){
-      if(!isAbsolute(value))continue
-      const path=normalize(value)
-      if(same(path,parse(path).root)||same(path,homedir())||path.startsWith('\\\\'))continue
-      const info=await checked(path)
-      if(info)result.push(remember(path,path,info))
-    }
-    return result
-  }
-  async function resolve(key){
-    const entry=handles.get(key)
-    insist(entry,'请重新选择目录。')
-    const {path,base}=entry
-    const info=await checked(path)
-    insist(info && remember(path,base,info).key===key && await checked(base),'目录已变化，请重新选择。')
-    return entry
-  }
+  const direct=folderRegistry({scope,roots})
+  const proxy=folderRegistry({scope:hash(['delegated',scope]),roots:roots??defaultRoots(true)})
   async function registered(){
     const projects=[]
     let cursor=null
@@ -71,52 +33,34 @@ export function projectManager({client,authorize,alone,account,roots=defaultRoot
     }
     insist(false,'项目过多，无法完整核对。')
   }
-  async function catalog(){
-    const allowed=await available()
-    if(!allowed.length)return []
+  async function catalog(delegated=false){
+    const {available,resolve}=delegated?proxy:direct
+    const roots=await available()
+    if(!roots.length)return []
     const rows=await registered()
-    return rows.filter(row=>allowed.some(({key})=>{
-      const parts=relative(handles.get(key).base,row.cwd).split(sep)
+    const allowed=await Promise.all(roots.map(({key})=>resolve(key)))
+    return rows.filter(row=>allowed.some(({base})=>{
+      const parts=relative(base,row.cwd).split(sep)
       return parts.length<=12 && parts.every(safe)
     }))
   }
-  async function manage(data){
+  async function manage(data,delegated=false){
+    const {resolve,select,create}=delegated?proxy:direct
     await authorize()
-    const {action,key,name}=data
-    insist(['browse','add','create'].includes(action)&&Object.keys(data).every(k=>['action','key','name'].includes(k)),'无效的项目操作。')
-    if(action==='browse'&&!key){
-      const folders=await available()
+    const selection=await select(data)
+    if(selection.folders){
       await authorize()
-      return {folders}
+      return selection
     }
-    const {path,base}=await resolve(key)
-    if(action==='browse'){
-      const folders=[]
-      if(relative(base,path).split(sep).length<12){
-        const entries=await readdir(path,{withFileTypes:true})
-        const dirs=entries.filter(d=>d.isDirectory()&&!d.isSymbolicLink()&&safe(d.name)).sort((a,b)=>a.name.localeCompare(b.name))
-        for(const entry of dirs.slice(0,500)){
-          const child=join(path,entry.name)
-          const info=await checked(child)
-          if(info)folders.push(remember(child,base,info))
-        }
-        await resolve(key)
-        await authorize()
-        return {folders,limited:dirs.length>500}
-      }
-      return {folders}
-    }
-    insist(action==='create'?safe(name)&&relative(base,path).split(sep).length<12:path!==base,'请选择子目录或输入有效的项目名。')
-    const cwd=action==='create'?join(path,name):path
+    const {key,cwd}=selection
     const projects=await registered()
     const matches=projects.filter(row=>same(row.cwd,cwd))
     insist(matches.length<=1,'该目录已属于多个项目，请在列表里选择。')
     await alone()
     await resolve(key)
-    if(action==='create'){
+    if(selection.create){
       insist(!matches.length,'此项目已存在，请直接添加。')
-      try{await mkdir(cwd,{mode:0o700})}
-      catch(e){insist(false,e.code==='EEXIST'?'目录已存在，请使用添加已有项目。':'无法创建文件夹，请检查权限。')}
+      await create(key,cwd)
     }
     insist(await checked(cwd),'目录不可用。')
     let projectId=matches[0]?.projectId

@@ -2,7 +2,6 @@ import asyncio
 import base64
 import sys
 from types import SimpleNamespace
-from unittest.mock import patch
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -27,6 +26,130 @@ class Client:
             self.sent.append(kw['text'])
             return dict(admission_id='m',status='started')
         raise AssertionError(name)
+
+class WorkspaceClient(Client):
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+        self.cwd = str(Path(__file__).resolve().parent / 'private' / 'project')
+        self.capabilities = dict(sources=['acp'], parameters=['cwd', 'cwd_explicit'])
+        self.info = dict(cwd=self.cwd, terminal_backend='local', model='vendor/model:v2',
+                         provider='provider-1', credential_hint='private',
+                         usage=dict(total=9, context_used=0, context_max=1024, extra='private'))
+
+    async def rpc(self, name, **kw):
+        self.calls.append((name, kw))
+        if name == 'runtime.describe':
+            return dict(session_create=self.capabilities)
+        if name in ('session.create', 'session.resume'):
+            return dict(session_id='d', subscription_id='sub', running=False, info=self.info)
+        if name == 'session.list':
+            return dict(sessions=[dict(session_id='d', source='local', running=False,
+                                       message_count=1, cwd=self.cwd)])
+        return await super().rpc(name, **kw)
+
+
+class TestWorkspace(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.client = WorkspaceClient()
+        self.gateway = Gateway(self.client)
+
+    async def test_explicit_workspace_and_metadata(self):
+        result = await self.gateway.handle('new', {'cwd': self.client.cwd})
+        self.assertEqual([name for name, _ in self.client.calls], ['runtime.describe', 'session.create'])
+        args = self.client.calls[-1][1]
+        self.assertEqual(args['cwd'], self.client.cwd)
+        self.assertIs(args['cwd_explicit'], True)
+        self.assertEqual(args['source'], 'acp')
+        self.assertEqual(args['editor']['edit_approval_policy'], 'ask')
+        self.assertEqual(result['project'], 'project')
+        self.assertNotIn('private', str(result))
+        info = dict(model='vendor/model:v2', provider='provider-1', totalTokens=9,
+                    contextUsed=0, contextSize=1024)
+        self.assertEqual(result['info'], info)
+        row = (await self.gateway.handle('catalog', {}))['rows'][0]
+        self.assertEqual(row['projectKey'], result['projectKey'])
+        opened = await self.gateway.handle('open', {'sid': 'd'})
+        self.assertEqual(opened['info'], info)
+        sent = await self.gateway.handle('send', dict(sid='d', revision=opened['revision'], text='go'))
+        self.assertEqual(sent['info'], info)
+        self.gateway.views['d'].event(dict(type='session.usage', payload=dict(total_tokens=18,
+                                           context_tokens=4, context_length=1024)))
+        read = await self.gateway.handle('read', dict(sid='d', revision=sent['revision']))
+        self.assertEqual(read['info'], dict(info, totalTokens=18, contextUsed=4))
+
+    async def test_context_pairs_are_atomic_and_clear_invalid_updates(self):
+        await self.gateway.handle('new', {})
+        view = self.gateway.views['d']
+        for payload in (dict(context_used=11, context_max=10), dict(context_used=0, context_max=0),
+                        dict(context_used=True, context_max=10), dict(context_used=1),
+                        dict(context_max=2**53, context_used=1), dict(context_used=-1, context_max=2)):
+            view.event(dict(type='session.usage', payload=dict(context_tokens=2, context_length=2)))
+            self.assertEqual((view.info['contextUsed'], view.info['contextSize']), (2, 2))
+            revision = view.rev
+            view.event(dict(type='session.usage', payload=dict(usage=payload, context_length=8)))
+            self.assertNotIn('contextUsed', view.info)
+            self.assertNotIn('contextSize', view.info)
+            self.assertEqual(view.info['totalTokens'], 9)
+            self.assertGreater(view.rev, revision)
+        view.event(dict(type='session.usage', payload=dict(usage=dict(context_used=0, context_max=3))))
+        view.event(dict(type='session.info', payload=dict(model='changed')))
+        self.assertEqual((view.info['contextUsed'], view.info['contextSize']), (0, 3))
+        view.event(dict(type='session.usage', payload=dict(total_tokens=-1, context_tokens=3, context_length=2)))
+        self.assertEqual(view.info, dict(model='changed', provider='provider-1'))
+
+    async def test_default_uses_no_workspace_override(self):
+        self.client.info = {}
+        result = await self.gateway.handle('new', {})
+        self.assertEqual([name for name, _ in self.client.calls], ['session.create'])
+        self.assertNotIn('cwd', self.client.calls[0][1])
+        self.assertNotIn('cwd_explicit', self.client.calls[0][1])
+        self.assertNotIn('info', result)
+        self.assertEqual(result['project'], 'Hermes')
+
+    async def test_invalid_and_unsupported_workspace_never_creates(self):
+        for cwd in ('relative', '', None, self.client.cwd + '\0'):
+            with self.assertRaises(ValueError):
+                await self.gateway.handle('new', {'cwd': cwd})
+        self.assertEqual(self.client.calls, [])
+        self.client.capabilities['parameters'] = ['cwd']
+        with self.assertRaises(RuntimeError):
+            await self.gateway.handle('new', {'cwd': self.client.cwd})
+        self.assertEqual([name for name, _ in self.client.calls], ['runtime.describe'])
+
+    async def test_mismatched_or_unconfirmed_workspace_is_not_published(self):
+        for fields in (dict(cwd=None), dict(cwd=self.client.cwd + '2'),
+                       dict(terminal_backend=None), dict(terminal_backend='ssh')):
+            self.client.info = dict(cwd=self.client.cwd, terminal_backend='local')
+            self.client.info.update(fields)
+            self.client.calls.clear()
+            with self.assertRaises(RuntimeError):
+                await self.gateway.handle('new', {'cwd': self.client.cwd})
+            self.assertEqual([name for name, _ in self.client.calls], ['runtime.describe', 'session.create'])
+            self.assertFalse(self.gateway.rows)
+            self.assertFalse(self.gateway.views)
+
+    async def test_resume_filters_untrusted_info(self):
+        await self.gateway.handle('catalog', {})
+        self.client.info = dict(model='https://private/path', provider='x' * 65,
+                                usage=dict(total=True, context_used=-1, context_max=2**53))
+        result = await self.gateway.handle('open', {'sid': 'd'})
+        self.assertNotIn('info', result)
+        self.gateway.views['d'].event(dict(type='session.info', payload=dict(
+            model='x' * 161, provider='private\n', usage=dict(total=2**53-1, context_used=1.5))))
+        read = await self.gateway.handle('read', dict(sid='d', revision=result['revision']))
+        self.assertEqual(read['info'], dict(totalTokens=2**53-1))
+
+    async def test_resume_uses_only_its_own_listed_model_when_missing(self):
+        client = SubmitClient()
+        client.live[0]['model'] = 'vendor/model'
+        client.live.append(dict(session_id='other', source='local', message_count=1, model='other-model'))
+        gateway = Gateway(client)
+        rows = (await gateway.handle('catalog', {}))['rows']
+        self.assertNotIn('model', rows[0])
+        result = await gateway.handle('open', dict(sid='d'))
+        self.assertEqual(result['info'], dict(model='vendor/model'))
+
 
 class TestGateway(unittest.IsolatedAsyncioTestCase):
     async def test_activity_notification_without_gateway_requests(self):
@@ -300,6 +423,30 @@ class TestSubmission(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result['completedAdmission'])
         self.assertEqual(result['admission'], 'n')
 
+    async def test_late_completion_does_not_restore_old_session_info(self):
+        await self.send()
+        event = self.completion(model='old', usage=dict(total=4, context_used=2, context_max=10))
+        self.view.event(event)
+        self.assertEqual(self.view.info, dict(model='old', totalTokens=4, contextUsed=2, contextSize=10))
+        self.view.event(dict(type='session.info', payload=dict(model='new')))
+        self.view.event(dict(type='session.usage', payload=dict(total_tokens=9, context_tokens=4, context_length=12)))
+        revision = self.view.rev
+        self.view.event(event)
+        self.assertEqual(self.view.rev, revision)
+        self.assertEqual(self.view.info, dict(model='new', totalTokens=9, contextUsed=4, contextSize=12))
+
+    async def test_late_completion_after_receipt_and_new_turn_keeps_current_state(self):
+        self.client.reply.update(status='terminal', outcome='completed')
+        result = await self.send()
+        event = self.completion(model='old', usage=dict(total=2))
+        self.client.reply = dict(admission_id='n', status='started')
+        await self.send(revision=result['revision'])
+        self.view.event(dict(type='session.info', payload=dict(model='new', total_tokens=7)))
+        self.view.event(event)
+        self.assertEqual(self.view.info, dict(model='new', totalTokens=7))
+        self.assertEqual(self.view.mine, 'n')
+        self.assertTrue(self.view.running)
+
     async def test_terminal_receipt_and_replay(self):
         self.client.reply.update(status='terminal', outcome='completed')
         result = await self.send()
@@ -422,8 +569,10 @@ class TestSubmission(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result['admission'])
         self.client.rows.append(dict(self.client.rows[0], row_id=2))
         self.view.event(dict(type='tool.start', admission_id='external', payload=dict(tool_call_id='other')))
-        self.view.event(self.completion())
+        self.view.event(dict(type='session.info', payload=dict(model='new', total_tokens=7)))
+        self.view.event(self.completion(model='old', usage=dict(total=2)))
         result = await self.read()
+        self.assertEqual(result['info'], dict(model='new', totalTokens=7))
         self.assertEqual(result['completedAdmission'], 'm')
         self.assertTrue(result['running'])
         self.assertEqual(result['activity'][0]['state'], 'running')

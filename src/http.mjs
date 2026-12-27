@@ -89,7 +89,7 @@ export function mobileServer(gateway, {
     res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Cross-Origin-Resource-Policy','same-origin');
-    res.setHeader('Content-Security-Policy',"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'");
+    res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'");
     let ownerMultipart=false;
     const fail = (code,message) => json(res,code,ownerMultipart?{state:'rejected',message}:{message});
     const h=req.headers;
@@ -141,7 +141,7 @@ export function mobileServer(gateway, {
           remote ? identify(req,req.method==='POST') : undefined,
           req.method==='POST' ? readBody(req,multipart?uploadBodyLimit:420000) : undefined,
         ]);
-        const ctx={local,token,principal,generation:h['x-owner-generation'],setTicket(value){
+        const ctx={local,token,principal,cancelled:()=>res.destroyed,platformKey:local?identify.platformKey:undefined,generation:h['x-owner-generation'],setTicket(value){
           res.setHeader('Set-Cookie',name+'='+value+'; HttpOnly; SameSite=Strict; Path=/api/owner/; Max-Age=2592000'+(remote?'; Secure':''));
         }};
         let body;
@@ -170,6 +170,10 @@ export function mobileServer(gateway, {
             result=await devices.route(route,body,ctx)
           }else result=await owner.request(route,body,ctx)
           if(res.headersSent||res.destroyed)return
+          if(req.method==='GET'&&/^\/threads\/[0-9a-f-]{36}\/images\/[\w-]{32}$/.test(route)&&Buffer.isBuffer(result?.bytes)){
+            res.writeHead(200,{'Content-Type':result.mime,'Content-Length':result.bytes.length})
+            return res.end(result.bytes)
+          }
           if(result?.state==='accepted' && ['send','steer'].includes(body?.action))
             res.setHeader('Server-Timing','prepare;dur='+(checked-started).toFixed(1)+', dispatch;dur='+(performance.now()-checked).toFixed(1))
           return json(res,200,result)

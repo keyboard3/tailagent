@@ -27,6 +27,7 @@ import PinButton from './PinButton.vue'
 import { useImmersiveConversation } from './immersive'
 import { mergeLive, usePhoneLive } from './phoneLive'
 import ChatImages from './ChatImages.vue'
+import SentPicture from './SentPicture.vue'
 import MessageBody from './MessageBody.vue'
 import { projectLabel, questionReplies, questionReply, type QuestionChoice, titleOf, type Thread, type ThreadSettings, type Turn, type UnreadReply } from './thread'
 import { observeReply } from './observeReply'
@@ -969,8 +970,14 @@ onBeforeUnmount(() => {
                 <ChatImages v-if="direct && item.images?.length" :thread-id="selectedId" :scope="scope" :images="item.images" />
                 <AgreeButton v-if="settingsAllowed && turn.id === detail?.turns.at(-1)?.id && suggestion?.itemId === item.id"
                   :key="turn.id + item.id" :actions="suggestion.actions" @agree="agree(turn.id, item.id, $event)" />
-                <ul v-if="item.files?.length" class="sent-files" aria-label="已发文件">
-                  <li v-for="(file, index) in item.files" :key="index" class="sent-file"><FileText :size="15" />{{ file }}</li>
+                <ul v-if="item.files?.length" class="sent-files" aria-label="已发文件"
+                  :class="{ 'sent-files--pictures': direct && item.files.some((_, index) => item.uploadPreviews?.[index]) }">
+                  <template v-for="(file, index) in item.files" :key="index">
+                    <SentPicture v-if="direct && item.uploadPreviews?.[index]"
+                      :key="selectedId + ':' + props.generation + ':' + item.uploadPreviews[index]"
+                      :thread-id="selectedId" :generation="props.generation" :token="item.uploadPreviews[index]" :name="file" />
+                    <li v-else class="sent-file"><FileText :size="15" />{{ file }}</li>
+                  </template>
                 </ul>
               </article>
               <ChangePreview v-if="editsAt(turn,item.id)" :edits="editsAt(turn,item.id)!" />
@@ -1050,9 +1057,11 @@ onBeforeUnmount(() => {
                 <QuickSwitch v-if="isNarrow && !drawerOpen" :items="threads" :current="selectedId" :previous="previousId"
                   :storage="storageKey('quick')" :ready="!!detail" :disabled="busy || !!action || checking || !!listError"
                   @select="select" />
-                <PhonePicker :models="models" :model="detail?.settings?.model ?? ''"
-                  :effort="detail?.settings?.reasoningEffort ?? ''" :disabled="!settingsAllowed"
-                  @model="changeModel" @effort="changeEffort" />
+                <div class="phone-model-options">
+                  <PhonePicker :models="models" :model="detail?.settings?.model ?? ''"
+                    :effort="detail?.settings?.reasoningEffort ?? ''" :disabled="!settingsAllowed"
+                    @model="changeModel" @effort="changeEffort" />
+                </div>
                 <button v-if="activeId" class="phone-stop phone-icon" type="button" aria-label="停止当前轮次"
                   title="停止当前轮次" :disabled="!writeAllowed" @click="perform('interrupt', { turnId: activeId })">
                   <Square :size="15" aria-hidden="true" />

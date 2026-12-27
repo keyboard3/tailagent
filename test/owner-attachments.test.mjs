@@ -27,7 +27,10 @@ async function fixture(t){
     if(method==='thread/start')return {thread:row}
     if(method==='thread/read')return {thread:row}
     if(method==='thread/queue/list')return {data:[]}
-    if(method==='thread/turns/list')return {data:[{id:state.head,status:state.status,items:state.items}]}
+    if(method==='thread/turns/list'){
+      state.historyCalls=(state.historyCalls||0)+1
+      return {data:[{id:state.head,status:state.status,items:state.items}]}
+    }
     if(method==='turn/start'||method==='turn/steer'){
       state.sent.push(params)
       if(state.failure)throw state.failure
@@ -238,4 +241,43 @@ test('owner mode rechecks remote principal after saving and rejects a stale gene
   state.afterSave=undefined
   assert.equal((await owner.request(route,send,shared)).state,'accepted')
   assert.equal(state.sent.length,1)
+})
+
+test('owner upload previews are bound to a visible user message, session, account and thread',async t=>{
+  const {id,state,session,send,options}=await fixture(t)
+  const upload=await createUploadStore().save(id,send.clientId,[picture])
+  t.after(()=>upload.discard())
+  const path=upload.attachments[0].path
+  const item={type:'userMessage',id:'picture',clientId:send.clientId,content:[
+    {type:'localImage',path},{type:'localImage',path:join(uploadsRoot,id,randomUUID(),'1-tiny.png')},
+    {type:'image',url:'data:image/png;base64,AAAA'}]}
+  state.items=[item]
+  const detail=async()=> (await session.detail(id,true,true)).turns[0].items[0]
+  const entry=await detail()
+  const key=entry.uploadPreviews[0]
+  assert.match(key,/^[\w-]{32}$/)
+  assert.deepEqual(Object.keys(entry.uploadPreviews),['0'])
+  assert.equal((await detail()).uploadPreviews[0],key)
+  assert.equal(JSON.stringify(entry).includes(uploadsRoot),false)
+  assert.equal((await session.detail(id,true,false)).turns[0].items[0].uploadPreviews,undefined)
+  const before=state.historyCalls
+  const [image]=await Promise.all(Array.from({length:6},()=>session.image(id,key)))
+  assert.equal(state.historyCalls,before+1)
+  await assert.rejects(session.image(id,key,()=>true),{statusCode:409})
+  assert.equal(state.historyCalls,before+1)
+  assert.equal(image.mime,'image/png')
+  assert.deepEqual(image.bytes,Buffer.from(await picture.arrayBuffer()))
+  await assert.rejects(session.image(id,'z'.repeat(32)),{statusCode:404})
+  await assert.rejects(session.image(randomUUID(),key),{statusCode:404})
+  const other=createOwnerSession(options)
+  t.after(()=>other.dispose())
+  await assert.rejects(other.image(id,key),{statusCode:404})
+  state.items=[{...item,content:[{type:'text',text:'safe'}]},{...item,moderation:{display:{mode:'hide'}}}]
+  assert.equal((await detail()).uploadPreviews,undefined)
+  await assert.rejects(session.image(id,key),{statusCode:404})
+  state.items=[]
+  await assert.rejects(session.image(id,key),{statusCode:404})
+  state.items=[item]
+  state.account={}
+  await assert.rejects(session.image(id,key),/账号/)
 })

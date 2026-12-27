@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Menu, ArrowUp, ArrowDown, Square, SquarePen, RefreshCw, ChevronLeft, ChevronDown, X, LoaderCircle, Unplug } from 'lucide-vue-next'
+import { Menu, ArrowUp, ArrowDown, Square, SquarePen, RefreshCw, ChevronLeft, ChevronDown, X, LoaderCircle, Unplug, Folder, CircleUserRound, Box } from 'lucide-vue-next'
 import PlatformMenu from './PlatformMenu.vue'
 import OwnerAttachments from './OwnerAttachments.vue'
 import { useOwnerAttachments } from './useOwnerAttachments'
@@ -12,11 +12,12 @@ import { type External, names, localGet, localSet } from './platform'
 import MessageBody from './MessageBody.vue'
 import HermesReport, { hermesNotice } from './HermesReport.vue'
 import { useImmersiveConversation } from './immersive'
+import PlatformPanels, { type Capabilities, type SessionInfo, type ProjectRequest } from './PlatformPanels.vue'
 
 type Row = {id:string; title:string; project:string; projectKey?:string; updatedAt?:number; running:boolean; pinned?:boolean; unreadReply?:string}
 type Message = {role:'user'|'answer'|'tool';text:string}
 type Page = {id:string; messages:Message[]; partial:boolean; historyCursor?:string}
-type Detail = Row & Page & {revision:number
+type Detail = Row & Page & {revision:number; info?:SessionInfo
   tools:number; phase:string; notice:string; stop?:string; runId?:string; desktop?:boolean; attachments?:boolean
   activity?: {name:string;state:string}[] }
 const props = defineProps<{name:External;scope:string;remote?:boolean;resume?:WorkspaceResume;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
@@ -29,8 +30,15 @@ const list = ref<Row[]>([])
 const more = ref(false)
 const desktop = ref(false)
 const fallback = ref(false)
-const runningCount = computed(()=>list.value.filter(r=>r.running).length)
+const capabilities = ref<Capabilities>()
+const canChooseProject = computed(()=>capabilities.value?.projects===true)
+const panel = ref<'projects'|'account'>()
+const source = computed(()=>names[props.name]+' · '+(capabilities.value?.transport==='gateway' ||
+  (!capabilities.value?.transport&&desktop.value) ? '桌面网关' : 'ACP'))
 const current = ref<Detail>()
+const model = computed(()=>[current.value?.info?.model,current.value?.info?.provider]
+  .filter(value=>typeof value==='string'&&value.trim()).join(' · '))
+const runningCount = computed(()=>list.value.filter(r=>r.running).length)
 const dates = new Intl.DateTimeFormat('zh-CN', {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
 function localDate(seconds?:number){
   const date = new Date((seconds ?? 0)*1000)
@@ -55,7 +63,7 @@ const orderedRows = computed(()=>[...list.value].sort((a,b)=>priority(b)-priorit
 const groups = computed(()=>{
   const rows = orderedRows.value
   const top = {key:'',label:'',suffix:'',rows,hidden:0}
-  if(props.name!=='deepseek')return [top]
+  if(props.name!=='deepseek'&&!rows.some(row=>row.projectKey))return [top]
   top.rows=rows.filter(row=>priority(row)>0)
   const projects = new Map<string,Row[]>()
   for(const row of rows){
@@ -151,6 +159,15 @@ const small = ref(narrow.matches)
 const timeline = ref<HTMLElement>()
 const header = ref<HTMLElement>()
 const footer = ref<HTMLElement>()
+const textarea = ref<HTMLTextAreaElement>()
+if(!CSS.supports('field-sizing: content')){
+  watch([textarea,draft,small],()=>{
+    const input=textarea.value
+    if(!input)return
+    input.style.height='auto'
+    input.style.height=input.scrollHeight+'px'
+  },{flush:'post'})
+}
 const chrome = useImmersiveConversation({active:computed(()=>small.value && !drawer.value && !!current.value),
   blocked:computed(()=>drawer.value),timeline,header,footer})
 const { immersive } = chrome
@@ -181,7 +198,7 @@ function remember(){
 beforeWebUpdate(()=>{
   const id=current.value?.id
   if(drafts.hasFiles())return '新版已就绪，发送或移除附件后自动更新'
-  if(acting.value||connecting.value||history.value.loading||stopped.value||reconnecting.value||
+  if(panel.value||acting.value||connecting.value||history.value.loading||stopped.value||reconnecting.value||
     pendingChecks.value.size||pendingStop.value||current.value?.stop==='unknown')
     return '新版已就绪，待当前操作确认后自动更新'
   if(id&&localGet(prefix+'draft:'+id)!==draft.value)return '草稿未保存，暂缓更新'
@@ -402,8 +419,26 @@ async function refresh(force=false){
   queueRead()
   schedule()
 }
-async function enter(id?:string,keepDrawer=false,rechecking=false){
-  if(unavailable.value)return
+async function projectRequest(body:ProjectRequest){
+  if(unavailable.value||!canChooseProject.value)throw Error('请重新连接平台后选择项目。')
+  const connection=epoch.value
+  acting.value=true
+  try{
+    await reading?.catch(()=>{})
+    if(gone||connection!==epoch.value||reconnecting.value||!canChooseProject.value)
+      throw Error('连接已变化，请重新选择项目。')
+    return await props.api(base,{...body,epoch:connection})
+  }finally{
+    acting.value=false
+    schedule()
+  }
+}
+function closePanel(){
+  panel.value=undefined
+  queueRead()
+}
+async function enter(id?:string,keepDrawer=false,rechecking=false,projectKey?:string){
+  if(unavailable.value||(projectKey&&!canChooseProject.value))return
   remember()
   const n=++serial
   acting.value=true
@@ -411,7 +446,8 @@ async function enter(id?:string,keepDrawer=false,rechecking=false){
   try{
     await reading?.catch(()=>{})
     if(gone||n!==serial)return
-    const view=await props.api(id?base+'/'+id:base,{action:id?'open':'new',epoch:epoch.value})
+    const view=await props.api(id?base+'/'+id:base,{action:id?'open':'new',epoch:epoch.value,
+      ...(projectKey?{projectKey}:{})})
     if(gone||n!==serial)return
     if(!view?.id||(id&&view.id!==id)||!Array.isArray(view.messages))throw new Error('未收到完整的会话状态。')
     if(rechecking&&id===view.id&&view.stop!=='unknown'){
@@ -444,7 +480,9 @@ function clearCurrent(){
   pendingStop.value=''
   drawer.value=true
 }
-function applyList(result:{rows:Row[];more:boolean;desktop?:boolean;fallback?:boolean}){
+function applyList(result:{rows:Row[];more:boolean;desktop?:boolean;fallback?:boolean;capabilities?:Capabilities}){
+  capabilities.value=result.capabilities
+  if(!canChooseProject.value&&panel.value==='projects')closePanel()
   list.value=result.rows
   more.value=result.more
   desktop.value=!!result.desktop
@@ -453,7 +491,7 @@ function applyList(result:{rows:Row[];more:boolean;desktop?:boolean;fallback?:bo
     clearCurrent()
   }
 }
-async function connect(next=false,quiet=false){
+async function connect(next=false,quiet=false,initial=false){
   if(acting.value||connecting.value||history.value.loading)return
   remember()
   connecting.value=true
@@ -465,10 +503,20 @@ async function connect(next=false,quiet=false){
   try{
     await reading?.catch(()=>{})
     if(gone||n!==serial)return
-    const result=await read(base,{action:next?'more':'connect',epoch:epoch.value,...(!next&&requested?{target:requested}:{})})
+    const result=await read(base,{action:next?'more':'connect',epoch:epoch.value,
+      ...(initial?{reuse:true}:{}),...(quiet?{recover:true}:{}),...(!next&&requested?{target:requested}:{})})
     if(gone||n!==serial)return
+    if(result.paused){
+      closePanel()
+      clearCurrent()
+      stopped.value=true
+      reconnecting.value=false
+      list.value=[];epoch.value='';error.value='';syncing.value=''
+      return
+    }
     const changed=result.epoch!==epoch.value
     if(changed){
+      closePanel()
       clearCurrent()
       collapsed.value.clear()
       expanded.value.clear()
@@ -558,6 +606,7 @@ async function disconnect(){
     await props.api(base,{action:'disconnect',epoch:epoch.value})
     if(gone)return
     clearCurrent()
+    capabilities.value=undefined
     list.value=[];epoch.value='';error.value='';syncing.value='';stopped.value=true
     localSet('mobidesk:active:'+props.scope,'codex')
   }catch(e){if(!gone)showError(e)}
@@ -576,7 +625,7 @@ onMounted(()=>{
   narrow.addEventListener('change',resize)
   window.addEventListener('pagehide',remember)
   document.addEventListener('visibilitychange',visibleAgain)
-  void connect().then(()=>{if(!gone&&resumed?.drawer&&small.value)drawer.value=true})
+  void connect(false,false,true).then(()=>{if(!gone&&resumed?.drawer&&small.value)drawer.value=true})
   window.addEventListener('online',resume)
 })
 onBeforeUnmount(()=>{
@@ -597,7 +646,11 @@ onBeforeUnmount(()=>{
       <div class="external-bar"><PlatformMenu :disabled="acting" />
         <button v-if="small && current" type="button" aria-label="返回会话" @click="back"><X :size="19"/></button>
       </div>
-      <button class="ext-new" :disabled="unavailable" @click="enter()"><SquarePen :size="17"/>新建会话</button>
+      <div class="ext-actions">
+        <button class="ext-new" :disabled="unavailable" @click="enter()"><SquarePen :size="17"/>新建会话</button>
+        <button v-if="canChooseProject" class="ext-new" :disabled="unavailable" aria-haspopup="dialog"
+          @click="panel='projects'"><Folder :size="17"/>选择项目</button>
+      </div>
       <div class="external-bar"><strong>{{ desktop?'桌面会话 · '+list.length:'会话' }}</strong>
         <small v-if="runningCount" class="live-count">{{ runningCount }} 条执行中</small>
         <button aria-label="刷新会话" :disabled="connecting||acting" @click="connect()"><RefreshCw :size="16"/></button>
@@ -622,7 +675,7 @@ onBeforeUnmount(()=>{
               <span v-else-if="row.unreadReply" class="unread-dot" role="img" aria-label="未读回复"></span>
               {{ row.title || '未命名会话' }}
             </strong>
-            <small v-if="row.running || row.pinned || row.updatedAt || (name==='hermes' && row.project)">
+            <small v-if="row.running || row.pinned || row.updatedAt || (!group.key && row.project)">
               <span v-if="row.running" class="running-dot">执行中</span>
               <span v-if="row.pinned">已置顶</span>
               <span v-if="!group.key && row.project" class="ext-row-project" :title="row.project">{{ row.project }}</span>
@@ -639,7 +692,12 @@ onBeforeUnmount(()=>{
           :ready="!!epoch" :disabled="acting" @select="enter" />
         <button v-if="epoch" class="ext-disconnect" :disabled="unavailable || (!desktop&&list.some(row=>row.running))" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
       </div>
+      <button v-if="epoch" class="ext-account" aria-haspopup="dialog" :disabled="unavailable"
+        @click="panel='account'"><CircleUserRound :size="18"/>账号与用量</button>
     </aside>
+    <PlatformPanels v-if="epoch" :key="epoch" :panel="panel" :platform="names[name]" :source="source"
+      :account="capabilities?.account" :session="current" :disabled="unavailable" :request="projectRequest"
+      @close="closePanel" @start="key=>enter(undefined,false,false,key)" />
     <main v-show="!small || !drawer" class="external-main" :aria-label="names[name]">
       <header ref="header" :inert="immersive" class="external-bar">
         <button v-if="small" aria-label="会话列表" @click="openList"><Menu :size="20"/></button>
@@ -700,20 +758,28 @@ onBeforeUnmount(()=>{
         <p v-else-if="syncing" role="status">{{ syncing }} 正在重新核对…</p>
         <p v-if="missingFiles" role="alert">未发送的附件已丢失，请重新选择。<button type="button" :disabled="acting" @click="clearMissingFiles">仅保留正文</button></p>
         <p v-if="current?.running&&!current.runId&&!pendingStop&&current.phase!=='正在停止'" role="status">仅跟踪，请在原端停止</p>
-        <form v-if="current" @submit.prevent="act('send')">
+        <form v-if="current" :class="small?'phone-composer':'composer'" @submit.prevent="act('send')">
           <OwnerAttachments :key="epoch+':'+current.id" :draft="attached" :thread-id="current.id" :direct="canAttach" :disabled="acting">
-            <QuickSwitch v-if="small && !drawer" :items="orderedRows" :current="current.id" :storage="prefix+'quick'"
-              :ready="!!epoch" :disabled="unavailable" @select="enter" />
-            <textarea :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
-              :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="2" maxlength="60000"></textarea>
-            <button v-if="current.running&&current.runId" type="button" :disabled="unavailable||!!pendingStop||!!error||!!syncing||!!pendingCheck"
-              :aria-label="pendingStop?'正在停止':'停止当前轮次'" @click="act('cancel')">
-              <LoaderCircle v-if="pendingStop" class="spinning" :size="16"/><Square v-else :size="16"/>
-            </button>
-            <span v-else-if="current.running" class="watching">{{ pendingStop||current.phase==='正在停止'?'正在停止':'仅跟踪' }}</span>
-            <button v-else type="submit" :disabled="unavailable||!!error||!!syncing||!!pendingCheck||!canSend||current.stop==='unknown'" aria-label="发送"><LoaderCircle v-if="sending" class="spinning" :size="19"/><ArrowUp v-else :size="17"/></button>
+            <textarea ref="textarea" :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
+              :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="1" maxlength="60000"></textarea>
+            <div class="ext-input-tools">
+              <QuickSwitch v-if="small && !drawer" :items="orderedRows" :current="current.id" :storage="prefix+'quick'"
+                :ready="!!epoch" :disabled="unavailable" @select="enter" />
+              <span v-if="small" class="model-summary"><span>{{ model || source }}</span></span>
+              <button v-if="current.running&&current.runId" class="send-button" type="button" :disabled="unavailable||!!pendingStop||!!error||!!syncing||!!pendingCheck"
+                :aria-label="pendingStop?'正在停止':'停止当前轮次'" @click="act('cancel')">
+                <LoaderCircle v-if="pendingStop" class="spinning" :size="16"/><Square v-else :size="16"/>
+              </button>
+              <span v-else-if="current.running" class="watching">{{ pendingStop||current.phase==='正在停止'?'正在停止':'仅跟踪' }}</span>
+              <button v-else class="send-button" type="submit" :disabled="unavailable||!!error||!!syncing||!!pendingCheck||!canSend||current.stop==='unknown'"
+                aria-label="发送"><LoaderCircle v-if="sending" class="spinning" :size="19"/><ArrowUp v-else :size="17"/></button>
+            </div>
           </OwnerAttachments>
         </form>
+        <div v-if="current && !small" class="composer-caption">
+          <span v-if="model" class="model-summary"><Box :size="15" aria-hidden="true"/><span>{{ model }}</span></span>
+          <span class="composer-state">{{ source }}</span>
+        </div>
       </footer>
     </main>
   </div>
@@ -725,10 +791,12 @@ onBeforeUnmount(()=>{
 .external-side { padding: max(10px,env(safe-area-inset-top)) 12px max(12px,env(safe-area-inset-bottom)); background: var(--surface); border-right: 1px solid var(--line); }
 .external-bar { display: flex; align-items: center; gap: 8px; min-height: 48px; font-size: 14px; }
 .external-bar strong,.external-bar :deep(.platform-menu) { flex: 1; min-width: 0; margin-inline: 0; }
-.external button { border: 0; background: transparent; min-height: 42px; padding: 7px 11px; border-radius: 12px; color: inherit; display: inline-flex; align-items: center; justify-content: center; gap: 7px; font-size: 14px; }
+.external button:not(:where(form button)) { border: 0; background: transparent; min-height: 42px; padding: 7px 11px; border-radius: 12px; color: inherit; display: inline-flex; align-items: center; justify-content: center; gap: 7px; font-size: 14px; }
 .external button:disabled { opacity: .5; }
 .external.sending button:disabled:not([type=submit]) { opacity: 1; }
-.external .ext-new { border: 1px solid var(--line); background: var(--raised); }
+.ext-actions { display:flex; gap:6px; }
+.external .ext-new { flex:1; padding-inline:5px; border: 1px solid var(--line); background: var(--raised); }
+.external .ext-account { justify-content:flex-start; color:var(--green); }
 .external nav, .ext-timeline { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .external .ext-row { width: 100%; align-items: flex-start; gap: 4px; flex-direction: column; text-align: left; padding-block: 11px; }
 .ext-row > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
@@ -767,14 +835,38 @@ onBeforeUnmount(()=>{
 .external-main footer { padding-bottom: max(12px,env(safe-area-inset-bottom)); }
 .ext-transcript { max-width: 780px; margin: auto; padding: 20px 17px; }
 .ext-timeline { overflow-anchor: none; }
-.external form { max-width: 760px; margin: 0 auto; display: flex; align-items: end; gap: 6px; border: 1px solid var(--edge); border-radius: 24px; padding: 7px; }
-.external textarea { min-width: 0; flex: 1; color: inherit; resize: none; background: transparent; border: none; outline: none; padding: 6px 9px; font: inherit; font-size: 16px; line-height: 1.45; }
-.external form :deep(.owner-attachments) { width:100%; min-width:0; }
-.external form :deep(.owner-input) { align-items:end; }
-.external form button[type=submit],.external form button[aria-label="停止当前轮次"],.external form button[aria-label="正在停止"] { position: relative; border-radius: 9px; background: var(--green); color: var(--base); width: 32px; min-height: 32px; padding: 0; margin-block: 5px; }
-.external form button[type=submit]::after,.external form button[aria-label="停止当前轮次"]::after { content: ""; position: absolute; inset: -6px -4px; }
-.external form :deep(.quick-trigger) { flex: 0 0 40px; padding: 0; color: var(--green); }
+.external form, .external .composer-caption { max-width:760px; margin-inline:auto; }
+.external form :deep(.owner-input) { align-items:center; gap:5px; }
+.external form :deep(.attachment-toggle), .external form .send-button {
+  position:relative; width:32px; height:32px; padding:0; margin:0; border-radius:9px; flex:0 0 32px;
+}
+.external form .send-button:disabled { opacity:1; }
+.external form .send-button::after { content:""; position:absolute; inset:-6px -4px; }
+.external form textarea {
+  flex:1 1 0; min-width:0; min-height:44px; max-height:136px; padding:11px 6px;
+  font-size:16px; line-height:22px; field-sizing:content; overflow-y:auto; outline:none;
+}
+.ext-input-tools { display:contents; }
+.external .model-summary { min-width:0; }
+.external .model-summary span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.external .composer-caption { margin-top:8px; }
+@media (width > 700px) {
+  .ext-transcript { padding-block:16px 9px; }
+  .ext-transcript > :is(.phone-message,.ext-history,p) { margin-block:0; }
+  .ext-transcript > * + .phone-message { margin-top:12px; }
+  .ext-transcript > * + .phone-message--user { margin-top:16px; }
+  .ext-transcript > * + :is(.phone-message--tool,.progress,p) { margin-top:8px; }
+  .ext-transcript :deep(.markdown > :first-child) { margin-top:0; }
+  .ext-transcript :deep(.markdown > :last-child) { margin-bottom:0; }
+  .ext-tools p, .ext-history p, .external-main footer > p { margin-block:0 6px; }
+}
 @media(max-width:700px){
+  .external form :deep(.owner-input) { flex-wrap:wrap; row-gap:0; }
+  .external form textarea { min-height:46px; max-height:max(46px,21dvh); padding-block:12px; }
+  .ext-input-tools { display:flex; align-items:center; flex:0 0 100%; gap:4px; min-width:0; }
+  .ext-input-tools .model-summary { flex:1; }
+  .ext-input-tools .send-button { margin-inline-start:auto; }
+
   .external { grid-template-columns: minmax(0,1fr); }
   .external-side,.external-main { grid-area: 1 / 1; }
   .external-main header,.external-main footer { position: absolute; inset-inline: 0; transition: opacity 150ms, transform 170ms; }

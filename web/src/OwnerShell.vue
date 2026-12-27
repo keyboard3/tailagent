@@ -2,7 +2,7 @@
 import PlatformMenu from './PlatformMenu.vue'
 import { activate, aim, navigate, receive, splitCodex, forgetDevice } from './recent'
 import PlatformWorkspace from './PlatformWorkspace.vue'
-import { platformKey, localGet, localSet, type Platform, type External } from './platform'
+import { names, platformKey, localGet, localSet, type Platform, type External } from './platform'
 import {watch, computed, onMounted, onBeforeUnmount, provide, reactive, ref} from 'vue'
 import { ArrowLeftRight, Check, CircleAlert, Globe, Monitor, ShieldCheck, X, LoaderCircle } from 'lucide-vue-next'
 import WindowsSession from './WindowsSession.vue'
@@ -118,6 +118,19 @@ async function scan() {
       if (installed.value.includes(last)) platform.value = last
     }
     restored = true
+    if (!device && result.autoConnect === true) {
+      const failed: string[] = []
+      for (const name of installed.value) {
+        if (name === platform.value) continue
+        void api('/platforms/' + name, { action: 'ensure' }).then(() => {
+          if (!destroyed && id === scanId) window.dispatchEvent(new Event('platform-ready'))
+        }).catch(() => {
+          if (destroyed || id !== scanId) return
+          failed.push(names[name])
+          discoveryError.value = failed.join('、') + ' 暂未连接，选择平台可重试。'
+        })
+      }
+    }
     if (platform.value !== 'codex' && !installed.value.includes(platform.value)) choose('codex')
   } catch {
     if (id === scanId) discoveryError.value = '暂时无法读取本机平台，请重新检测。'

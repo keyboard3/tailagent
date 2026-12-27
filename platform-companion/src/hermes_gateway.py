@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import uuid
@@ -201,9 +202,51 @@ class Submission:
                 break
 
 
+def project_fields(cwd):
+    return dict(project=Path(cwd).name[:80] or 'Hermes',
+                projectKey=hashlib.sha256(cwd.encode()).hexdigest() if cwd else '')
+
+
+def session_info(data, previous=None):
+    info = dict(previous or {})
+    if not isinstance(data, dict):
+        return info
+    usage = data.get('usage')
+    if not isinstance(usage, dict):
+        usage = {}
+    if 'model' in data or 'model' in usage:
+        info.pop('model', None)
+    model = data.get('model') or usage.get('model')
+    if (isinstance(model, str) and re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_./:-]{0,159}', model)
+            and all(part not in ('', '.', '..') for part in model.split('/'))):
+        info['model'] = model
+    if 'provider' in data:
+        info.pop('provider', None)
+    provider = data.get('provider')
+    if isinstance(provider, str) and re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}', provider):
+        info['provider'] = provider
+    if 'total' in usage or 'total_tokens' in data:
+        info.pop('totalTokens', None)
+        total = usage.get('total', data.get('total_tokens'))
+        if type(total) is int and 0 <= total < 2**53:
+            info['totalTokens'] = total
+    if 'context_used' in usage or 'context_max' in usage:
+        used, size = usage.get('context_used'), usage.get('context_max')
+    elif 'context_tokens' in data or 'context_length' in data:
+        used, size = data.get('context_tokens'), data.get('context_length')
+    else:
+        return info
+    info.pop('contextUsed', None)
+    info.pop('contextSize', None)
+    if type(used) is int and type(size) is int and 0 <= used <= size < 2**53 and size > 0:
+        info.update(contextUsed=used, contextSize=size)
+    return info
+
+
 class View:
     def __init__(self, snapshot):
         self.sid = snapshot['session_id']
+        self.info = session_info(snapshot.get('info'))
         self.sub = snapshot['subscription_id']
         self.running = bool(snapshot['running'] or snapshot.get('pending'))
         self.pending = {row.get('admission_id') for row in snapshot.get('pending') or []}
@@ -222,6 +265,7 @@ class View:
         self.stop = ''
         self.last_check = time.monotonic()
         self.ended = set()
+        self.settled = set()
         self.admission = None
         self.turn = None
         self.submitting = None
@@ -237,6 +281,8 @@ class View:
         # only this admission, leaving any other observed execution untouched.
         if self.turn and self.turn.admission == admission:
             self.turn.finish(admission, receipt)
+        if admission not in self.ended:
+            self.settled.add(admission)
         self.pending.discard(admission)
         if self.mine == admission:
             self.mine = None
@@ -251,6 +297,11 @@ class View:
 
     def event(self, event):
         k, p = event.get('type'), event.get('payload') or {}
+        if k in ('session.info', 'session.usage'):
+            fields = session_info(p, self.info)
+            if fields != self.info:
+                self.info = fields
+                self.rev += 1
         a = event.get('admission_id') or p.get('admission_id')
         if event.get('replay_epoch') and type(event.get('seq')) is int:
             self.replay = event['replay_epoch'], event['seq']
@@ -264,15 +315,18 @@ class View:
         elif k in ('tool.start', 'tool.complete', 'message.start', 'message.delta', 'message.complete'):
             if a and a in self.ended:
                 return
-            if self.turn and self.turn.finished and a == self.turn.admission:
-                if k != 'message.complete':
-                    return
-                if self.admission not in (None, a) and self.admission not in self.ended:
-                    # A late completion can supply the missing row without ending a newer turn.
+            if a in self.settled:
+                # A receipt can precede the row address. Only reconcile the answer.
+                if k == 'message.complete':
+                    self.settled.discard(a)
                     self.ended.add(a)
-                    self.dirty = True
-                    self.rev += 1
-                    return
+                    if self.turn and self.turn.admission == a:
+                        self.dirty = True
+                        self.rev += 1
+                return
+            if (k == 'message.complete' and self.admission not in (None, a)
+                    and self.admission not in self.ended and self.admission not in self.settled):
+                return
             if a and self.admission != a:
                 self.admission = a
                 self.tools = {}
@@ -294,6 +348,7 @@ class View:
                     self.delta = (self.delta + text)[-200000:]
             elif k == 'message.complete':
                 if a:
+                    self.info = session_info(p, self.info)
                     self.ended.add(a)
                     self.pending.discard(a)
                 if self.mine == a:
@@ -427,6 +482,7 @@ class View:
         completed = self.turn.admission if self.turn and self.turn.visible else None
         terminal = self.turn.admission if self.turn and (completed or self.turn.no_answer) else None
         return dict(canonicalSessionId=self.sid, messages=messages, partial=self.partial,
+                    **({'info': self.info.copy()} if self.info else {}),
                     revision=self.rev, **cursor, **self.progress(),
                     completedAdmission=completed, terminalAdmission=terminal,
                     activity=activity[-12:],
@@ -436,6 +492,7 @@ class Gateway:
     def __init__(self, client):
         self.g = client
         self.rows = {}
+        self.models = {}
         self.views = {}
         self.failed = False
 
@@ -485,6 +542,7 @@ class Gateway:
         live, stored = await asyncio.gather(self.g.rpc('session.list', scope='live', **args),
             self.g.rpc('session.list', scope='stored', **args, **({'cursor':cursor} if cursor else {})))
         rows = self.rows.copy() if cursor else {}
+        models = self.models.copy() if cursor else {}
         for r in stored['sessions'] + live['sessions']:
             sid = r.get('session_id')
             if not sid or r.get('source') not in ('local','gui','desktop','cli','tui','acp'):
@@ -493,11 +551,14 @@ class Gateway:
                 continue
             title = str(r.get('title') or r.get('preview') or 'Hermes 会话').strip().splitlines()
             cwd = r.get('cwd') or ''
+            model = session_info(r).get('model')
+            if model:
+                models[sid] = model
             rows[sid] = dict(sessionId=sid, title=(title or ['Hermes 会话'])[0][:110],
-                project=Path(cwd).name[:80] or 'Hermes', running=bool(r.get('running')),
-                projectKey=hashlib.sha256(cwd.encode()).hexdigest() if cwd else '',
+                **project_fields(cwd), running=bool(r.get('running')),
                 pinned=bool(r.get('pinned')), ts=r.get('last_active_at') or r.get('started_at') or 0)
         self.rows = rows
+        self.models = models
         return dict(rows=sorted(rows.values(), key=lambda r:(not r['running'],not r['pinned'],-r['ts'])),
                     cursor=stored.get('next_cursor'))
 
@@ -522,12 +583,26 @@ class Gateway:
         if method == 'new':
             if len(self.views)>=20:
                 raise RuntimeError('limit')
-            # Let Hermes resolve its own default workspace. The packaged gateway
-            # need not see the relay's per-process working directory.
-            snap = await g.rpc('session.create', request_id=uuid.uuid4().hex, source='acp',
-                               editor={'mcp_servers':[], 'edit_approval_policy':'ask'})
+            args = dict(request_id=uuid.uuid4().hex, source='acp',
+                        editor={'mcp_servers':[], 'edit_approval_policy':'ask'})
+            if 'cwd' in p:
+                cwd = p['cwd']
+                if not isinstance(cwd, str) or '\0' in cwd or not Path(cwd).is_absolute():
+                    raise ValueError('cwd')
+                create = (await g.rpc('runtime.describe')).get('session_create') or {}
+                sources, parameters = create.get('sources'), create.get('parameters')
+                if (not isinstance(sources, list) or 'acp' not in sources
+                        or not isinstance(parameters, list) or not {'cwd', 'cwd_explicit'} <= set(parameters)):
+                    raise RuntimeError('unsupported workspace')
+                args.update(cwd=cwd, cwd_explicit=True)
+            snap = await g.rpc('session.create', **args)
+            info = snap.get('info') or {}
+            cwd = info.get('cwd')
+            if 'cwd' in args and (cwd != args['cwd'] or info.get('terminal_backend') != 'local'):
+                raise RuntimeError('unconfirmed workspace')
+            project = project_fields(cwd if isinstance(cwd, str) and Path(cwd).is_absolute() else '')
             sid = snap['session_id']
-            self.rows[sid] = dict(sessionId=sid, title='新会话', project='Hermes', running=False, ts=time.time())
+            self.rows[sid] = dict(sessionId=sid, title='新会话', **project, running=False, ts=time.time())
             self.views[sid] = View(snap)
             self.views[sid].dirty = False
         if sid not in self.rows and sid not in self.views:
@@ -541,7 +616,11 @@ class Gateway:
             # Resume can map a compressed segment to its canonical owner.
             previous = next((w for w in self.views.values() if w.sid == snap['session_id']),None)
             active = View(snap)
+            if 'model' not in active.info and active.sid in self.models:
+                active.info['model'] = self.models[active.sid]
             if previous:
+                active.ended = previous.ended.copy()
+                active.settled = previous.settled.copy()
                 active.turn = previous.turn
                 active.submitting = previous.submitting
                 active.mine = previous.mine
@@ -666,7 +745,7 @@ class Gateway:
             return {'unchanged':True}
         if method == 'cancel' and v.mine == a:
             return dict(sessionId=sid, cancelAccepted=True, **v.result(sid))
-        return dict(sessionId=sid, **v.result(sid))
+        return dict(sessionId=sid, **(project if method == 'new' else {}), **v.result(sid))
 
 async def main():
     root = Path(os.environ['ProgramFiles'])/'WindowsApps'

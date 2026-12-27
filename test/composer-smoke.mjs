@@ -109,6 +109,14 @@ async function scene(action, width, outcome) {
   assert.equal(await send.evaluate(el => el.offsetWidth), 32)
   const plus = page.getByRole('button', { name: '添加附件', exact: true })
   assert.equal(await plus.evaluate(el => el.offsetWidth), 32)
+  if (width > 700) {
+    const [field,add,submit]=await Promise.all([draft.boundingBox(),plus.boundingBox(),send.boundingBox()])
+    const center=rect=>rect.y+rect.height/2
+    assert.ok(Math.abs(center(add)-center(field))<=2 && Math.abs(center(submit)-center(field))<=2,
+      JSON.stringify({action,field,add,submit}))
+    assert.equal(field.height,44)
+    assert.ok(add.x+add.width<=field.x && field.x+field.width<=submit.x)
+  }
   await draft.fill('中文')
   await page.waitForFunction(() => document.querySelector('.phone-composer .phone-send:enabled'))
   await draft.press(mobile ? 'Enter' : 'Shift+Enter')

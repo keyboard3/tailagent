@@ -10,6 +10,9 @@ import {discoverPlatforms} from './platform-discovery.mjs'
 import {createOwnerClient} from './owner-client.mjs'
 import {createDeepSeekHistory} from './deepseek-history.mjs'
 
+import {createProjectFolders} from './project-folders.mjs'
+import {acpInfo,capabilities} from './platform-capabilities.mjs'
+
 const names=['hermes','deepseek']
 const fail=(message,statusCode=409)=>{throw Object.assign(new Error(message),{publicMessage:message,statusCode})}
 const key=(...values)=>createHash('sha256').update(JSON.stringify(values)).digest('base64url')
@@ -30,7 +33,7 @@ function overviewRow(p,row){
   const running=!!(p.desktop?(activity?.running??row.running):current.run)
   const phase=p.desktop?activity?.phase:current.phase
   const tools=p.desktop?activity?.tools:current.tools?.size
-  return {id:row.id,title:current.title,project:p.desktop?row.project:basename(current.cwd),running,
+  return {id:row.id,title:current.title,unreadReply:p.desktop?p.sessions.get(row.id)?.unreadReply:current.unreadReply,project:p.desktop?row.project:basename(current.cwd),running,
     updatedAt:Number.isFinite(current.updatedAt)?current.updatedAt:undefined,
     pinned:typeof row.pinned==='boolean'?row.pinned:undefined,
     phase:running?(publicPhases.has(phase)?phase:'正在处理'):undefined,
@@ -40,7 +43,7 @@ function enrich(row,metadata){
   if(valid(metadata?.title))row.title=metadata.title.slice(0,120)
   if(Number.isFinite(metadata?.updatedAt))row.updatedAt=metadata.updatedAt
 }
-const snapshot=s=>({...summary(s),messages:s.messages,revision:s.revision,notice:s.notice,
+const snapshot=s=>({...summary(s),info:s.info,messages:s.messages,revision:s.revision,notice:s.notice,
   phase:s.run?s.phase:'',tools:s.tools.size,activity:[...s.tools.values()].slice(-12),
   partial:s.partial,stop:s.stop,runId:s.cancelling?undefined:s.runId})
 function append(s,role,text){
@@ -90,8 +93,8 @@ function update(s,u){
   s.revision++
 }
 
-export function createPlatforms({discover=discoverPlatforms,makeClient=createOwnerClient,makeHistory=createDeepSeekHistory,workspace=root,home=homedir(),uploadStore=createUploadStore()}={}){
-  const instances=new Map()
+export function createPlatforms({discover=discoverPlatforms,makeClient=createOwnerClient,makeHistory=createDeepSeekHistory,workspace=root,home=homedir(),projectRoots,uploadStore=createUploadStore()}={}){
+  const instances=new Map(),paused=new Set()
   let closed=false,config,discovery,expires=0
   async function installed(force){
     if(!force&&config&&Date.now()<expires)return config
@@ -129,7 +132,15 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       onEvent(method,data){
         if(method!=='session/update')return
         const s=p.sessions.get(data?.sessionId)
-        if(s&&(s.run||s.replaying))update(s,data.update)
+        if(!s&&p.opening&&valid(data?.sessionId)&&p.opening.length<32&&
+           ['config_option_update','usage_update'].includes(data.update?.sessionUpdate)){
+          p.opening.push({id:data.sessionId,update:data.update})
+          return
+        }
+        if(s&&['config_option_update','usage_update'].includes(data.update?.sessionUpdate)){
+          s.info=acpInfo(data.update,s.info)
+          s.revision++
+        }else if(s&&(s.run||s.replaying))update(s,data.update)
       },
       onRequest(method,data){
         // No file or terminal capabilities and no implicit permission grants.
@@ -314,7 +325,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       }
     })().catch(()=>{}).finally(()=>{p.polling=false})
   }
-  async function desktopView(p,id,version,data,recheck){
+  async function desktopView(p,id,version,data,recheck,cwd){
     const what=data?.action??'read'
     const row=p.rows.get(id)
     if(what!=='new'&&!row)fail('请刷新 Hermes 会话列表。',404)
@@ -345,7 +356,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     }
     let result
     try{
-      result=await p.client.request(what,{sid:row?.sessionId,revision:s?.refresh&&what==='read'?undefined:data?.revision??Number(version),text:input?.text,
+      result=await p.client.request(what,{...(cwd?{cwd}:{}),sid:row?.sessionId,revision:s?.refresh&&what==='read'?undefined:data?.revision??Number(version),text:input?.text,
         ...(input?.images?.length?{images:input.images}:{}),
         expected:what==='cancel'?s.admission:undefined})
     }catch(e){
@@ -381,7 +392,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       if(!valid(sessionId))fail('未能确认新会话。')
       id=key(p.name,'gateway',sessionId)
       if(p.rows.has(id))fail('请刷新核对会话。')
-      p.rows.set(id,{id,title:'新会话',project:'Hermes',sessionId})
+      p.rows.set(id,{id,title:'新会话',project:view.project||'Hermes',projectKey:view.projectKey,sessionId})
     }else if(row.sessionId!==sessionId)fail('会话已变化，请重新打开。')
     if(!s){
       const canonical=canonicalSessionId??sessionId
@@ -417,7 +428,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     return {...summary(row),messages:history.messages,revision,tools:0,phase:'',notice:'',
       partial:history.partial||!history.messages.length}
   }
-  async function open(p,row,prior){
+  async function open(p,row,prior,cwd=p.cwd){
     if(row&&p.sessions.has(row.sessionId)){
       const loaded=p.sessions.get(row.sessionId)
       if(loaded.id!==row.id)fail('工作目录已变化，请刷新会话列表。')
@@ -430,11 +441,17 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     }
     if(p.sessions.size>=20)fail('已连接 20 个会话，请在任务结束后断开平台再重新连接。')
     if(!row){
-      const result=await p.client.request('session/new',{cwd:p.cwd,mcpServers:[]})
-      row=describe(p,{sessionId:result?.sessionId,cwd:p.cwd,title:'新会话'})
+      if(!valid(cwd)||!isAbsolute(cwd)||/^[\\/]{2}/.test(cwd))fail('目录过长或格式无效，请重新选择。')
+      const opening=p.opening=[]
+      let result
+      try{result=await p.client.request('session/new',{cwd,mcpServers:[]})}
+      finally{p.opening=undefined}
+      row=describe(p,{sessionId:result?.sessionId,cwd,title:'新会话'})
       if(!row||p.sessions.has(row.sessionId))fail('未能确认新会话，请刷新列表核对。')
       p.rows.set(row.id,row)
       row.created=true
+      row.info=acpInfo(result)
+      for(const event of opening)if(event.id===row.sessionId)row.info=acpInfo(event.update,row.info)
     }
     const s={...row,revision:prior?.revision??1,messages:[],tools:new Map(),length:0,
       partial:!row.created&&!p.replay,notice:'',replaying:!row.created}
@@ -442,7 +459,8 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     try{
       if(!row.created){
         if(!p.replay&&!p.canResume)fail('此版本无法恢复已有会话。')
-        await p.client.request(p.replay?'session/load':'session/resume',{sessionId:s.sessionId,cwd:s.cwd,mcpServers:[]})
+        const response=await p.client.request(p.replay?'session/load':'session/resume',{sessionId:s.sessionId,cwd:s.cwd,mcpServers:[]})
+        s.info=acpInfo(response,s.info)
         if(prior&&!s.messages.length){
           s.messages=prior.messages
           s.length=s.messages.reduce((n,m)=>n+m.text.length,0)
@@ -497,8 +515,9 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       })
     return snapshot(s)
   }
-  async function request(path,data,principal,recheck){
-    const result=await dispatch(path,data,principal,recheck)
+  async function request(path,data,principal,recheck,access={}){
+    const result=await dispatch(path,data,principal,recheck,access)
+    if(result?.epoch&&Array.isArray(result.rows))result.capabilities=capabilities(result,access)
     if(result?.id&&Array.isArray(result.messages)){
       if(data?.action!=='older')result.attachments=true
       // Project only the browser copy. Replayed text and history signatures
@@ -508,32 +527,52 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     }
     return result
   }
-  async function dispatch(path,data,principal,recheck){
+  async function dispatch(path,data,principal,recheck,access){
     if(closed)fail('平台连接正在关闭。')
-    const scope=key('platforms',home,principal)
+    let scope=key('platforms',home,principal)
     // Device overviews are cache-only. Only an attached workspace polls the live list.
     const poll=data===undefined&&/^[/]platforms[/](hermes|deepseek)[/]activity$/.test(path)
     if(poll)path=path.slice(0,-'/activity'.length)
     const match=/^[/]platforms[/](hermes|deepseek)(?:[/]([A-Za-z0-9_-]{43})(?:[/](\d+))?)?$/.exec(path)
+    // A connection started on loopback is still owned by the local browser
+    // when Serve goes offline. Its original remote identity is never rebound.
+    const existing=match&&instances.get(match[1])
+    if(existing?.p?.dead&&!existing.busy)instances.delete(match[1])
+    else if(existing?.local&&access.local&&!access.proxy)scope=existing.scope
     if(!poll&&data===undefined&&match&&!match[2]){
       const slot=instances.get(match[1])
-      const p=slot?.scope===scope?slot.p:undefined
+      const p=slot?.scope===scope&&!(slot.local&&access.proxy)?slot.p:undefined
       if(!p||p.dead)return {connected:false,scope,rows:[]}
       return {connected:true,scope,rows:[...p.rows.values()].map(row=>overviewRow(p,row))}
     }
     const found=await installed(path==='/platforms')
-    if(path==='/platforms'&&data===undefined)return {scope,installed:names.filter(n=>found[n])}
+    if(path==='/platforms'&&data===undefined)return {scope,installed:names.filter(n=>found[n]),autoConnect:!access.proxy}
     if(!match||!found[match[1]])fail('未发现该平台。',404)
     const [,name,id,version]=match
     const action=data?.action
     if(data?.files!==undefined&&(action!=='send'||!id||version!==undefined))fail('附件只能随消息发送。',400)
+    const automatic=action==='ensure'
+    const connecting=automatic||action==='connect'
+    const folder=['browse','create','add'].includes(action)
+    if((connecting||folder||action==='new')&&id)fail('无效的平台操作。',400)
+    if(access.proxy&&(automatic||folder||data?.projectKey!==undefined))fail('请使用目标主机的直接入口。',403)
+    const pauseKey=name+':'+scope
+    if((automatic||action==='connect'&&(data.reuse||data.recover))&&paused.has(pauseKey))
+      return {connected:false,paused:true}
     let slot=instances.get(name)
-    if(!slot&&action==='connect'){
-      slot={scope,busy:false,version:0}
+    if(!slot&&data?.recover&&access.proxy)return {connected:false,paused:true}
+    if(!slot&&connecting){
+      slot={scope,busy:false,version:0,local:!!access.local}
       instances.set(name,slot)
     }
+    if(slot?.local&&access.proxy)fail('请在目标主机直接访问此连接。',403)
     if(!slot)fail('请重新连接当前平台。',403)
     if(slot.scope!==scope)fail('该平台已在另一设备上连接，请先在原设备断开。',403)
+    if(connecting&&slot.starting){
+      await slot.starting
+      if(slot!==instances.get(name)||slot.p?.dead)fail('连接已变化，请重新打开。')
+      return listing(slot.p)
+    }
     if(poll){
       if(!slot.p||slot.p.dead)fail('平台连接已断开，请重新连接。',503)
       refresh(slot)
@@ -545,11 +584,22 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     if(data!==undefined)slot.version++
     slot.busy=true
     try{
-      if(action==='connect'&&(!slot.p||slot.p.dead)){
-        slot.p=await connect(name,found[name],scope)
+      if(connecting&&(!slot.p||slot.p.dead)){
+        slot.local=!!access.local
+        slot.starting=(async()=>{
+          const fresh=await connect(name,found[name],scope)
+          try{
+            const first=await list(fresh,false)
+            slot.p=fresh
+            paused.delete(pauseKey)
+            return first
+          }catch(error){void fresh.client.close().catch(()=>{});throw error}
+        })()
+        try{return await slot.starting}finally{slot.starting=undefined}
       }
       const p=slot.p
       if(!p||p.dead)fail('平台连接已断开，请重新连接。',503)
+      if(automatic||(action==='connect'&&data.reuse===true))return listing(p)
       if(action==='connect'){
         // A jump from the live overview can target a later page. Keep its membership and cursor.
         if(typeof data.target==='string'&&p.rows.has(data.target))return listing(p)
@@ -563,6 +613,17 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       }
       if(data!==undefined&&data.epoch!==p.epoch)fail('连接已更新，请刷新后再操作。')
       if(data!==undefined&&typeof data.action!=='string')fail('缺少操作名称。',400)
+      let cwd
+      if(folder||data?.projectKey!==undefined){
+        if(!capabilities(p,access).projects)fail('请在目标主机的直接入口选择项目。',403)
+        p.folders??=createProjectFolders({scope:p.epoch,roots:projectRoots})
+        if(folder){
+          const {epoch,...request}=data
+          return await p.folders.manage(request,access.authorize)
+        }
+        if(action!=='new'||!valid(data.projectKey))fail('请选择有效的项目。',400)
+        cwd=await p.folders.resolveProject(data.projectKey,access.authorize)
+      }
       if(action==='read'){
         if(!id||version!==undefined||!valid(data.reply))fail('缺少回复标识。',400)
         const s=p.desktop?p.sessions.get(id):p.sessions.get(p.rows.get(id)?.sessionId)
@@ -577,15 +638,17 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       if(action==='disconnect'){
         if([...p.sessions.values()].some(s=>s.run))fail('仍有任务在执行。')
         await p.client.close()
+        paused.add(pauseKey)
+        if(access.local)paused.add(name+':'+key('platforms',home,principal))
         instances.delete(name)
         return {}
       }
       if(p.desktop){
         if(data!==undefined&&(!['new','open','older','send','cancel'].includes(action)||(action==='new')!==!id||version!==undefined))
           fail('当前操作不可用。',400)
-        return await desktopView(p,id,version,data,recheck)
+        return await desktopView(p,id,version,data,recheck,cwd)
       }
-      if(action==='new')return await open(p)
+      if(action==='new')return await open(p,undefined,undefined,cwd)
       const row=p.rows.get(id)
       if(!row)fail('该会话不在当前平台列表中。',404)
       if(p.history&&!p.sessions.has(row.sessionId)){
