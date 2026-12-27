@@ -6,11 +6,14 @@ import {
   MessageSquare, Monitor, RefreshCw, Search, Smartphone, Square, X,
 } from 'lucide-vue-next'
 import AgreeButton from './AgreeButton.vue'
-import { suggestionFor } from './suggestion'
+import ConfirmReply from './ConfirmReply.vue'
+import { needsConfirmation, suggestionFor } from './suggestion'
 import PhoneQuestions from './PhoneQuestions.vue'
 import ToolActivity from './ToolActivity.vue'
 import PhoneActivity from './PhoneActivity.vue'
 import PhoneNew from './PhoneNew.vue'
+import OwnerAttachments from './OwnerAttachments.vue'
+import { useOwnerAttachments } from './useOwnerAttachments'
 import PhoneAccount from './PhoneAccount.vue'
 import PhonePicker from './PhonePicker.vue'
 import QuickSwitch from './QuickSwitch.vue'
@@ -46,7 +49,7 @@ type Detail = {
   blocked?: string
   uncertain?: boolean
 }
-type Pending = { clientId: string; draft: string; card?: boolean; cleared?: boolean; accepted?: boolean }
+type Pending = { clientId: string; draft: string; card?: boolean; cleared?: boolean; accepted?: boolean; attachmentNames?: string[] }
 type Action = 'settings' | 'send' | 'steer' | 'interrupt' | 'answer'
 
 const props = defineProps<{
@@ -92,6 +95,10 @@ const query = ref('')
 const drawerOpen = ref(!selectedId.value && !creating.value)
 const detail = ref<Detail>()
 const draft = ref(restore('draft', selectedId.value))
+const direct = !props.base || props.base === '/api/owner'
+const attachmentsFor = useOwnerAttachments()
+const attachments = computed(() => attachmentsFor(selectedId.value))
+const hasContent = computed(() => !!draft.value.trim() || attachments.value.state.items.length > 0)
 const pending = ref(resumePending(selectedId.value))
 const lastSend = ref<{ total: number; relay?: number; first?: number }>()
 let firstOutput: { thread: string; turn: string; start: number } | undefined
@@ -333,6 +340,7 @@ async function readThread(id: string, read: number) {
     const sent = pending.value
     if (sent && result.turns.some(turn => turn.items.some(item => item.clientId === sent.clientId))) {
       if (!sent.card && !sent.cleared && draft.value === sent.draft) rememberDraft('')
+      if (sent.attachmentNames) attachmentsFor(id).clear()
       holdPending(null)
       actionError.value = ''
     }
@@ -467,8 +475,9 @@ async function clearPendingAfterCheck() {
     if (await readDetail() && !uncertain.value) {
       const item = pending.value
       if (item && !item.accepted && !item.card && !draft.value) rememberDraft(item.draft)
+      const missingFiles = item && !item.accepted && item.attachmentNames && !attachments.value.state.items.length
       holdPending(null)
-      actionError.value = ''
+      actionError.value = missingFiles ? '请重新选择附件后再发送。' : ''
     }
   } finally { checking.value = false }
 }
@@ -499,7 +508,14 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
     const result = await props.api(threadPath(id), { action: kind, ...payload, expectedTurnId })
     if (destroyed) return
     if (submission) {
+      if (result?.state === 'rejected' && submission.attachmentNames) {
+        if (!draft.value) rememberDraft(submission.draft)
+        holdPending(null)
+        actionError.value = result.message || '消息未发送，草稿已保留。'
+        return
+      }
       if (result?.state !== 'accepted') throw new Error('没有收到提交回执。')
+      if (submission.attachmentNames) attachmentsFor(id).clear()
       lastSend.value = { total: Math.round(performance.now() - started), relay: result.relayMs }
       if (kind === 'send' && result.turnId) {
         firstOutput = { thread: id, turn: result.turnId, start: started }
@@ -523,16 +539,19 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
   }
 }
 const suggestion = computed(() => suggestionFor(detail.value?.turns.at(-1)))
-function agree(turn: string, item: string) {
-  if (!settingsAllowed.value || detail.value?.turns.at(-1)?.id !== turn || suggestion.value !== item) return
-  const submission = { clientId: requestClientId(), draft: '同意', card: true }
+function agree(turn: string, item: string, text: string) {
+  if (!settingsAllowed.value || detail.value?.turns.at(-1)?.id !== turn || suggestion.value?.itemId !== item || !suggestion.value.actions.some(a => a.text === text)) return
+  const submission = { clientId: requestClientId(), draft: text, card: true }
   void perform('send', { text: submission.draft, clientId: submission.clientId, turnId: null }, submission)
 }
 function send() {
-  if (!writeAllowed.value || liveRequests.value.length || !draft.value.trim()) return
-  const submission = { clientId: requestClientId(), draft: draft.value, cleared: true }
+  if (!writeAllowed.value || liveRequests.value.length || !hasContent.value || attachments.value.state.preparing) return
+  const files = attachments.value.state.items.map(item => item.file)
+  const submission = { clientId: requestClientId(), draft: draft.value, cleared: true,
+    ...(files.length ? { attachmentNames: files.map(file => file.name) } : {}) }
   void perform(activeId.value ? 'steer' : 'send', {
     text: submission.draft, clientId: submission.clientId, turnId: activeId.value,
+    ...(files.length ? { files } : {}),
   }, submission)
 }
 function changeModel(value: string) {
@@ -561,8 +580,37 @@ function chooseAnswer(request: PhoneRequest, question: Question, option: string)
   answers.value[answerKey(request, question)] = option
   if (hasAnswers(request) && !manualAnswer(request)) respond(request, true)
 }
-function respond(request: PhoneRequest, accept: boolean) {
+const answerConfirmation = ref<{ key: string; message: string; id: string }>()
+function responseSummary(request: PhoneRequest) {
+  const rows = request.questions?.map(q => {
+    const answer = answers.value[answerKey(request, q)]?.trim()
+    const description = q.options?.find(o => o.label === answer)?.description
+    return [q.question, answer, description].filter(Boolean).join('\n')
+  }) ?? []
+  return [request.title, request.detail, ...rows].filter(Boolean).join('\n\n')
+}
+function responseKey(request: PhoneRequest) {
+  return JSON.stringify([selectedId.value, activeId.value, request.id, request.kind, responseSummary(request)])
+}
+function confirmAnswer() {
+  const pendingAnswer = answerConfirmation.value
+  answerConfirmation.value = undefined
+  const request = liveRequests.value.find(r => r.id === pendingAnswer?.id)
+  if (request && pendingAnswer && responseKey(request) === pendingAnswer.key) {
+    respond(request, true, pendingAnswer.key)
+  }
+}
+watch([selectedId, activeId, liveRequests], () => {
+  const current = answerConfirmation.value
+  if (current && !liveRequests.value.some(r => responseKey(r) === current.key)) answerConfirmation.value = undefined
+})
+function respond(request: PhoneRequest, accept: boolean, confirmedKey?: string) {
   if (!writeAllowed.value) return
+  const message = responseSummary(request)
+  if (accept && (request.kind === 'approval' || needsConfirmation(message)) && confirmedKey !== responseKey(request)) {
+    answerConfirmation.value = { key: responseKey(request), message, id: request.id }
+    return
+  }
   const payload: Record<string, unknown> = { requestId: request.id, accept, turnId: activeId.value }
   if (request.kind === 'question') {
     if (!hasAnswers(request)) return
@@ -731,7 +779,7 @@ onBeforeUnmount(() => {
 
     <main class="phone-main" :aria-label="selected ? titleOf(selected) : undefined" :inert="isNarrow && drawerOpen">
       <PhoneNew v-if="creating" :key="projectTarget.join(',')" :sources="projectTarget" :api="api" :models="models" :previous="previousId" :busy="busy"
-        :store="store" :restore="restore" :new-id="requestClientId"
+        :store="store" :restore="restore" :new-id="requestClientId" :direct="direct" :attachments="attachmentsFor('')"
         @lock="action = $event ? 'send' : undefined" @open="created" />
       <div v-else-if="!selectedId" class="phone-empty">
         <MessageSquare :size="28" aria-hidden="true" />
@@ -773,9 +821,9 @@ onBeforeUnmount(() => {
                 <PhoneQuestions v-if="item.questions?.length" :questions="item.questions" :replies="replies"
                   :current="turn.id === detail?.turns.at(-1)?.id && !liveRequests.length"
                   :disabled="!writeAllowed" @submit="submitChoices(item.id, $event)" />
-                <ChatImages v-if="(!base || base==='/api/owner') && item.images?.length" :thread-id="selectedId" :scope="scope" :images="item.images" />
-                <AgreeButton v-if="settingsAllowed && turn.id === detail?.turns.at(-1)?.id && suggestion === item.id"
-                  @agree="agree(turn.id, item.id)" />
+                <ChatImages v-if="direct && item.images?.length" :thread-id="selectedId" :scope="scope" :images="item.images" />
+                <AgreeButton v-if="settingsAllowed && turn.id === detail?.turns.at(-1)?.id && suggestion?.itemId === item.id"
+                  :key="turn.id + item.id" :actions="suggestion.actions" @agree="agree(turn.id, item.id, $event)" />
                 <ul v-if="item.files?.length" class="sent-files" aria-label="已发文件">
                   <li v-for="(file, index) in item.files" :key="index" class="sent-file"><FileText :size="15" />{{ file }}</li>
                 </ul>
@@ -790,7 +838,7 @@ onBeforeUnmount(() => {
 
             <article v-if="pending" class="phone-message phone-message--user phone-local" aria-label="你的消息">
               <p class="phone-byline" role="status">{{ pending.accepted ? '已接收，正在同步' : action ? '发送中' : '待核对' }}</p>
-              <div class="phone-user-bubble phone-echo">{{ pending.draft }}</div>
+              <div class="phone-user-bubble phone-echo">{{ [pending.draft, ...(pending.attachmentNames ?? [])].filter(Boolean).join('\n') }}</div>
             </article>
             <PhoneActivity v-if="activeId" :key="activeId" :activity="activity?.turn === activeId ? activity : undefined" :started="observedAt" :updates="progressCount"
               :connected="connected && !syncError" :waiting="!!liveRequests.length" :stopping="action === 'interrupt'"
@@ -846,8 +894,11 @@ onBeforeUnmount(() => {
                 :disabled="checking" @click="clearPendingAfterCheck">已核对会话，恢复操作</button>
             </div>
             <form class="phone-composer" @submit.prevent="send">
-              <textarea :value="draft" :placeholder="composerHint" aria-label="会话草稿" rows="2"
-                @input="rememberDraft(($event.target as HTMLTextAreaElement).value)"></textarea>
+              <OwnerAttachments :direct="direct" :key="selectedId" :thread-id="selectedId" :draft="attachments"
+                :disabled="!writeAllowed || !!liveRequests.length">
+                <textarea :value="draft" :placeholder="composerHint" aria-label="会话草稿" rows="2"
+                  @input="rememberDraft(($event.target as HTMLTextAreaElement).value)"></textarea>
+              </OwnerAttachments>
               <div class="phone-tools">
                 <QuickSwitch v-if="isNarrow" :items="threads" :current="selectedId" :previous="previousId"
                   :storage="storageKey('quick')" :ready="!!detail" :disabled="busy || !!action || checking || !!listError"
@@ -860,7 +911,8 @@ onBeforeUnmount(() => {
                   <Square :size="15" aria-hidden="true" />
                 </button>
                 <button class="phone-send" type="submit" :aria-label="activeId ? '追加给当前轮次' : '发送消息'"
-                  :title="activeId ? '追加给当前轮次' : '发送消息'" :disabled="!writeAllowed || !draft.trim() || !!liveRequests.length">
+                  :title="activeId ? '追加给当前轮次' : '发送消息'"
+                  :disabled="!writeAllowed || !hasContent || attachments.state.preparing || !!liveRequests.length">
                   <LoaderCircle v-if="action === 'send' || action === 'steer'" :size="19" class="phone-spin" aria-hidden="true" />
                   <ArrowUp v-else :size="20" aria-hidden="true" />
                 </button>
@@ -870,5 +922,7 @@ onBeforeUnmount(() => {
         </div>
       </template>
     </main>
+    <ConfirmReply v-if="answerConfirmation" :message="answerConfirmation.message"
+      @cancel="answerConfirmation = undefined" @send="confirmAnswer" />
   </div>
 </template>

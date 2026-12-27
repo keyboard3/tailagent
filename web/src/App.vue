@@ -1647,9 +1647,9 @@ function uploadAttachments(url: string, text: string, clientId: string, files: D
 
 const suggestion = computed(() => suggestionFor(latest.value))
 const suggestionErrors = reactive(new Map<string, string>())
-function agree(turn: string, item: string) {
-  if (latest.value?.id !== turn || suggestion.value !== item || !readiness.value.allowed) return
-  void dispatchMessage('同意', [], item)
+function agree(turn: string, item: string, text: string) {
+  if (latest.value?.id !== turn || suggestion.value?.itemId !== item || !suggestion.value.actions.some(a => a.text === text) || !readiness.value.allowed) return
+  void dispatchMessage(text, [], item)
 }
 async function send() {
   if (canSend.value) await dispatchMessage(draft.value, attachments.value)
@@ -2061,8 +2061,8 @@ onBeforeUnmount(() => {
                     <span class="sr-only">Codex 最终回复</span>
                     <MessageBody v-if="item.text" :text="item.text" />
                   <ChatImages :scope="scope" v-if="item.images?.length" :thread-id="selected.id" :images="item.images" />
-                    <template v-if="latest?.id === turn.id && suggestion === item.id && readiness.allowed">
-                      <AgreeButton @agree="agree(turn.id, item.id)" />
+                    <template v-if="latest?.id === turn.id && suggestion?.itemId === item.id && readiness.allowed">
+                      <AgreeButton :key="turn.id + item.id" :actions="suggestion.actions" @agree="agree(turn.id, item.id, $event)" />
                       <p v-if="suggestionErrors.get(selected.id)" role="alert">{{ suggestionErrors.get(selected.id) }}</p>
                     </template>
                   </div>

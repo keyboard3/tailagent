@@ -2,6 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowUp, Check, ChevronDown, Folder, LoaderCircle, RefreshCw, Search, X } from 'lucide-vue-next'
 import PhonePicker from './PhonePicker.vue'
+import OwnerAttachments from './OwnerAttachments.vue'
+import type { OwnerAttachmentDraft } from './useOwnerAttachments'
 import { ArrowLeft, FolderPlus, FolderOpen, MessageCircle, ChevronRight } from 'lucide-vue-next'
 
 type Project = { key: string; name: string; parent: string; source: string; temporary?: boolean }
@@ -13,10 +15,13 @@ const props = defineProps<{
   restore: (key: string) => string
   store: (key: string, value: string) => void
   newId: () => string
+  direct: boolean
+  attachments: OwnerAttachmentDraft
 }>()
 const emit = defineEmits<{ open: [thread: string]; lock: [busy: boolean] }>()
 const text = ref(props.restore('new-text'))
 const pending = ref(props.restore('new-pending'))
+const pendingFiles = ref(props.restore('new-pending-files'))
 const project = ref(props.sources.length && !pending.value ? '' : props.restore('new-project'))
 const model = ref(props.restore('new-model'))
 const effort = ref(props.restore('new-effort'))
@@ -73,6 +78,8 @@ const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
 const locked = computed(() => props.busy || saving.value || !!pending.value)
+const hasContent = computed(() => !!text.value.trim() || props.attachments.state.items.length > 0)
+const preview = computed(() => [text.value, pendingFiles.value].filter(Boolean).join('\n'))
 const current = computed(() => temporary.value?.key === project.value ? temporary.value : choices.value.find(p => p.key === project.value))
 const filtered = computed(() => choices.value.filter(p => (p.name + ' ' + p.parent).toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())))
 let gone = false
@@ -116,14 +123,19 @@ function handle(result: any) {
   if (gone) return
   if (result?.state === 'accepted' && result.threadId) {
     text.value = ''
+    props.attachments.clear()
+    props.store('new-pending-files', '')
     props.store('new-pending', '')
     pending.value = ''
     emit('lock', false)
     emit('open', result.threadId)
   } else if (result?.state === 'rejected') {
+    props.store('new-pending-files', '')
     props.store('new-pending', '')
     pending.value = ''
-    error.value = result.message || '首条消息未发送，草稿已保留。'
+    error.value = pendingFiles.value && !props.attachments.state.items.length
+      ? '首条消息未发送。请重新选择附件：' + pendingFiles.value
+      : result.message || '首条消息未发送，草稿已保留。'
   } else if (attempts++ < 5) {
     timer = window.setTimeout(check, 1600)
   }
@@ -131,13 +143,20 @@ function handle(result: any) {
 async function check() {
   window.clearTimeout(timer)
   if (!pending.value || gone || saving.value) return
-  try { handle(await props.api('/creations/' + encodeURIComponent(pending.value))) }
-  catch { handle(null) }
+  const key = pending.value
+  try {
+    const result = await props.api('/creations/' + encodeURIComponent(key))
+    if (pending.value === key) handle(result)
+  } catch {
+    if (pending.value === key) handle(null)
+  }
 }
 async function submit() {
-  if (locked.value || !text.value.trim() || !current.value) return
+  if (locked.value || !hasContent.value || props.attachments.state.preparing || !current.value) return
   const key = props.newId()
   pending.value = key
+  pendingFiles.value = props.attachments.state.items.map(item => item.file.name).join('\n')
+  props.store('new-pending-files', pendingFiles.value)
   props.store('new-pending', key)
   error.value = ''
   attempts = 0
@@ -145,6 +164,7 @@ async function submit() {
   emit('lock', true)
   try {
     const result = await props.api('/threads', { clientId: key, projectKey: project.value, text: text.value,
+      ...(props.attachments.state.items.length ? { files: props.attachments.state.items.map(item => item.file) } : {}),
       ...(model.value ? { model: model.value, effort: effort.value } : {}) })
     handle(result)
   } catch { handle(null) }
@@ -156,9 +176,9 @@ onBeforeUnmount(() => { gone = true; window.clearTimeout(timer) })
 
 <template>
   <div class="new-work">
-    <div v-if="pending && text" class="new-sending">
+    <div v-if="pending" class="new-sending">
       <article class="phone-message phone-message--user phone-local" aria-label="你的消息">
-        <div class="phone-user-bubble phone-echo">{{ text }}</div>
+        <div v-if="preview" class="phone-user-bubble phone-echo">{{ preview }}</div>
         <p class="phone-byline" role="status">{{ saving ? '创建并发送中' : '待核对' }}</p>
       </article>
     </div>
@@ -182,11 +202,14 @@ onBeforeUnmount(() => { gone = true; window.clearTimeout(timer) })
           <button v-if="pending && !saving" type="button" class="phone-secondary" @click="check">核对结果</button>
         </div>
         <form class="phone-composer" @submit.prevent="submit">
-          <textarea v-if="!pending" v-model="text" rows="3" maxlength="100000" aria-label="新会话草稿"
-            :placeholder="current ? '给 Codex 发消息…' : '先写下想法，再选择项目…'"></textarea>
+          <OwnerAttachments v-if="!pending" :direct="direct" :draft="attachments" thread-id="" :disabled="locked">
+            <textarea v-model="text" rows="3" maxlength="100000" aria-label="新会话草稿"
+              :placeholder="current ? '给 Codex 发消息…' : '先写下想法，再选择项目…'"></textarea>
+          </OwnerAttachments>
           <div class="phone-tools">
             <PhonePicker :models="models" :model="model" :effort="effort" :disabled="locked" @model="chooseModel" @effort="effort = $event" />
-            <button class="phone-send" type="submit" aria-label="创建并发送" :disabled="locked || !current || !text.trim()">
+            <button class="phone-send" type="submit" aria-label="创建并发送"
+              :disabled="locked || !current || !hasContent || attachments.state.preparing">
               <LoaderCircle v-if="saving" class="phone-spin" :size="20" /><ArrowUp v-else :size="20" />
             </button>
           </div>

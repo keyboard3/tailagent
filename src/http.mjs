@@ -28,10 +28,26 @@ async function readBody(req, limit) {
   return Buffer.concat(chunks,size);
 }
 
-async function parseUpload(body, contentType) {
+async function parseUpload(body, contentType, ownerPath) {
   let form;
   try { form=await new Response(body,{headers:{'Content-Type':contentType}}).formData(); }
   catch { return; }
+  if(ownerPath){
+    const payload=form.getAll('payload'),files=form.getAll('files');
+    if([...form.keys()].some(key=>key!=='payload'&&key!=='files')||
+        payload.length!==1||typeof payload[0]!=='string'||Buffer.byteLength(payload[0])>420000||
+        !files.length||!files.every(file=>file instanceof File))return;
+    let data;
+    try{data=JSON.parse(payload[0])}catch{return;}
+    if(!data||typeof data!=='object'||Array.isArray(data))return;
+    const creating=ownerPath==='/api/owner/threads';
+    const allowed=creating?['clientId','text','projectKey','model','effort']:
+      ['clientId','text','action','turnId','expectedTurnId'];
+    if(Object.keys(data).some(key=>!allowed.includes(key))||
+        (!creating&&!['send','steer'].includes(data.action)))return;
+    validateFiles(files);
+    return {...data,files};
+  }
   for (const key of form.keys()) {
     if (key!=='text' && key!=='clientId' && key!=='files') return;
   }
@@ -69,7 +85,8 @@ export function mobileServer(gateway, {
     res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Cross-Origin-Resource-Policy','same-origin');
     res.setHeader('Content-Security-Policy',"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'");
-    const fail = (code,message) => json(res,code,{message});
+    let ownerMultipart=false;
+    const fail = (code,message) => json(res,code,ownerMultipart?{state:'rejected',message}:{message});
     const h=req.headers;
     const remote = tailnetHost && h.host === tailnetHost;
     const host = remote ? tailnetHost : '127.0.0.1:'+req.socket.localPort;
@@ -98,15 +115,23 @@ export function mobileServer(gateway, {
         return json(res,200,{restarted:true});
       }
       if (owner && path.startsWith('/api/owner/')) {
+        ownerMultipart=req.method==='POST'&&h['content-type']?.split(';')[0]==='multipart/form-data'&&
+          (path==='/api/owner/threads'||/^\/api\/owner\/threads\/[0-9a-f-]{36}$/.test(path));
+        const multipart=ownerMultipart;
         if (!['GET','POST'].includes(req.method) || h['x-mobile-request']!=='1' ||
-            (req.method==='POST' && (h.origin!==origin || h['content-type']?.split(';')[0]!=='application/json')))
+            (req.method==='POST' && (h.origin!==origin || (!multipart&&h['content-type']?.split(';')[0]!=='application/json'))))
           return fail(403,'请使用本站的控制面板。');
+        if(multipart){
+          if(uploading>=uploadConcurrency)return fail(503,'附件上传繁忙，请稍后再试。');
+          uploading++;
+          uploadSlot=true;
+        }
         const name=remote?'__Secure-mobidesk-owner':'mobidesk-local-owner';
         const token=h.cookie?.split(/;\s*/).find(p=>p.startsWith(name+'='))?.slice(name.length+1);
         const started=performance.now();
         const [principal,bytes]=await Promise.all([
           remote ? identify(req,req.method==='POST') : undefined,
-          req.method==='POST' ? readBody(req,420000) : undefined,
+          req.method==='POST' ? readBody(req,multipart?uploadBodyLimit:420000) : undefined,
         ]);
         const ctx={local,token,principal,generation:h['x-owner-generation'],setTicket(value){
           res.setHeader('Set-Cookie',name+'='+value+'; HttpOnly; SameSite=Strict; Path=/api/owner/; Max-Age=2592000'+(remote?'; Secure':''));
@@ -114,8 +139,10 @@ export function mobileServer(gateway, {
         let body;
         if(req.method==='POST'){
           if(!bytes)return fail(413,'请求过大。');
-          try{body=JSON.parse(bytes.toString())}catch{return fail(400,'请求格式错误。')}
-          if(!body||typeof body!=='object'||Array.isArray(body))return fail(400,'无效操作。');
+          if(multipart)body=await parseUpload(bytes,h['content-type'],path);
+          else try{body=JSON.parse(bytes.toString())}catch{return fail(400,'请求格式错误。')}
+          if(!body||typeof body!=='object'||Array.isArray(body)||(!multipart&&Object.hasOwn(body,'files')))
+            return fail(400,'无效操作。');
         }
         try{
           if(req.method==='GET'&&path.endsWith('/live'))ctx.stream=res
@@ -137,6 +164,7 @@ export function mobileServer(gateway, {
           return json(res,200,result)
         }catch(error){
           if(res.headersSent||res.destroyed)return res.end()
+          if(multipart&&error.uncertain)return json(res,error.statusCode,{message:error.publicMessage})
           return fail(error.publicMessage?error.statusCode:503,error.publicMessage||'暂时无法确认主控服务、登录账号或会话状态，请在本机检查。')
         }
       }

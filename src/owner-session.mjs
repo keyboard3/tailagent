@@ -13,6 +13,8 @@ import {createOwnerLive} from './owner-live.mjs'
 import {ownerCreation} from './owner-create.mjs'
 import {changePreview} from './change-preview.mjs'
 import {ownerAccount} from './owner-account.mjs'
+import {createUploadStore} from './uploads.mjs'
+import {ownerItems,prepareInput,validateOwnerFiles} from './owner-attachments.mjs'
 
 export const uuid=/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
 export function problem(message,status=409){return Object.assign(new Error(message),{publicMessage:message,statusCode:status})}
@@ -44,7 +46,7 @@ export async function ownedRows(client,account,id,home=homedir()) {
   return accepted
 }
 
-export function createOwnerSession({client,account,host,lookup=ownedRows,verify=identity,projectOptions,
+export function createOwnerSession({client,account,host,lookup=ownedRows,verify=identity,projectOptions,uploadStore=createUploadStore(),
   directory=fileURLToPath(new URL('../.local/owner-submissions/',import.meta.url)),legacy=fileURLToPath(new URL('../.local/submissions/',import.meta.url))}){
   const active=new Map(), requests=new Map(), loaded=new Set(), ambiguous=new Set()
   const ended=new Set()
@@ -132,7 +134,7 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
       await writeFile(join(directory,key),'',{flag:'wx',mode:0o600,flush:true})
       await writeFile(pendingFile(id),key,{flag:'wx',mode:0o600,flush:true})
     }catch(e){
-      if(e.code==='EEXIST')throw problem('此消息已提交或已有待确认消息，请核对历史。')
+      if(e.code==='EEXIST')throw Object.assign(problem('此消息已提交或已有待确认消息，请核对历史。'),{uncertain:true})
       throw e
     }
   }
@@ -154,7 +156,8 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
     await rowFor(id)
     const s=await snapshot(id)
     const turns=await Promise.all([...s.turns].reverse().map(async t=>{
-      const view=await publicTurn(t,undefined,id)
+      const view=await publicTurn(t,()=>undefined,id)
+      ownerItems(view,t,id)
       const activity=completedActivity(t)
       const edits=changePreview(t)
       if(edits)view.edits=edits
@@ -236,9 +239,11 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
     const writer=await host.owners(id)
     requireOk(loaded.has(id)&&writer.length===1&&writer[0]===client.pid,'无法确认手机独占，已暂停写入。')
   }
-  async function action(id,data){
+  async function action(id,data,recheck){
     await authorize()
     requireOk(!creating.has(id),'新会话仍在创建，请稍候。')
+    validateOwnerFiles(data.files)
+    if(data.files!==undefined)requireOk(['send','steer'].includes(data.action),'此操作不支持附件。')
     if(data.action==='pin')return setOwnerPin({client,id,pinned:data.pinned,authorize,rowFor,host,loaded,active})
     const row=await rowFor(id)
     const kind=data.action
@@ -254,7 +259,7 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
       }
     }else requireOk(['send','settings'].includes(kind)&&!current,'正在执行，请使用追加或停止。')
     requireOk(!(host.running ? await host.running() : (await host.inspect()).running),'电脑端已打开，请先退出桌面端或交还电脑。')
-    if(kind!=='settings')requireOk(typeof data.text==='string'&&data.text.trim()&&data.text.length<=100000,'消息为空或过长。')
+    if(kind!=='settings')requireOk(typeof data.text==='string'&&(data.text.trim()||data.files?.length)&&data.text.length<=100000,'消息为空或过长。')
     if(kind==='settings'){
       const {models:catalog}=await models()
       requireOk(catalog.some(m=>m.id===data.model&&m.efforts.includes(data.effort)),'模型或思考强度不在可用列表中。')
@@ -279,9 +284,30 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
       }
       throw problem('尚未确认模型变更，请核对当前设置。')
     }
-    requireOk(loaded.has(id)&&active.get(id)===current,'执行轮次已变化，请核对后重试。')
-    await reserve(id,data.clientId)
-    const args={threadId:id,clientUserMessageId:data.clientId,input:[{type:'text',text:data.text,text_elements:[]}]}
+    const checkTurn=()=>requireOk(loaded.has(id)&&active.get(id)===current,'执行轮次已变化，请核对后重试。')
+    checkTurn()
+    requireOk(typeof data.clientId==='string'&&uuid.test(data.clientId),'消息编号无效。')
+    const prepared=await prepareInput(uploadStore,id,data,async()=>{
+      await recheck?.()
+      await rowFor(id)
+      const pids=await host.owners(id)
+      requireOk(pids.length===1&&pids[0]===client.pid,'当前会话的控制权已变化。')
+      requireOk(!(host.running?await host.running():(await host.inspect()).running),'电脑端已打开，请先交还电脑。')
+      const now=await snapshot(id,true)
+      if(kind==='steer'){
+        requireOk(!now.unresolved&&now.head?.id===current&&now.head.status==='inProgress','执行轮次已变化，请核对后重试。')
+      }else{
+        requireOk(!now.blocked&&now.info.status?.type==='idle'&&(now.head?.id??null)===data.expectedTurnId,'会话状态变化，请重新核对。')
+      }
+      await authorize()
+      checkTurn()
+    })
+    try{await reserve(id,data.clientId)}
+    catch(error){
+      await prepared.discard?.()
+      throw error
+    }
+    const args={threadId:id,clientUserMessageId:data.clientId,input:prepared.input}
     try{
       const result=kind==='steer'?await rpc('turn/steer',{...args,expectedTurnId:current}):await rpc('turn/start',args)
       const turnId=kind==='steer'?result.turnId:result.turn?.id
@@ -291,9 +317,13 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
       ambiguous.delete(id)
       return {state:'accepted',turnId}
     }catch(e){
-      if(e.dispatched===false||Number.isInteger(e.rpcCode))await unlink(pendingFile(id)).catch(()=>{})
-      else ambiguous.add(id)
-      throw problem(Number.isInteger(e.rpcCode)?'当前轮次拒绝了操作，请核对后再试。':'未能确认提交结果，请勿重复发送。')
+      if(e.dispatched===false||Number.isInteger(e.rpcCode)){
+        await unlink(pendingFile(id)).catch(()=>{})
+        await prepared.discard?.()
+        throw problem(Number.isInteger(e.rpcCode)?'当前轮次拒绝了操作，请核对后再试。':'消息未发送，请核对后再试。')
+      }
+      ambiguous.add(id)
+      throw Object.assign(problem('未能确认提交结果，请勿重复发送。'),{uncertain:true})
     }
   }
   async function canRelease(){
@@ -312,7 +342,7 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
   }
   const accountInfo=()=>ownerAccount({client,account,authorize})
   const {create,creation,projects,creating,manageProject,isScratch}=ownerCreation({client,host,authorize,lookup,account,directory,models,projectOptions,
-    loaded,active,ended,ambiguous,rowFor,reserveFirst:reserve,
+    loaded,active,ended,ambiguous,rowFor,reserveFirst:reserve,uploadStore,
     async clearFirst(id,key){
       const value=await readFile(pendingFile(id),'utf8').catch(()=>null)
       if(value===key)await unlink(pendingFile(id)).catch(()=>{})

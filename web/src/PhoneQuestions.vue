@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import ConfirmReply from './ConfirmReply.vue'
+import { needsConfirmation } from './suggestion'
 import { Check } from 'lucide-vue-next'
 import type { Question } from './QuestionCard.vue'
 
@@ -24,7 +26,20 @@ function choose(key: string, option: string) {
   picks.value[key] = option
   if (!manual.value) submit()
 }
+const confirmation = ref('')
+const preview = computed(() => open.value.map(row => [row.title, picks.value[row.key]].join('\n')).join('\n\n'))
+watch(() => [props.disabled, props.current, preview.value], () => { confirmation.value = '' }, { flush: 'sync' })
+function confirm() {
+  const message = confirmation.value
+  confirmation.value = ''
+  if (message && preview.value === message) send()
+}
 function submit() {
+  if (!props.current || props.disabled || !ready.value) return
+  if (needsConfirmation(preview.value)) confirmation.value = preview.value
+  else send()
+}
+function send() {
   if (!props.current || props.disabled || !ready.value) return
   emit('submit', open.value.map(row => ({ index: row.index, answer: picks.value[row.key].trim() })))
 }
@@ -48,6 +63,7 @@ function submit() {
     </fieldset>
     <button v-if="current && open.length && manual" type="submit" :disabled="disabled || !ready" class="submit-choice">提交回答</button>
   </form>
+  <ConfirmReply v-if="confirmation" :message="confirmation" @cancel="confirmation = ''" @send="confirm" />
 </template>
 
 <style scoped>

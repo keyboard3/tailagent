@@ -96,6 +96,7 @@ async function handleLocalLink(event: MouseEvent) {
 }
 
 .markdown :deep(.mermaid-preview) {
+  font-size: calc(1em - 2px);
   max-width: 100%;
   overflow: auto;
   padding: 10px;
@@ -107,6 +108,11 @@ async function handleLocalLink(event: MouseEvent) {
 .markdown :deep(.mermaid-preview > svg) {
   display: block;
   max-width: none;
+}
+
+.markdown :deep(.mermaid-preview svg),
+.markdown :deep(.mermaid-preview svg [font-size]) {
+  font-size: inherit;
 }
 
 .markdown :deep(.mermaid-source > summary) {

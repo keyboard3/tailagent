@@ -284,6 +284,10 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
     check(!closing&&!transitioning&&mode==='phone'&&ctx.generation===generation,'控制权已变化，请刷新。')
     check(client?.alive&&session,'手机主控已断开，请重新核对。')
     const id=/^\/threads\/([0-9a-f-]{36})$/.exec(path)?.[1]
+    async function recheckUpload(){
+      if(principalKey)check(await ctx.principal.recheck(),'请重新验证身份。',403)
+      check(!closing&&!transitioning&&mode==='phone'&&ctx.generation===generation&&paired(ctx)&&client?.alive&&session,'控制权已变化，请刷新。')
+    }
     activeCalls++
     try{
       if(data===undefined){
@@ -305,13 +309,13 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
       }else if(path==='/projects'){
         return await session.manageProject(data)
       }else if(path==='/threads'){
-        check(!creating,'上一项新建会话操作仍在确认，请勿重复提交。')
+        if(creating)throw Object.assign(problem('上一项新建会话操作仍在确认，请勿重复提交。'),{uncertain:true})
         creating=true
-        try{return await session.create(data)}finally{creating=false}
+        try{return await session.create(data,recheckUpload)}finally{creating=false}
       }else if(id){
-        check(!writing.has(id),'上一项操作仍在确认，请勿重复提交。')
+        if(writing.has(id))throw Object.assign(problem('上一项操作仍在确认，请勿重复提交。'),{uncertain:true})
         writing.add(id)
-        try{return await session.action(id,data)}finally{writing.delete(id)}
+        try{return await session.action(id,data,recheckUpload)}finally{writing.delete(id)}
       }
       throw problem('未知接口。',404)
     }finally{activeCalls--}

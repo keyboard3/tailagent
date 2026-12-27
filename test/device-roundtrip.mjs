@@ -49,6 +49,7 @@ try{
     await w.locator('.quick-row').filter({hasText:title}).tap()
   }
   await w.locator('.phone-thread').first().tap()
+  await button(w,'添加附件').waitFor()
   await draft.fill('Windows 草稿')
   await button(w,'最近会话').tap()
   await menu(w,'设备管理')
@@ -66,6 +67,7 @@ try{
   await w.locator('.phone-thread').filter({hasText:'MacBook 会话'}).tap()
   await w.getByText('MacBook 正文',{exact:true}).waitFor()
   assert.equal(await draft.inputValue(),'')
+  assert.equal(await button(w,'添加附件').count(),0)
   await draft.fill('Mac 草稿')
   await quick('Windows 会话')
   await w.getByText('Windows 正文',{exact:true}).waitFor()

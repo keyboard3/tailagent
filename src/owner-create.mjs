@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto'
 import {projectManager} from './owner-projects.mjs'
+import {prepareInput,validateOwnerFiles} from './owner-attachments.mjs'
 import {mkdir, readFile, writeFile, realpath, stat} from 'node:fs/promises'
 import {basename, dirname, isAbsolute, join, normalize, parse} from 'node:path'
 
@@ -15,7 +16,7 @@ const pathKey=value=>{
   return process.platform==='win32'?path.toLowerCase():path
 }
 
-export function ownerCreation({client,host,authorize,lookup,account,directory,models,loaded,active,ended,ambiguous,rowFor,reserveFirst,clearFirst,projectOptions}){
+export function ownerCreation({client,host,authorize,lookup,account,directory,models,loaded,active,ended,ambiguous,rowFor,reserveFirst,clearFirst,projectOptions,uploadStore}){
   const manager=projectManager({client,authorize,alone,account,...projectOptions})
   let managing=false
   const root=join(directory,'creations',digest([account.userId,account.accountId,account.sessionId]))
@@ -95,13 +96,14 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
     valid(!(host.running?await host.running():(await host.inspect()).running),'电脑已打开，请先核对主控状态。')
     await authorize()
   }
-  async function create(data){
-    const {clientId:key,text,projectKey,model,effort}=data
-    valid(typeof key==='string'&&uuid.test(key)&&typeof text==='string'&&text.trim()&&text.length<=100000,'请输入有效的首条消息。')
+  async function create(data,recheck){
+    const {clientId:key,text,projectKey,model,effort,files}=data
+    validateOwnerFiles(files)
+    valid(typeof key==='string'&&uuid.test(key)&&typeof text==='string'&&(text.trim()||files?.length)&&text.length<=100000,'请输入有效的首条消息。')
     valid(typeof projectKey==='string'&&projectKey.length===43&&!Object.hasOwn(data,'cwd')&&!Object.hasOwn(data,'projectId'),'请从列表选择项目。')
     if(keys.has(key))return {state:'unknown'}
     keys.add(key)
-    let id,dispatch=false,started=false
+    let id,dispatch=false,started=false,confirmed=false,prepared
     try{
       await authorize()
       await mkdir(root,{recursive:true,mode:0o700})
@@ -125,13 +127,21 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       creating.add(id)
       loaded.add(id)
       await write(key,'thread',id)
-      const pids=await host.owners(id)
-      valid(Number.isSafeInteger(client.pid)&&client.pid>0&&pids.length===1&&pids[0]===client.pid,'未能确认手机独占，尚未发送。')
-      await alone()
-      valid(!active.has(id)&&loaded.has(id),'会话状态发生变化，尚未发送。')
+      async function checkWriter(){
+        const pids=await host.owners(id)
+        valid(Number.isSafeInteger(client.pid)&&client.pid>0&&pids.length===1&&pids[0]===client.pid,'未能确认手机独占，尚未发送。')
+        await alone()
+        valid(!active.has(id)&&loaded.has(id),'会话状态发生变化，尚未发送。')
+      }
+      await checkWriter()
+      prepared=await prepareInput(uploadStore,id,data,async()=>{
+        await recheck?.()
+        await checkWriter()
+      })
       await reserveFirst(id,key)
       dispatch=true
-      const result=await client.request('turn/start',{threadId:id,clientUserMessageId:key,input:[{type:'text',text,text_elements:[]}]})
+      const result=await client.request('turn/start',{threadId:id,clientUserMessageId:key,input:prepared.input})
+      confirmed=true
       const turnId=result.turn?.id
       valid(typeof turnId==='string'&&turnId,'未确认首条消息，请先核对。')
       if(!ended.has(turnId))active.set(id,turnId)
@@ -148,7 +158,8 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       return {state:'syncing'}
     }catch(error){
       if(!started)throw error
-      if(!dispatch||error.dispatched===false||Number.isInteger(error.rpcCode)){
+      if(!dispatch||(!confirmed&&(error.dispatched===false||Number.isInteger(error.rpcCode)))){
+        await prepared?.discard?.()
         if(id)await clearFirst(id,key).catch(()=>{})
         await write(key,'rejected','1')
         return {state:'rejected',message:error.publicMessage||'新会话首条消息未发送，请核对项目和模型。'}

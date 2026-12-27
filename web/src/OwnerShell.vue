@@ -163,15 +163,29 @@ provide('ownerControl',reactive({open,openNew,host:label,waiting,trusted:compute
 async function api(path:string,body?:Record<string,unknown>):Promise<any>{
   const headers:Record<string,string>={'X-Mobile-Request':'1'}
   if(state.value)headers['X-Owner-Generation']=state.value.generation
-  if(body)headers['Content-Type']='application/json'
+  let requestBody: BodyInit | undefined
+  if(body){
+    const { files, ...payload } = body
+    if(Array.isArray(files) && files.length){
+      if(device)return {state:'rejected',message:'请在目标设备的直接入口上传附件。'}
+      const form = new FormData()
+      form.append('payload', JSON.stringify(payload))
+      for(const file of files) form.append('files', file, file.name)
+      requestBody = form
+    }else{
+      headers['Content-Type']='application/json'
+      requestBody = JSON.stringify(body)
+    }
+  }
   const abort=new AbortController()
   const timer=setTimeout(()=>abort.abort(),body?65000:35000)
   try{
     const res=await fetch(base+path,{method:body?'POST':'GET',cache:'no-store',credentials:'same-origin',
-      redirect:'error',headers,body:body?JSON.stringify(body):undefined,signal:abort.signal})
+      redirect:'error',headers,body:requestBody,signal:abort.signal})
     const data=await res.json()
     if(!res.ok){
       if(path!=='/status'&&!busy.value&&(res.status===403||res.status===409))void refresh()
+      if(requestBody instanceof FormData && data.state==='rejected')return data
       throw new Error(data.message||'请刷新后核对控制状态。')
     }
     if (data?.state === 'accepted' && (body?.action === 'send' || body?.action === 'steer')) {

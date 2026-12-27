@@ -1,0 +1,229 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {randomUUID} from 'node:crypto'
+import {mkdtemp,readFile,readdir,rm,stat} from 'node:fs/promises'
+import {join} from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {Readable} from 'node:stream'
+import {createOwnerSession} from '../src/owner-session.mjs'
+import {createOwnerMode} from '../src/owner-mode.mjs'
+import {createUploadStore} from '../src/uploads.mjs'
+import {uploadsRoot} from '../src/attachment-text.mjs'
+import {mobileServer} from '../src/http.mjs'
+
+const picture=new File([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+px0sAAAAASUVORK5CYII=', 'base64')],'tiny.png')
+const document=new File(['内容'],'说明.txt')
+
+async function fixture(t){
+  const cwd=await mkdtemp(fileURLToPath(new URL('../.tmp/owner-files-',import.meta.url)))
+  t.after(()=>rm(cwd,{recursive:true,force:true}))
+  const root=join(cwd,'uploads'),store=createUploadStore({root})
+  const id=randomUUID(),head=randomUUID(),turnId=randomUUID()
+  const account={userId:'u',accountId:'a',sessionId:'s'}
+  const row={id,cwd,ephemeral:false,status:{type:'idle'},turns:[]}
+  const state={head,status:'completed',sent:[],account,items:[]}
+  const client={pid:7,alive:true,async request(method,params){
+    if(method==='thread/start')return {thread:row}
+    if(method==='thread/read')return {thread:row}
+    if(method==='thread/queue/list')return {data:[]}
+    if(method==='thread/turns/list')return {data:[{id:state.head,status:state.status,items:state.items}]}
+    if(method==='turn/start'||method==='turn/steer'){
+      state.sent.push(params)
+      if(state.failure)throw state.failure
+      return method==='turn/steer'?{turnId:state.head}:{turn:{id:turnId}}
+    }
+    throw Error(method)
+  }}
+  const host={owners:async()=>[7],running:async()=>false}
+  const options={client,account,host,directory:join(cwd,'receipts'),legacy:join(cwd,'legacy'),
+    projectOptions:{roots:[],scratchBase:join(cwd,'scratch')},
+    lookup:async()=>[row],verify:async()=>state.account,uploadStore:{async save(...args){
+      const upload=await store.save(...args)
+      state.afterSave?.()
+      return upload
+    }}}
+  const session=createOwnerSession(options)
+  t.after(()=>session.dispose())
+  const projectKey=(await session.projects()).projects[0].key
+  const body={clientId:randomUUID(),text:'',files:[picture,document]}
+  const send={...body,action:'send',expectedTurnId:head}
+  const first={...body,projectKey}
+  const path=join(root,id,body.clientId)
+  return {session,id,state,send,first,path,options,turnId}
+}
+
+test('first turn and existing send retain mixed inputs and suppress replay',async t=>{
+  for(const creating of [true,false]){
+    const {session,id,state,send,first,path,options}=await fixture(t)
+    if(!creating)session.loaded.add(id)
+    const result=creating?await session.create(first):await session.action(id,send)
+    assert.equal(result.state,'accepted')
+    const {input}=state.sent[0]
+    assert.equal(input[0].type,'text')
+    assert.ok(input[0].text.includes('说明.txt'))
+    assert.ok(input[0].text.includes(join(path,'2-说明.txt').replaceAll('\\','\\\\')))
+    assert.deepEqual(input[1],{type:'localImage',path:join(path,'1-tiny.png')})
+    assert.equal(await readFile(join(path,'2-说明.txt'),'utf8'),'内容')
+    const resumed=createOwnerSession(options)
+    t.after(()=>resumed.dispose())
+    if(creating)assert.deepEqual(await resumed.create(first),result)
+    else {
+      resumed.loaded.add(id)
+      await assert.rejects(resumed.action(id,send),{statusCode:409})
+    }
+    assert.equal(state.sent.length,1)
+    assert.equal((await readdir(path)).length,2)
+  }
+})
+
+test('image-only steer binds to the active turn and survives receipt projection',async t=>{
+  const {session,id,state,send}=await fixture(t)
+  session.loaded.add(id)
+  state.status='inProgress'
+  session.event('turn/started',{threadId:id,turn:{id:state.head}})
+  const result=await session.action(id,{...send,action:'steer',turnId:state.head,files:[picture]})
+  assert.equal(result.turnId,state.head)
+  assert.equal(state.sent[0].expectedTurnId,state.head)
+  assert.deepEqual(state.sent[0].input.map(part=>part.type),['localImage'])
+  state.items=[{type:'userMessage',id:'item',clientId:send.clientId,
+    content:[{type:'localImage',path:join(uploadsRoot,id,send.clientId,'1-tiny.png')}]}]
+  assert.deepEqual((await session.detail(id)).turns[0].items,
+    [{id:'item',kind:'user',clientId:send.clientId,text:'',files:['tiny.png']}])
+  state.items[0].content=[{type:'image',url:'data:image/png;base64,AA=='}]
+  assert.deepEqual((await session.detail(id)).turns[0].items[0].files,['图片'])
+})
+
+test('stale account, turn or remote identity blocks dispatch and clears staged files',async t=>{
+  for(const change of ['account','head','identity']){
+    const {session,id,state,send,path}=await fixture(t)
+    session.loaded.add(id)
+    state.afterSave=()=>{
+      if(change==='head')state.head=randomUUID()
+      if(change==='account')state.account={...state.account,userId:'other'}
+    }
+    await assert.rejects(session.action(id,send,async()=>{if(change==='identity')throw Error('stale')}))
+    assert.equal(state.sent.length,0)
+    await assert.rejects(stat(path),{code:'ENOENT'})
+  }
+})
+
+test('explicit refusal discards, lost response retains uploads and blocks a second dispatch',async t=>{
+  for(const creating of [true,false]){
+    for(const uncertain of [true,false]){
+      const {session,id,state,send,first,path}=await fixture(t)
+      state.failure=Object.assign(Error('mock'),uncertain?{dispatched:true}:{rpcCode:-32602})
+      if(creating){
+        const result=await session.create(first)
+        assert.equal(result.state,uncertain?'unknown':'rejected')
+        await session.create(first)
+      }else{
+        session.loaded.add(id)
+        await assert.rejects(session.action(id,send),{statusCode:409})
+        await assert.rejects(session.action(id,send),{statusCode:409})
+      }
+      assert.equal(state.sent.length,1)
+      if(uncertain)assert.equal((await readdir(path)).length,2)
+      else await assert.rejects(stat(path),{code:'ENOENT'})
+    }
+  }
+})
+
+test('known failures before dispatch clear files, even when a durable receipt already exists',async t=>{
+  const {session,id,send,state,path}=await fixture(t)
+  session.loaded.add(id)
+  await assert.rejects(session.action(id,{...send,files:[new File(['not png'],'bad.png')]}),{statusCode:415})
+  await assert.rejects(stat(path),{code:'ENOENT'})
+  await session.action(id,{...send,files:undefined,text:'plain'})
+  session.event('turn/completed',{threadId:id,turn:{id:session.active.get(id),status:'completed'}})
+  await assert.rejects(session.action(id,send),{statusCode:409,uncertain:true})
+  await assert.rejects(stat(path),{code:'ENOENT'})
+  assert.equal(state.sent.length,1)
+})
+
+test('owner multipart requires one JSON payload, trusted route and file parts',async t=>{
+  const calls=[]
+  const server=mobileServer({}, {windows:true,owner:{async request(path,body,ctx){
+    calls.push({path,body,ctx})
+    if(body.text==='unknown')throw Object.assign(Error(),{uncertain:true,statusCode:409,publicMessage:'待核对'})
+    if(body.text==='rejected')throw Object.assign(Error(),{statusCode:409,publicMessage:'未发送'})
+    return {state:'accepted'}
+  }}})
+  const origin='http://127.0.0.1:12345'
+  const id=randomUUID(),path='/threads/'+id
+  const data={clientId:randomUUID(),action:'send',text:'',expectedTurnId:null}
+  function form(payload=data){
+    const body=new FormData()
+    body.append('payload',JSON.stringify(payload))
+    body.append('files',picture)
+    body.append('files',document)
+    return body
+  }
+  async function post(body,route=path,headers={}){
+    const request=new Request(origin+'/api/owner'+route,{method:'POST',body,
+      headers:{origin,'x-mobile-request':'1','x-owner-generation':'gen',...headers}})
+    const req=Object.assign(Readable.from([Buffer.from(await request.arrayBuffer())]),{
+      url:'/api/owner'+route,method:'POST',socket:{remoteAddress:'127.0.0.1',localPort:12345},
+      headers:{host:'127.0.0.1:12345',...Object.fromEntries(request.headers)}
+    })
+    return new Promise(resolve=>{
+      server.emit('request',req,{
+        setHeader(){},
+        writeHead(status){this.status=status},
+        end(body){resolve(new Response(body,{status:this.status}))}
+      })
+    })
+  }
+  assert.equal((await post(form())).status,200)
+  assert.deepEqual(calls[0].body.files.map(file=>file.name),['tiny.png','说明.txt'])
+  assert.equal(calls[0].ctx.generation,'gen')
+  assert.equal((await post(form({clientId:randomUUID(),text:'',projectKey:'x'}),'/threads')).status,200)
+  assert.equal((await post(form(),path,{origin:'http://invalid'})).status,403)
+  assert.equal((await post(form(),'/projects')).status,403)
+  for(const payload of [{...data,files:[]},{...data,path:'/tmp/secret'},{...data,action:'pin'}]){
+    const response=await post(form(payload))
+    assert.equal(response.status,400)
+    assert.equal((await response.json()).state,'rejected')
+  }
+  for(const key of ['payload','files','extra']){
+    const body=form()
+    body.append(key,'extra')
+    assert.equal((await post(body)).status,400)
+  }
+  const many=form()
+  for(let n=0;n<5;n++)many.append('files',document)
+  assert.equal((await post(many)).status,413)
+  assert.equal((await post(JSON.stringify({...data,files:[]}),path,{'content-type':'application/json'})).status,400)
+  assert.equal(calls.length,2)
+  assert.equal((await post(JSON.stringify({...data,text:'原始消息'}),path,{'content-type':'application/json'})).status,200)
+  assert.equal(calls[2].body.text,'原始消息')
+  const unknown=await post(form({...data,action:'steer',turnId:randomUUID(),text:'unknown'}))
+  assert.equal(unknown.status,409)
+  assert.deepEqual(await unknown.json(),{message:'待核对'})
+  const rejected=await post(form({...data,text:'rejected'}))
+  assert.equal(rejected.status,409)
+  assert.deepEqual(await rejected.json(),{state:'rejected',message:'未发送'})
+})
+
+test('owner mode rechecks remote principal after saving and rejects a stale generation before saving',async t=>{
+  const {id,state,send,path,options}=await fixture(t)
+  const ctx={principal:{key:'owner',recheck:async()=>false},setTicket(token){this.token=token}}
+  const owner=createOwnerMode({
+    host:{...options.host,inspect:async()=>({running:false,executable:'mock'})},
+    makeClient:()=>({...options.client,start:async()=>{}}),
+    makeSession:()=>{
+      const session=createOwnerSession(options)
+      t.after(()=>session.dispose())
+      session.loaded.add(id)
+      return session
+    },
+    verify:options.verify
+  })
+  const status=async()=>(await owner.request('/status',undefined,ctx)).generation
+  await owner.request('/claim',{generation:await status()},ctx)
+  await owner.request('/take',{generation:await status()},ctx)
+  const route='/threads/'+id
+  await assert.rejects(owner.request(route,send,{...ctx,generation:'stale'}),{statusCode:409})
+  await assert.rejects(owner.request(route,send,{...ctx,generation:await status()}),{statusCode:403})
+  assert.equal(state.sent.length,0)
+  await assert.rejects(stat(path),{code:'ENOENT'})
+})

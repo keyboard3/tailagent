@@ -121,10 +121,20 @@
   background: var(--control-active);
   color: var(--ink);
   border-radius: 16px 16px 5px 16px;
-  padding: 9px 14px;
+  padding: 7px 12px;
+  font-size: 14px;
+  line-height: 1.55;
   box-sizing: border-box;
   overflow-wrap: anywhere;
 }
+:root :is(.phone-message--user, .user-message) .question-replies {
+  font-size: 13px;
+  line-height: 1.45;
+  padding: 7px 11px;
+}
+.question-replies dt { font-size: 12px; color: var(--muted); padding-left: 7px; }
+.question-replies dd { margin-top: 3px; }
+.question-replies dd + dt { margin-top: 9px; }
 .progress-message { margin-left: 0; border: 0; padding-inline: 0; }
 .phone-message--user .phone-user-bubble { max-width: min(90%, 610px); }
 
@@ -177,7 +187,6 @@
   .markdown li > p { margin-block: .2em; }
   .markdown > :first-child { margin-top: 0; }
   .markdown > :last-child { margin-bottom: 0; }
-  :root .user-message .user-bubble { font-size: 14.5px; line-height: 1.58; }
   .composer-wrap { padding-inline: 15px; }
   .user-message { max-width: 88%; }
   .conversation .transcript { padding-bottom: calc(18px + max(env(safe-area-inset-bottom),var(--conversation-bottom-inset,0px))); }

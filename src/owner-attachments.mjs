@@ -1,0 +1,55 @@
+import {basename} from 'node:path'
+import {isUploadedPath,withFiles} from './attachment-text.mjs'
+import {validateFiles} from './uploads.mjs'
+
+export function validateOwnerFiles(files){
+  if(files===undefined)return
+  try{validateFiles(files)}
+  catch(error){throw Object.assign(error,{publicMessage:error.message})}
+}
+
+export async function prepareInput(store,id,{clientId,text,files},recheck){
+  const input=[]
+  if(!files?.length)return {input:[{type:'text',text,text_elements:[]}]}
+  let upload
+  try{upload=await store.save(id,clientId,files)}
+  catch(error){throw Object.assign(error,{publicMessage:error.message,uncertain:error.statusCode===409})}
+  const discard=async()=>{
+    try{await upload.discard()}catch{ /* Preserve the original submission outcome. */ }
+  }
+  try{
+    const documents=[]
+    for(const {name,path,image} of upload.attachments){
+      if(image)input.push({type:'localImage',path})
+      else documents.push({name,path})
+    }
+    const body=withFiles(text,documents)
+    if(body.trim())input.unshift({type:'text',text:body,text_elements:[]})
+    await recheck()
+    return {input,discard}
+  }catch(error){
+    await discard()
+    throw error
+  }
+}
+
+// Keep image-only receipts visible without exposing host paths or publishing arbitrary images.
+export function ownerItems(view,turn,id){
+  const items=new Map(turn.items.map(item=>[item?.id,item]))
+  view.items=view.items.filter(entry=>{
+    const item=items.get(entry.id)
+    if(entry.kind==='user'&&entry.clientId&&item?.type==='userMessage'){
+      for(const part of item.content){
+        if(!['image','localImage'].includes(part?.type))continue
+        let name='图片'
+        if(part.type==='localImage'&&isUploadedPath(part.path,id.toLowerCase(),entry.clientId.toLowerCase())){
+          const filename=basename(part.path)
+          if(/^[1-6]-[^\\/:]+\.(png|jpe?g|webp|gif)$/.test(filename))name=filename.slice(2)
+        }
+        entry.files??=[]
+        entry.files.push(name)
+      }
+    }
+    return entry.text||entry.questions?.length||entry.files?.length
+  })
+}

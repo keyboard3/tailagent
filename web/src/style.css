@@ -215,7 +215,10 @@ svg { flex-shrink: 0; }
 .markdown pre { padding: 12px; color: #eff7ef; background: #273b32; border-radius: 9px; }
 .markdown code { font-family: ui-monospace, monospace; font-size: .9em; }
 .markdown :not(pre) > code { background: #e9eee5; color: #2e4b3e; border-radius: 4px; padding: 2px 4px; }
-.markdown table { display: block; border-collapse: collapse; }
+.markdown table { display: block; border-collapse: collapse; font-size: calc(1em - 2px); line-height: 1.5; }
+.markdown table code { font-size: inherit; }
+.markdown pre:has(> code:is(:not([class]), .language-text, .language-plaintext, .language-ascii)) { font-size: calc(1em - 2px); line-height: 1.45; }
+.markdown pre > code:is(:not([class]), .language-text, .language-plaintext, .language-ascii) { font-size: inherit; }
 .markdown td, .markdown th { border: 1px solid var(--line); padding: 5px 8px; }
 .inline-feedback { color: var(--muted); font-size: 13px; line-height: 1.5; margin: 12px 8px; }
 .empty-transcript { padding: 45px 16px; text-align: center; color: var(--muted); font-size: 14px; }
