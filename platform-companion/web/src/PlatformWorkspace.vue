@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Menu, ArrowUp, ArrowDown, Square, SquarePen, RefreshCw, ChevronLeft, ChevronDown, X, LoaderCircle, Unplug } from 'lucide-vue-next'
 import PlatformMenu from './PlatformMenu.vue'
+import OwnerAttachments from './OwnerAttachments.vue'
+import { useOwnerAttachments } from './useOwnerAttachments'
 import { composerKeys } from './composer'
 import QuickSwitch from './QuickSwitch.vue'
 import { activate } from './recent'
@@ -10,13 +12,13 @@ import MessageBody from './MessageBody.vue'
 import HermesReport, { hermesNotice } from '../../../web/src/HermesReport.vue'
 import { useImmersiveConversation } from './immersive'
 
-type Row = {id:string; title:string; project:string; projectKey?:string; updatedAt?:number; running:boolean; pinned?:boolean}
+type Row = {id:string; title:string; project:string; projectKey?:string; updatedAt?:number; running:boolean; pinned?:boolean; unreadReply?:string}
 type Message = {role:'user'|'answer'|'tool';text:string}
 type Page = {id:string; messages:Message[]; partial:boolean; historyCursor?:string}
 type Detail = Row & Page & {revision:number
-  tools:number; phase:string; notice:string; stop?:string; runId?:string; desktop?:boolean
+  tools:number; phase:string; notice:string; stop?:string; runId?:string; desktop?:boolean; attachments?:boolean
   activity?: {name:string;state:string}[] }
-const props = defineProps<{name:External;scope:string;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
+const props = defineProps<{name:External;scope:string;remote?:boolean;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
 const emit = defineEmits<{ home: [] }>()
 const base = '/platforms/' + props.name
 let requested = activate(props.name, props.scope)
@@ -45,10 +47,18 @@ function byActivity<T>(items:T[],time:(item:T)=>number|undefined){
   let index=0
   return items.map(item=>time(item) ? dated[index++] : item)
 }
+function priority(row:Row){
+  return row.running ? 3 : row.unreadReply ? 2 : row.pinned ? 1 : 0
+}
+const orderedRows = computed(()=>[...list.value].sort((a,b)=>priority(b)-priority(a)))
 const groups = computed(()=>{
-  if(props.name!=='deepseek')return [{key:'',label:'',suffix:'',rows:list.value,hidden:0}]
+  const rows = orderedRows.value
+  const top = {key:'',label:'',suffix:'',rows,hidden:0}
+  if(props.name!=='deepseek')return [top]
+  top.rows=rows.filter(row=>priority(row)>0)
   const projects = new Map<string,Row[]>()
-  for(const row of list.value){
+  for(const row of rows){
+    if(priority(row)>0)continue
     const key = row.projectKey || 'project:'+row.project
     if(!projects.has(key))projects.set(key,[])
     projects.get(key)!.push(row)
@@ -61,7 +71,7 @@ const groups = computed(()=>{
     if(seen.has(label))duplicates.add(label)
     seen.add(label)
   }
-  return ordered.map(([key,items],i)=>{
+  const rest = ordered.map(([key,items],i)=>{
     const rows = byActivity(items,row=>row.updatedAt)
     const name = labels[i]
     const suffix = duplicates.has(name) ? key.slice(0,6) : ''
@@ -69,6 +79,7 @@ const groups = computed(()=>{
     const visible = rows.filter((row,index)=>index<limit || row.id===current.value?.id)
     return {key,label:name,suffix,rows:visible,hidden:rows.length-visible.length}
   })
+  return top.rows.length ? [top,...rest] : rest
 })
 
 function newHistory(cursor?:string){
@@ -104,8 +115,34 @@ async function read(path:string,body?:Record<string,unknown>){
   finally{if(reading===request)reading=undefined}
 }
 const stopped = ref(false)
-const error = ref('')
+const syncing = ref('')
+const pendingStop = ref('')
 const epoch = ref('')
+const drafts = useOwnerAttachments()
+const attached = computed(()=>drafts(epoch.value+':'+current.value?.id))
+const files = computed(()=>attached.value.state.items.map(item=>item.file))
+const canAttach = computed(()=>!!current.value?.attachments&&!props.remote)
+const missingFiles = ref(false)
+const fileMarker = computed(()=>current.value ? prefix+'files:'+current.value.id : '')
+function clearMissingFiles(){
+  if(fileMarker.value)localSet(fileMarker.value,'')
+  missingFiles.value=false
+}
+watch([fileMarker,epoch,()=>files.value.length],([key,connection,count],[previousKey,previousConnection,previousCount])=>{
+  if(!key)return
+  if(count)localSet(key,'1')
+  else if(previousCount&&previousKey===key&&previousConnection===connection)localSet(key,'')
+  missingFiles.value=!count&&localGet(key)==='1'
+},{flush:'sync'})
+const canSend = computed(()=>!missingFiles.value&&!attached.value.state.preparing && (!files.value.length||canAttach.value)
+  && (!!draft.value.trim()||files.value.length>0))
+const error = ref('')
+const pendingChecks = ref(new Map<string,string>())
+const pendingCheck = computed(()=>pendingChecks.value.get(current.value?.id??''))
+function requireCheck(id:string,message:string){
+  pendingChecks.value.set(id,message)
+  error.value=''
+}
 const draft = ref('')
 const latest = ref(true)
 const narrow = matchMedia('(max-width: 700px)')
@@ -116,8 +153,10 @@ const footer = ref<HTMLElement>()
 const chrome = useImmersiveConversation({active:computed(()=>small.value && !drawer.value && !!current.value),
   blocked:computed(()=>drawer.value),timeline,header,footer})
 const { immersive } = chrome
-const unavailable = computed(()=>acting.value || connecting.value || !epoch.value)
-let gone = false, serial = 0, timer = 0, listTimer = 0
+const reconnecting = ref(false)
+const unavailable = computed(()=>acting.value || connecting.value || reconnecting.value || history.value.loading || !epoch.value)
+let gone = false, serial = 0, timer = 0, frame = 0
+let nextList = 0, nextRead = 0, failures = 0, forceRefresh = false
 const height = ref<number>()
 function fitViewport(){height.value=window.visualViewport?.height}
 function resize(){small.value=narrow.matches}
@@ -150,11 +189,13 @@ function scrollToPosition(index:number,dy:number){
 function onScroll(){
   const el=timeline.value
   if(el)latest.value=el.scrollHeight-el.scrollTop-el.clientHeight<6
+  queueRead()
 }
 function follow(){
   const el=timeline.value
   if(el)el.scrollTop=el.scrollHeight
   latest.value=true
+  queueRead()
 }
 async function restore(){
   const id=current.value?.id
@@ -172,10 +213,13 @@ function accept(view:Detail){
     history.value=newHistory(view.historyCursor)
     history.value.reset=reset
   }
+  if(view.stop==='unknown')requireCheck(view.id,'发送结果待核对，草稿已保留。')
+  if(!view.running||view.id!==current.value?.id||(view.runId&&view.runId!==pendingStop.value))pendingStop.value=''
   current.value=view
-  const {id,title,project,projectKey,updatedAt,running,pinned}=view
+  const {id,title,project,projectKey,updatedAt,running,pinned,unreadReply}=view
   const i=list.value.findIndex(row=>row.id===id)
   const row = {id,title,project,running,pinned,
+    unreadReply:unreadReply ?? list.value[i]?.unreadReply,
     projectKey:projectKey ?? list.value[i]?.projectKey,updatedAt:updatedAt ?? list.value[i]?.updatedAt}
   if(i<0)list.value.unshift(row)
   else list.value[i]=row
@@ -186,10 +230,11 @@ async function loadOlder(){
   const id = current.value?.id
   if(!id||!cursor||page.loading||unavailable.value)return
   page.loading=true
+  serial++
   page.error=''
   try{
     while(reading)await reading.catch(()=>{})
-    if(gone||history.value!==page||unavailable.value)return
+    if(gone||history.value!==page)return
     const result:Page=await read(base+'/'+id,{action:'older',epoch:epoch.value,cursor})
     if(gone||history.value!==page)return
     if(result.id!==id||!Array.isArray(result.messages)||result.historyCursor===cursor||
@@ -213,95 +258,279 @@ async function loadOlder(){
 }
 function schedule(){
   clearTimeout(timer)
-  if(gone||error.value||document.hidden)return
-  if(desktop.value&&drawer.value&&small.value)return
-  if(current.value?.running||current.value?.desktop)timer=window.setTimeout(refresh,current.value.running?240:2700)
+  if(gone||document.hidden||acting.value||connecting.value||reading||history.value.loading||stopped.value)return
+  const delay=failures ? Math.min(10000,500*2**failures) : current.value?.running ? 240 : 2700
+  timer=window.setTimeout(()=>refresh(),forceRefresh?0:delay)
 }
-async function refresh(){
-  if(!current.value||gone||document.hidden||unavailable.value||reading)return
-  const n=++serial
-  const {id,revision}=current.value
-  try{
-    const view=await read(base+'/'+id+'/'+revision)
-    if(gone||n!==serial)return
-    error.value=''
-    if(!view.unchanged){
-      const end=latest.value
-      accept(view)
-      if(end)await nextTick(follow)
-    }
-  }catch(e){if(!gone&&n===serial)showError(e)}
-  finally{if(n===serial)schedule()}
+function replyInView(){
+  const view=current.value
+  const el=timeline.value
+  if(!view?.unreadReply||view.running||!el?.clientHeight||document.hidden||gone||unavailable.value||
+     (small.value&&drawer.value)||document.querySelector('dialog[open]'))return
+  const index=view.messages.map(message=>message.role).lastIndexOf('answer')
+  if(index<0||!view.messages[index].text.trim())return
+  const node=el.querySelector<HTMLElement>('[data-index="'+index+'"]')
+  if(!node)return
+  const bounds=el.getBoundingClientRect()
+  const rect=node.getBoundingClientRect()
+  const viewport=window.visualViewport
+  const overlay=small.value&&!immersive.value
+  const top=Math.max(bounds.top,viewport?.offsetTop??0,overlay?header.value?.getBoundingClientRect().bottom??0:0)
+  const bottom=Math.min(bounds.bottom,(viewport?.offsetTop??0)+(viewport?.height??innerHeight),
+    overlay?footer.value?.getBoundingClientRect().top??innerHeight:innerHeight)
+  const visibleTop=Math.max(rect.top,top)
+  const visibleBottom=Math.min(rect.bottom,bottom)
+  if(visibleBottom<=visibleTop||!rect.width)return
+  const hit=document.elementFromPoint(rect.left+rect.width/2,(visibleTop+visibleBottom)/2)
+  if(hit&&node.contains(hit))return view
 }
-async function enter(id?:string){
+function queueRead(){
+  if(frame||gone||!current.value?.unreadReply||document.hidden)return
+  frame=requestAnimationFrame(()=>{
+    frame=0
+    const view=replyInView()
+    if(!view||reading||history.value.loading||Date.now()<nextRead)return
+    const {id,unreadReply:reply}=view
+    const connection=epoch.value
+    reading=props.api(base+'/'+id,{action:'read',epoch:connection,reply}).then(async result=>{
+      if(gone||connection!==epoch.value||result?.ok!==true)return
+      const row=list.value.find(row=>row.id===id)
+      if(row&&row.unreadReply===reply)row.unreadReply=undefined
+      if(current.value?.id!==id||current.value.unreadReply!==reply)return
+      current.value.unreadReply=undefined
+      // Acknowledging an ACP reply advances the revision used by the next send.
+      if(!view.desktop){
+        const fresh=await props.api(base+'/'+id+'/'+view.revision)
+        if(!gone&&connection===epoch.value&&!fresh.unchanged)await updateView(fresh)
+      }
+    }).catch(()=>{
+      nextRead=Date.now()+2700
+      nextList=0
+      forceRefresh=true
+    }).finally(()=>{
+      reading=undefined
+      schedule()
+    })
+  })
+}
+watch([current,drawer,small,immersive],queueRead,{flush:'post'})
+async function updateView(view:Detail){
+  const end=latest.value
+  const position=end?undefined:readingPosition()
+  accept(view)
+  await nextTick()
+  if(gone||small.value&&drawer.value)return
+  if(end)follow()
+  else if(position)scrollToPosition(...position)
+}
+async function checkDetail(view:Detail,n=serial){
+  const fresh=await props.api(base+'/'+view.id+'/'+view.revision)
+  if(gone||n!==serial||current.value?.id!==view.id)return
+  if(!fresh.unchanged)await updateView(fresh)
+  const row=list.value.find(item=>item.id===view.id)
+  if(row&&row.running!==current.value?.running)throw new Error('会话状态已变化，请重新核对。')
+}
+async function poll(n:number,force:boolean){
+  let issue=''
+  let reconnect=false
+  const failed=(e:unknown)=>{
+    issue=e instanceof Error?e.message:'暂时无法连接，请重试。'
+    reconnect ||= /请重新连接当前平台|平台连接已断开|连接已更新|请重新打开会话/.test(issue)
+  }
+  if(force||Date.now()>=nextList){
+    try{
+      const result=await props.api(base+'/activity')
+      if(gone||n!==serial)return false
+      if(!result.unchanged){
+        if(result.epoch!==epoch.value)return true
+        applyList(result)
+      }
+      nextList=Date.now()+5000
+    }catch(e){failed(e)}
+  }
+  if(gone||n!==serial||document.hidden)return false
+  const view=current.value
+  if(view&&!reconnect){
+    try{
+      await checkDetail(view,n)
+    }catch(e){failed(e)}
+  }
+  if(gone||n!==serial)return false
+  syncing.value=issue
+  failures=issue?failures+1:0
+  return reconnect
+}
+async function refresh(force=false){
+  if(gone||document.hidden||stopped.value)return
+  forceRefresh ||= force
+  if(acting.value||connecting.value||reading||history.value.loading)return
+  if(!epoch.value||reconnecting.value){
+    forceRefresh=false
+    await connect(false,true)
+    return
+  }
+  const n=serial
+  const request=poll(n,forceRefresh)
+  forceRefresh=false
+  reading=request
+  const reconnect=await request
+  reading=undefined
+  if(gone||serial!==n)return
+  if(reconnect){
+    reconnecting.value=true
+    if(acting.value)return
+    await connect(false,true)
+    return
+  }
+  queueRead()
+  schedule()
+}
+async function enter(id?:string,keepDrawer=false,rechecking=false){
   if(unavailable.value)return
   remember()
   const n=++serial
-  acting.value=true;error.value=''
+  acting.value=true
+  error.value=''
   try{
     await reading?.catch(()=>{})
     if(gone||n!==serial)return
     const view=await props.api(id?base+'/'+id:base,{action:id?'open':'new',epoch:epoch.value})
     if(gone||n!==serial)return
+    if(!view?.id||(id&&view.id!==id)||!Array.isArray(view.messages))throw new Error('未收到完整的会话状态。')
+    if(rechecking&&id===view.id&&view.stop!=='unknown'){
+      pendingChecks.value.delete(view.id)
+      pendingStop.value=''
+    }
     accept(view)
+    syncing.value=''
+    failures=0
     localSet(prefix+'last',view.id)
     draft.value=localGet(prefix+'draft:'+view.id)
-    drawer.value=false
+    drawer.value=keepDrawer
     chrome.reset()
-    await restore()
-  }catch(e){if(!gone)showError(e)}
-  finally{acting.value=false;schedule()}
+    if(!keepDrawer)await restore()
+  }catch(e){
+    if(!gone){
+      showError(e)
+      if(!id)error.value+=' 新建结果待核对，请检查会话列表。'
+      forceRefresh=true
+    }
+  }finally{
+    acting.value=false
+    queueRead()
+    schedule()
+  }
+}
+function clearCurrent(){
+  current.value=undefined
+  history.value=newHistory()
+  pendingStop.value=''
+  drawer.value=true
+}
+function applyList(result:{rows:Row[];more:boolean;desktop?:boolean;fallback?:boolean}){
+  list.value=result.rows
+  more.value=result.more
+  desktop.value=!!result.desktop
+  fallback.value=!!result.fallback
+  if(props.name==='deepseek'&&current.value&&!more.value&&!list.value.some(row=>row.id===current.value?.id)){
+    clearCurrent()
+  }
 }
 async function connect(next=false,quiet=false){
-  if(acting.value||connecting.value||(reading&&quiet))return
+  if(acting.value||connecting.value||history.value.loading)return
   remember()
-  connecting.value=!quiet;error.value='';stopped.value=false
+  connecting.value=true
+  stopped.value=false
   const n=++serial
   let restoreId=''
+  const recheck=reconnecting.value
+  const keepDrawer=!!epoch.value&&small.value&&drawer.value
   try{
     await reading?.catch(()=>{})
     if(gone||n!==serial)return
-    const result=await read(base,{action:next?'more':'connect',epoch:epoch.value})
+    const result=await read(base,{action:next?'more':'connect',epoch:epoch.value,...(!next&&requested?{target:requested}:{})})
     if(gone||n!==serial)return
-    list.value=result.rows;more.value=result.more
-    desktop.value=!!result.desktop;fallback.value=!!result.fallback
-    if(result.epoch!==epoch.value || (!next&&!current.value)){
-      current.value=undefined
-      history.value=newHistory()
+    const changed=result.epoch!==epoch.value
+    if(changed){
+      clearCurrent()
       collapsed.value.clear()
       expanded.value.clear()
-      const last=requested || localGet(prefix+'last')
-      if(!quiet&&list.value.some(row=>row.id===last))restoreId=last
-      else if(requested){ drawer.value=true;error.value='该会话不在当前列表，请刷新或加载更多。' }
-      requested=''
-    }
-    if(props.name==='deepseek' && current.value && !more.value && !list.value.some(row=>row.id===current.value?.id)){
-      current.value=undefined
-      history.value=newHistory()
-      drawer.value=true
     }
     epoch.value=result.epoch
-  }catch(e){if(!gone&&n===serial)showError(e)}
-  finally{connecting.value=false;if(n===serial)schedule()}
-  if(restoreId&&!gone)await enter(restoreId)
+    applyList(result)
+    syncing.value=''
+    failures=0
+    reconnecting.value=false
+    nextList=Date.now()+5000
+    if(!quiet&&!current.value&&!requested)error.value=''
+    if(changed||(!next&&!current.value)){
+      const last=requested || localGet(prefix+'last')
+      if(list.value.some(row=>row.id===last))restoreId=last
+      else if(requested)error.value='该会话不在当前列表，请刷新或加载更多。'
+      requested=''
+    }else if(recheck&&current.value)restoreId=current.value.id
+    else if(current.value)await checkDetail(current.value)
+  }catch(e){
+    if(!gone&&n===serial){
+      syncing.value=e instanceof Error?e.message:'暂时无法连接，请重试。'
+      failures++
+    }
+  }finally{
+    connecting.value=false
+    if(n===serial)schedule()
+  }
+  if(restoreId&&!gone)await enter(restoreId,keepDrawer)
 }
 async function act(action:'send'|'cancel'){
   const view=current.value
-  if(!view||unavailable.value||error.value)return
-  if(action==='send'&&(!draft.value.trim()||view.running||view.stop==='unknown'))return
-  acting.value=true;sending.value=action==='send'
-  if(sending.value)void nextTick(follow)
-  const n=++serial
+  if(!view||unavailable.value||error.value||syncing.value||pendingCheck.value)return
+  if(action==='send'&&(!canSend.value||view.running||view.stop==='unknown'))return
+  if(action==='cancel'&&(!view.running||!view.runId||pendingStop.value))return
+  acting.value=true
+  sending.value=action==='send'
+  const connection=epoch.value
   try{
     await reading?.catch(()=>{})
-    if(gone||n!==serial)return
-    const result=await props.api(base+'/'+view.id,{epoch:epoch.value,action,revision:view.revision,
-      runId:view.runId,text:action==='send'?draft.value:undefined})
-    if(gone||n!==serial)return
+    if(gone)return
+    const target=current.value
+    if(reconnecting.value||syncing.value||forceRefresh||pendingCheck.value||connection!==epoch.value||
+       target?.id!==view.id||target.running!==view.running||target.runId!==view.runId||
+       (action==='send'&&(!canSend.value||target.stop==='unknown'))){
+      forceRefresh=true
+      if(!pendingCheck.value)syncing.value='已暂停本次操作，正在核对会话。'
+      return
+    }
+    if(sending.value)void nextTick(follow)
+    else pendingStop.value=view.runId!
+    const result=await props.api(base+'/'+view.id,{epoch:connection,action,revision:target.revision,
+      runId:view.runId,text:action==='send'?draft.value:undefined,
+      ...(action==='send'&&canAttach.value&&files.value.length?{files:files.value}:{})})
+    if(gone)return
+    if(result?.state==='rejected'){
+      if(action==='cancel')pendingStop.value=''
+      error.value=result.message||'未发送，草稿已保留。'
+      return
+    }
+    if(result?.id!==view.id||!Array.isArray(result.messages)||result.state==='unknown')throw new Error('未收到完整的会话状态。')
     accept(result)
-    if(action==='send'){updateDraft('');await nextTick(follow)}
-  }catch(e){if(!gone)showError(e)}
-  finally{sending.value=false;acting.value=false;schedule()}
+    if(action==='send'&&result.stop!=='unknown'){
+      updateDraft('')
+      attached.value.clear()
+      await nextTick(follow)
+    }
+  }catch(e){
+    if(!gone){
+      showError(e)
+      if(action==='cancel')requireCheck(view.id,error.value+' 停止结果待核对。')
+      else if(!error.value.includes('未发送'))requireCheck(view.id,error.value+' 发送结果待核对，草稿已保留。')
+      forceRefresh=true
+    }
+  }finally{
+    sending.value=false
+    acting.value=false
+    queueRead()
+    schedule()
+  }
 }
 async function disconnect(){
   if(unavailable.value)return
@@ -311,18 +540,19 @@ async function disconnect(){
     if(gone)return
     await props.api(base,{action:'disconnect',epoch:epoch.value})
     if(gone)return
-    history.value=newHistory()
-    list.value=[];epoch.value='';current.value=undefined;error.value='';stopped.value=true;drawer.value=true
+    clearCurrent()
+    list.value=[];epoch.value='';error.value='';syncing.value='';stopped.value=true
     localSet('mobidesk:active:'+props.scope,'codex')
   }catch(e){if(!gone)showError(e)}
   finally{acting.value=false;schedule()}
 }
-function pollList(){
-  if(desktop.value&&drawer.value&&!document.hidden&&!error.value&&epoch.value&&!gone&&!more.value)void connect(false,true)
+function openList(){remember();chrome.reveal();drawer.value=true;void refresh(true)}
+async function back(){drawer.value=false;await restore();void refresh(true)}
+function resume(){void refresh(true)}
+function visibleAgain(){
+  if(document.hidden)remember()
+  else resume()
 }
-function openList(){remember();chrome.reveal();drawer.value=true;pollList()}
-function back(){drawer.value=false;void restore();void refresh()}
-function visibleAgain(){if(document.hidden)remember();else if(drawer.value&&desktop.value)pollList();else void refresh()}
 onMounted(()=>{
   fitViewport()
   window.visualViewport?.addEventListener('resize',fitViewport)
@@ -330,10 +560,11 @@ onMounted(()=>{
   window.addEventListener('pagehide',remember)
   document.addEventListener('visibilitychange',visibleAgain)
   void connect()
-  listTimer=window.setInterval(pollList,5000)
+  window.addEventListener('online',resume)
 })
 onBeforeUnmount(()=>{
-  remember();gone=true;serial++;clearTimeout(timer);clearInterval(listTimer)
+  remember();gone=true;serial++;clearTimeout(timer);cancelAnimationFrame(frame)
+  window.removeEventListener('online',resume)
   window.visualViewport?.removeEventListener('resize',fitViewport)
   narrow.removeEventListener('change',resize)
   window.removeEventListener('pagehide',remember)
@@ -358,6 +589,7 @@ onBeforeUnmount(()=>{
       <nav aria-label="平台会话">
         <p v-if="connecting" role="status"><LoaderCircle class="spinning" :size="16"/> 正在连接 {{ names[name] }}</p>
         <p v-else-if="error" role="alert">{{ error }}</p>
+        <p v-else-if="syncing" role="status">{{ syncing }} 正在重新核对…</p>
         <p v-else-if="stopped">已断开，刷新列表可重新连接。</p>
         <p v-else-if="!list.length">暂无可恢复会话，可新建会话。</p>
         <section v-for="group in groups" :key="group.key">
@@ -368,11 +600,15 @@ onBeforeUnmount(()=>{
           </button>
           <button v-for="row in group.rows" :key="row.id" :aria-current="current?.id===row.id?'true':undefined"
             :disabled="unavailable" class="ext-row" @click="enter(row.id)">
-            <strong :title="row.title">{{ row.title || '未命名会话' }}</strong>
+            <strong :title="row.title">
+              <LoaderCircle v-if="row.running" class="spinning" :size="15" aria-hidden="true"/>
+              <span v-else-if="row.unreadReply" class="unread-dot" role="img" aria-label="未读回复"></span>
+              {{ row.title || '未命名会话' }}
+            </strong>
             <small v-if="row.running || row.pinned || row.updatedAt || (name==='hermes' && row.project)">
               <span v-if="row.running" class="running-dot">执行中</span>
               <span v-if="row.pinned">已置顶</span>
-              <span v-if="name==='hermes' && row.project" class="ext-row-project" :title="row.project">{{ row.project }}</span>
+              <span v-if="!group.key && row.project" class="ext-row-project" :title="row.project">{{ row.project }}</span>
               <time v-if="row.updatedAt">{{ localDate(row.updatedAt) }}</time>
             </small>
           </button>
@@ -381,7 +617,11 @@ onBeforeUnmount(()=>{
         </section>
         <button v-if="more && epoch" :disabled="unavailable" @click="connect(true)">更多会话</button>
       </nav>
-      <button v-if="epoch" class="ext-disconnect" :disabled="unavailable || (!desktop&&list.some(row=>row.running))" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
+      <div class="external-bar">
+        <QuickSwitch v-if="!small || drawer" :items="orderedRows" :current="current?.id||''" :storage="prefix+'quick'"
+          :ready="!!epoch" :disabled="acting" @select="enter" />
+        <button v-if="epoch" class="ext-disconnect" :disabled="unavailable || (!desktop&&list.some(row=>row.running))" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
+      </div>
     </aside>
     <main v-show="!small || !drawer" class="external-main" :aria-label="names[name]">
       <header ref="header" :inert="immersive" class="external-bar">
@@ -394,7 +634,7 @@ onBeforeUnmount(()=>{
           </button>
         </div>
         <button v-if="!latest" aria-label="最新消息" @click="follow"><ArrowDown :size="17"/></button>
-        <button aria-label="刷新正文" :disabled="unavailable" @click="refresh"><RefreshCw :size="16"/></button>
+        <button aria-label="刷新正文" :disabled="unavailable" @click="refresh(true)"><RefreshCw :size="16"/></button>
       </header>
       <div ref="timeline" class="ext-timeline" @scroll.passive="onScroll"
         @touchstart.passive="chrome.onTouchStart" @touchmove.passive="chrome.onTouchMove"
@@ -423,10 +663,11 @@ onBeforeUnmount(()=>{
               <MessageBody v-else :text="m.text" :compact="m.role==='user' && name!=='hermes'" :class="{'phone-user-bubble':m.role==='user'}" />
             </article>
             <article v-if="sending" class="phone-message phone-message--user" aria-label="你">
-              <MessageBody :text="draft" :compact="name!=='hermes'" class="phone-user-bubble" />
+              <MessageBody v-if="draft.trim()" :text="draft" :compact="name!=='hermes'" class="phone-user-bubble" />
+              <p v-for="(file,i) in files" :key="i" class="sending-file">{{ file.name }}</p>
             </article>
             <div v-if="current.running" class="progress" role="status">
-              <div class="phase"><LoaderCircle class="spinning" :size="15"/>{{ current.phase }}<span v-if="current.tools">工具调用 {{ current.tools }} 次</span></div>
+              <div class="phase"><LoaderCircle class="spinning" :size="15"/>{{ current.phase || '执行中' }}<span v-if="current.tools">工具调用 {{ current.tools }} 次</span></div>
               <div v-for="(tool,i) in current.activity?.slice(-4)" :key="i" class="tool">
                 {{ tool.name }}<span>{{ tool.state==='running'?'执行中':tool.state==='failed'?'未成功':'已完成' }}</span>
               </div>
@@ -438,15 +679,23 @@ onBeforeUnmount(()=>{
       </div>
       <footer ref="footer" :inert="immersive">
         <p v-if="error" role="alert">{{ error }}<button v-if="current" type="button" :disabled="unavailable" @click="enter(current.id)">重新核对</button><button v-else @click="openList"><ChevronLeft :size="16"/>返回列表</button></p>
-        <p v-else-if="current?.stop==='unknown'" role="status">发送结果待核对，草稿已保留。<button type="button" :disabled="unavailable" @click="enter(current.id)">重新核对</button></p>
+        <p v-else-if="pendingCheck && current" role="alert">{{ pendingCheck }}<button type="button" :disabled="unavailable" @click="enter(current.id,false,true)">重新核对</button></p>
+        <p v-else-if="syncing" role="status">{{ syncing }} 正在重新核对…</p>
+        <p v-if="missingFiles" role="alert">未发送的附件已丢失，请重新选择。<button type="button" :disabled="acting" @click="clearMissingFiles">仅保留正文</button></p>
+        <p v-if="current?.running&&!current.runId&&!pendingStop&&current.phase!=='正在停止'" role="status">仅跟踪，请在原端停止</p>
         <form v-if="current" @submit.prevent="act('send')">
-          <QuickSwitch v-if="small" :items="list" :current="current.id" :storage="prefix+'quick'"
-            :ready="!!epoch" :disabled="unavailable" @select="enter" />
-          <textarea :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
-            :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="2" maxlength="60000"></textarea>
-          <button v-if="current.running&&current.runId" type="button" :disabled="unavailable" aria-label="停止当前轮次" @click="act('cancel')"><Square :size="16"/></button>
-          <span v-else-if="current.running" class="watching">同步中</span>
-          <button v-else type="submit" :disabled="unavailable||!!error||!draft.trim()||current.stop==='unknown'" aria-label="发送"><LoaderCircle v-if="sending" class="spinning" :size="19"/><ArrowUp v-else :size="17"/></button>
+          <OwnerAttachments :key="epoch+':'+current.id" :draft="attached" :thread-id="current.id" :direct="canAttach" :disabled="acting">
+            <QuickSwitch v-if="small && !drawer" :items="orderedRows" :current="current.id" :storage="prefix+'quick'"
+              :ready="!!epoch" :disabled="unavailable" @select="enter" />
+            <textarea :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
+              :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="2" maxlength="60000"></textarea>
+            <button v-if="current.running&&current.runId" type="button" :disabled="unavailable||!!pendingStop||!!error||!!syncing||!!pendingCheck"
+              :aria-label="pendingStop?'正在停止':'停止当前轮次'" @click="act('cancel')">
+              <LoaderCircle v-if="pendingStop" class="spinning" :size="16"/><Square v-else :size="16"/>
+            </button>
+            <span v-else-if="current.running" class="watching">{{ pendingStop||current.phase==='正在停止'?'正在停止':'仅跟踪' }}</span>
+            <button v-else type="submit" :disabled="unavailable||!!error||!!syncing||!!pendingCheck||!canSend||current.stop==='unknown'" aria-label="发送"><LoaderCircle v-if="sending" class="spinning" :size="19"/><ArrowUp v-else :size="17"/></button>
+          </OwnerAttachments>
         </form>
       </footer>
     </main>
@@ -466,6 +715,9 @@ onBeforeUnmount(()=>{
 .external nav, .ext-timeline { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .external .ext-row { width: 100%; align-items: flex-start; gap: 4px; flex-direction: column; text-align: left; padding-block: 11px; }
 .ext-row > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.ext-row strong svg,.unread-dot { display:inline-block; vertical-align:middle; margin-right:5px; color:var(--green); }
+.unread-dot { width:8px; height:8px; border-radius:50%; background:var(--green); }
+.sending-file { overflow-wrap:anywhere; }
 .ext-row small { display:flex; align-items:center; gap:6px; font-size:12px; }
 .ext-row small > * { flex-shrink:0; }
 .ext-row .ext-row-project { flex-shrink:1; overflow:hidden; text-overflow:ellipsis; }
@@ -496,8 +748,10 @@ onBeforeUnmount(()=>{
 .ext-timeline { overflow-anchor: none; }
 .external form { max-width: 760px; margin: 0 auto; display: flex; align-items: end; gap: 6px; border: 1px solid var(--edge); border-radius: 24px; padding: 7px; }
 .external textarea { min-width: 0; flex: 1; color: inherit; resize: none; background: transparent; border: none; outline: none; padding: 6px 9px; font: inherit; font-size: 16px; line-height: 1.45; }
-.external form button:not(.quick-trigger) { position: relative; border-radius: 9px; background: var(--green); color: var(--base); width: 32px; min-height: 32px; padding: 0; margin-block: 5px; }
-.external form button:not(.quick-trigger)::after { content: ""; position: absolute; inset: -6px -4px; }
+.external form :deep(.owner-attachments) { width:100%; min-width:0; }
+.external form :deep(.owner-input) { align-items:end; }
+.external form button[type=submit],.external form button[aria-label="停止当前轮次"],.external form button[aria-label="正在停止"] { position: relative; border-radius: 9px; background: var(--green); color: var(--base); width: 32px; min-height: 32px; padding: 0; margin-block: 5px; }
+.external form button[type=submit]::after,.external form button[aria-label="停止当前轮次"]::after { content: ""; position: absolute; inset: -6px -4px; }
 .external form :deep(.quick-trigger) { flex: 0 0 40px; padding: 0; color: var(--green); }
 @media(max-width:700px){
   .external { grid-template-columns: minmax(0,1fr); }

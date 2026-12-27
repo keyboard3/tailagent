@@ -1,3 +1,6 @@
+import {createUploadStore} from './uploads.mjs'
+import {peerText} from './attachment-text.mjs'
+import {preparePlatformInput} from './platform-upload.mjs'
 import {createHash,randomUUID} from 'node:crypto'
 import {isAbsolute,basename,join} from 'node:path'
 import {homedir} from 'node:os'
@@ -13,7 +16,7 @@ const key=(...values)=>createHash('sha256').update(JSON.stringify(values)).diges
 const valid=value=>typeof value==='string'&&value.length>0&&value.length<=1024&&!/[\x00-\x1f]/.test(value)
 const root=localPath('workspaces')
 const summary=s=>({id:s.id,title:s.title,project:basename(s.cwd),projectKey:key('project',s.cwd),
-  updatedAt:s.updatedAt,running:!!s.run})
+  updatedAt:s.updatedAt,running:!!s.run,unreadReply:s.unreadReply})
 const publicPhases=new Set(['正在处理','正在思考','正在回答','正在使用工具','正在停止','等待在 Hermes 中确认',
   '正在运行命令','正在搜索网页','正在读取文件','正在编辑文件','正在搜索文件','正在委派任务','正在查看图片','正在调用工具'])
 function rememberDesktopActivity(p,id,{revision,running,phase,tools}){
@@ -38,7 +41,8 @@ function enrich(row,metadata){
   if(Number.isFinite(metadata?.updatedAt))row.updatedAt=metadata.updatedAt
 }
 const snapshot=s=>({...summary(s),messages:s.messages,revision:s.revision,notice:s.notice,
-  phase:s.run?s.phase:'',tools:s.tools.size,partial:s.partial,stop:s.stop,runId:s.runId})
+  phase:s.run?s.phase:'',tools:s.tools.size,activity:[...s.tools.values()].slice(-12),
+  partial:s.partial,stop:s.stop,runId:s.cancelling?undefined:s.runId})
 function append(s,role,text){
   if(typeof text!=='string'||!text)return
   const last=s.messages.at(-1)
@@ -58,23 +62,35 @@ function update(s,u){
       if(s.replaying&&u.content?.type==='text')append(s,'user',u.content.text)
       break
     case 'agent_message_chunk':
-      if(u.content?.type==='text')append(s,'answer',u.content.text)
+      if(u.content?.type==='text'){
+        append(s,'answer',u.content.text)
+        if(s.run&&u.content.text?.trim())s.answer=s.messages.at(-1)
+      }
       s.phase='正在回答';break
     case 'agent_thought_chunk':s.phase='正在思考';break
     case 'tool_call':
     case 'tool_call_update':
-      if(valid(u.toolCallId)&&s.tools.size<4096)s.tools.add(u.toolCallId)
-      s.phase=['completed','failed'].includes(u.status)?'正在处理':'正在使用工具'
+      if(!s.run||!valid(u.toolCallId))return
+      const tool=s.tools.get(u.toolCallId)
+      if((tool&&tool.state!=='running')||(!tool&&s.tools.size>=4096))return
+      // Interim text before a tool is not a final answer.
+      s.answer=undefined
+      s.separate=true
+      const state=u.status==='completed'?'done':['failed','cancelled','canceled'].includes(u.status)?'failed':'running'
+      // Provider titles, input and output may contain private content.
+      s.tools.set(u.toolCallId,{name:'调用工具',state})
+      s.phase=[...s.tools.values()].some(t=>t.state==='running')?'正在使用工具':'正在处理'
       break
     case 'session_info_update':
       if(valid(u.title))s.title=u.title.slice(0,120)
       break
     default:return
   }
+  if(s.cancelling)s.phase=s.cancelling==='unknown'?'停止结果待核对':'正在停止'
   s.revision++
 }
 
-export function createPlatforms({discover=discoverPlatforms,makeClient=createOwnerClient,makeHistory=createDeepSeekHistory,workspace=root,home=homedir()}={}){
+export function createPlatforms({discover=discoverPlatforms,makeClient=createOwnerClient,makeHistory=createDeepSeekHistory,workspace=root,home=homedir(),uploadStore=createUploadStore()}={}){
   const instances=new Map()
   let closed=false,config,discovery,expires=0
   async function installed(force){
@@ -82,10 +98,10 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     discovery??=discover().then(found=>{config=found;expires=Date.now()+30000;return found}).finally(()=>{discovery=undefined})
     return discovery
   }
-  async function connect(name,entry){
+  async function connect(name,entry,scope){
     const cwd=join(workspace,name)
     await mkdir(cwd,{recursive:true,mode:0o700})
-    const p={cwd,name,rows:new Map(),sessions:new Map(),previews:new Map(),activity:new Map(),revision:0,epoch:randomUUID()}
+    const p={cwd,name,scope,rows:new Map(),sessions:new Map(),previews:new Map(),activity:new Map(),revision:0,epoch:randomUUID()}
     if(name==='hermes'&&entry.desktop){
       const bridge=makeClient({...entry.desktop,cwd,
         onEvent(method,state){
@@ -119,7 +135,11 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         // No file or terminal capabilities and no implicit permission grants.
         if(method!=='session/request_permission')return
         const s=p.sessions.get(data?.sessionId)
-        if(s){s.notice='本次工具请求未授权，请在原平台处理。';s.revision++}
+        if(s){
+          s.notice='本次工具请求未授权，请在原平台处理。'
+          if(s.run&&!s.cancelling)s.phase='工具请求未授权'
+          s.revision++
+        }
         return {outcome:{outcome:'cancelled'}}
       },
       onExit(){p.dead=true}
@@ -129,6 +149,12 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       const hello=await client.start()
       if(hello?.protocolVersion!==1)fail('平台协议版本不兼容。')
       const caps=hello.agentCapabilities??{}
+      // An absent ACP image flag defaults to false. Malformed declarations
+      // must not cause a local path to be sent instead of native image data.
+      const {promptCapabilities:prompts={}}=caps
+      if(prompts&&typeof prompts==='object'&&!Array.isArray(prompts)){
+        p.image=prompts.image===undefined?false:prompts.image
+      }
       p.replay=caps.loadSession===true
       p.canList=!!caps.sessionCapabilities?.list
       p.canResume=!!caps.sessionCapabilities?.resume
@@ -145,36 +171,97 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     return {id,sessionId:raw.sessionId,cwd:raw.cwd,title:valid(raw.title)?raw.title.slice(0,120):
       (basename(raw.cwd)||'会话')+' · '+id.slice(0,6)}
   }
-  function trackAdmission(s,state){
+  function visibleAnswer(state){
+    return Array.isArray(state.messages)&&state.messages.some(m=>m.role==='answer'&&typeof m.text==='string'&&m.text.trim())
+  }
+  function trackAdmission(p,s,state,submitted=false){
+    const canonical=state.canonicalSessionId??state.sessionId
+    if(s.canonical!==canonical)fail('会话已变化，请重新打开。')
     s.run=!!(state.running&&state.owned)
     const admission=s.run&&valid(state.admission)?state.admission:undefined
-    if(!admission||admission!==s.admission)s.runId=admission?randomUUID():undefined
+    if(!admission||admission!==s.admission){
+      s.runId=admission?randomUUID():undefined
+      s.cancelling=false
+    }
     s.admission=admission
+    if(s.unknown&&s.run&&state.unconfirmed===false)s.unknown=false
+    if(state.unconfirmed)s.unknown=true
+    // Only the gateway's current turn can be tied to a visible transcript.
+    if(s.unreadReply&&(submitted||(!s.unknown&&Array.isArray(state.messages)&&
+       (s.unreadAdmission!==state.completedAdmission||!visibleAnswer(state))))){
+      s.unreadReply=undefined
+      s.unreadAdmission=undefined
+    }
+    if(submitted){
+      const receipt=state.submittedAdmission??admission
+      s.pendingReply=valid(receipt)&&!s.unknown?receipt:undefined
+    }
+    if(s.unknown||state.stop||(admission&&s.pendingReply!==admission))
+      s.pendingReply=undefined
+    if(s.pendingReply&&s.pendingReply===state.completedAdmission&&!s.run&&visibleAnswer(state)){
+      s.unreadReply=randomUUID()
+      s.unreadAdmission=s.pendingReply
+      s.pendingReply=undefined
+    }
+    // A terminal receipt may arrive before its transcript. Stop polling if
+    // no matching evidence appears after the run has ended.
+    if(s.run||!s.pendingReply)s.finishedAt=undefined
+    else{
+      s.finishedAt??=Date.now()
+      if(state.terminalAdmission===s.pendingReply||Date.now()-s.finishedAt>=60000)
+        s.pendingReply=undefined
+    }
+    s.revision=state.revision
+    for(const [id,session] of p.sessions){
+      if(session===s&&p.rows.has(id)){
+        rememberDesktopActivity(p,id,state)
+        p.rows.get(id).running=p.activity.get(id)?.running??state.running
+      }
+    }
+  }
+  function listing(p){
+    const base={epoch:p.epoch,more:!!p.cursor}
+    if(p.desktop)return {...base,replay:true,desktop:true,
+      rows:[...p.rows.values()].map(({sessionId,...row})=>({...row,unreadReply:p.sessions.get(row.id)?.unreadReply}))}
+    return {...base,replay:p.replay,rows:[...p.rows.values()].map(summary),fallback:p.fallback}
+  }
+  function catalog(p,page,more){
+    const rows=more?new Map(p.rows):new Map()
+    for(const {sessionId,title,project,projectKey,running,pinned,ts} of page.rows){
+      if(!valid(sessionId))continue
+      const id=key(p.name,'gateway',sessionId)
+      rows.set(id,{id,sessionId,title,project,projectKey,running,pinned,updatedAt:ts})
+    }
+    for(const [id,s] of p.sessions){
+      if(!rows.has(id)&&p.rows.has(id)&&(s.created||s.run||s.pendingReply||s.unreadReply||page.cursor))
+        rows.set(id,p.rows.get(id))
+      if(rows.has(id)){
+        if(s.row.id===id)s.row=rows.get(id)
+        if(s.run)rows.get(id).running=true
+      }
+    }
+    p.rows=rows
+    p.cursor=page.cursor
+    p.paged=more
+    p.catalogAt=Date.now()
+  }
+  async function reconcile(p,s,isCurrent){
+    const state=await p.client.request('read',{sid:s.row.sessionId})
+    if((isCurrent&&!isCurrent())||state.sessionId!==s.row.sessionId||state.unchanged)return
+    trackAdmission(p,s,state)
+    s.refresh=true
   }
   async function list(p,more){
     if(p.desktop){
+      if(more&&!p.cursor)return listing(p)
       const page=p.firstPage??await p.client.request('catalog',{cursor:more?p.cursor:undefined})
       p.firstPage=undefined
-      const rows=new Map()
-      for(const {sessionId,title,project,projectKey,running,pinned,ts} of page.rows){
-        if(!valid(sessionId))continue
-        const id=key(p.name,'gateway',sessionId)
-        rows.set(id,{id,sessionId,title,project,projectKey,running,pinned,updatedAt:ts})
+      catalog(p,page,more)
+      const active=new Set(page.rows.filter(row=>row.running).map(row=>row.sessionId))
+      for(const s of new Set(p.sessions.values())){
+        if((s.run||s.pendingReply)&&!active.has(s.row.sessionId))await reconcile(p,s)
       }
-      for(const [id,s] of p.sessions){
-        if(s.run&&!rows.get(id)?.running){
-          const state=await p.client.request('read',{sid:s.row.sessionId})
-          trackAdmission(s,state)
-          s.row.running=state.running
-          rememberDesktopActivity(p,id,state)
-          if(rows.has(id))rows.get(id).running=state.running
-        }
-        if(!rows.has(id)&&(s.created||s.run||page.cursor))rows.set(id,s.row)
-        if(rows.has(id))s.row=rows.get(id)
-      }
-      p.rows=rows;p.cursor=page.cursor
-      return {epoch:p.epoch,replay:true,desktop:true,more:!!p.cursor,
-        rows:[...rows.values()].map(({sessionId,...row})=>row)}
+      return listing(p)
     }
     const rows=more?new Map(p.rows):new Map()
     if(p.canList&&(!more||p.cursor)){
@@ -195,15 +282,46 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     for(const id of p.previews.keys())if(!rows.has(id))p.previews.delete(id)
     for(const s of p.sessions.values())rows.set(s.id,s)
     p.rows=rows
-    return {epoch:p.epoch,replay:p.replay,more:!!p.cursor,rows:[...rows.values()].map(summary),fallback:p.fallback}
+    return listing(p)
   }
-  async function desktopView(p,id,version,data){
+  function refresh(slot){
+    const p=slot.p
+    if(!p.desktop||slot.busy||p.polling)return
+    // A foreground request invalidates the poll. Never reset a loaded cursor
+    // and never let a background read replace a newer submit or cancellation.
+    const version=slot.version
+    const current=()=>instances.get(p.name)===slot&&slot.p===p&&!p.dead&&!closed
+    p.polling=true
+    void (async()=>{
+      if(Date.now()-p.catalogAt>=12000){
+        p.catalogAt=Date.now()
+        const paged=p.paged||p.cursor
+        const page=await p.client.request(paged?'activity':'catalog',{})
+        if(!current()||slot.version!==version)return
+        if(paged){
+          for(const {sessionId,running} of page.rows){
+            const id=key(p.name,'gateway',sessionId)
+            const row=p.rows.get(id)
+            if(row&&typeof running==='boolean'&&!p.sessions.get(id)?.run)row.running=running
+          }
+        }else catalog(p,page,false)
+      }
+      for(const s of new Set(p.sessions.values())){
+        if(!current()||slot.busy)break
+        if(!s.run&&!s.pendingReply)continue
+        const before=s.version
+        await reconcile(p,s,()=>current()&&s.version===before).catch(()=>{})
+      }
+    })().catch(()=>{}).finally(()=>{p.polling=false})
+  }
+  async function desktopView(p,id,version,data,recheck){
     const what=data?.action??'read'
     const row=p.rows.get(id)
     if(what!=='new'&&!row)fail('请刷新 Hermes 会话列表。',404)
     let s=p.sessions.get(id)
+    if(s)s.version=(s.version??0)+1
     if(!s&&!['new','open'].includes(what))fail('请重新打开会话。')
-    if(!s&&p.sessions.size>=20)fail('已打开 20 条会话，请在手机任务结束后断开再连接。')
+    if(!s&&p.sessions.size>=20)fail('已打开 20 条会话，请在 Web 任务结束后断开再连接。')
     if(what==='older'){
       if(!valid(data.cursor))fail('请重新打开会话再加载历史。',400)
       const page=await p.client.request('older',{sid:row.sessionId,cursor:data.cursor})
@@ -212,18 +330,38 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       return {id,messages:page.messages,historyCursor:page.historyCursor,partial:page.partial}
     }
     if(what==='send'){
-      if(typeof data.text!=='string'||!data.text.trim()||data.text.length>60000)fail('请输入 1 至 60000 个字符。',400)
+      if(typeof data.text!=='string'||(!data.text.trim()&&!data.files?.length)||data.text.length>60000)fail('请输入消息或选择附件，正文最多 60000 个字符。',400)
       if(s.run||s.unknown||s.revision!==data.revision)fail('请刷新核对会话状态。')
     }
-    if(what==='cancel'&&(!s.run||!s.runId||data.runId!==s.runId))fail('只能停止本次手机提交的任务。')
+    if(what==='cancel'){
+      if(!s.run||!s.runId||s.cancelling||data.runId!==s.runId)fail('只能停止本次 Web 提交的任务。')
+      s.cancelling='unknown'
+      s.refresh=true
+    }
+    const input=what==='send'?await preparePlatformInput(p,id,data,recheck,uploadStore):undefined
+    if(what==='send'&&(s.run||p.dead||s.unknown||s.revision!==data.revision)){
+      await input.discard?.()
+      fail('会话状态已变化，未发送。')
+    }
     let result
     try{
-      result=await p.client.request(what,{sid:row?.sessionId,revision:data?.revision??Number(version),text:data?.text,
+      result=await p.client.request(what,{sid:row?.sessionId,revision:s?.refresh&&what==='read'?undefined:data?.revision??Number(version),text:input?.text,
+        ...(input?.images?.length?{images:input.images}:{}),
         expected:what==='cancel'?s.admission:undefined})
     }catch(e){
-      if(what==='send')s.unknown=true
+      if(what==='send'&&e?.dispatched===false){
+        await input.discard?.()
+        fail('Hermes 连接未就绪，未发送。')
+      }
+      if(what==='send'){
+        s.unknown=true
+        s.refresh=true
+        s.pendingReply=undefined
+      }
       throw e
     }
+    if(input&&(result.conflict||result.refusal))await input.discard?.()
+    if(what==='cancel'&&(result.conflict||result.refusal))s.cancelling=false
     if(result.conflict)fail('Hermes 状态已变化，请刷新后再操作。')
     if(result.refusal){
       const reason={
@@ -238,7 +376,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       fail((reason||'Hermes 未受理。')+' 草稿已保留，请重新核对。')
     }
     if(result.unchanged)return result
-    const {sessionId,owned,admission,unconfirmed,...view}=result
+    const {sessionId,canonicalSessionId,owned,admission,submittedAdmission,completedAdmission,terminalAdmission,unconfirmed,cancelAccepted,...view}=result
     if(what==='new'){
       if(!valid(sessionId))fail('未能确认新会话。')
       id=key(p.name,'gateway',sessionId)
@@ -246,19 +384,26 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       p.rows.set(id,{id,title:'新会话',project:'Hermes',sessionId})
     }else if(row.sessionId!==sessionId)fail('会话已变化，请重新打开。')
     if(!s){
-      s={created:what==='new',row:p.rows.get(id)}
+      const canonical=canonicalSessionId??sessionId
+      s=[...p.sessions.values()].find(existing=>existing.canonical===canonical)
+      if(s)s.version=(s.version??0)+1
+      else s={created:what==='new',row:p.rows.get(id),canonical}
       p.sessions.set(id,s)
     }
-    trackAdmission(s,result)
-    if(s.unknown&&s.run&&unconfirmed===false)s.unknown=false
-    if(unconfirmed)s.unknown=true
-    s.revision=view.revision
-    s.row.running=view.running
-    rememberDesktopActivity(p,id,view)
-    if(what==='send'&&s.created&&s.row.title==='新会话')s.row.title=data.text.trim().slice(0,55)
-    return {id,title:s.row.title,project:s.row.project,projectKey:s.row.projectKey,updatedAt:s.row.updatedAt,
-      pinned:s.row.pinned,...view,desktop:true,runId:s.runId,
-      stop:s.unknown?'unknown':view.stop,notice:s.unknown?'提交结果待核对，未自动重发。':view.waiting?'请在 Hermes 桌面端处理待确认事项。':''}
+    if(what==='cancel'&&cancelAccepted===true)s.cancelling='accepted'
+    if(what==='open'&&s.cancelling==='unknown'&&admission===s.admission&&owned&&view.running)s.cancelling=false
+    trackAdmission(p,s,result,what==='send')
+    s.refresh=false
+    if(s.cancelling)view.phase=s.cancelling==='unknown'?'停止结果待核对':'正在停止'
+    if(!view.running&&Array.isArray(view.activity))
+      view.activity=view.activity.map(tool=>tool.state==='running'?{...tool,state:'failed'}:tool)
+    if(what==='send'&&s.created&&s.row.title==='新会话')s.row.title=input.display.trim().slice(0,55)
+    const activeRow=p.rows.get(id)
+    if(!activeRow)fail('请刷新 Hermes 会话列表。',404)
+    return {id,title:activeRow.title,project:activeRow.project,projectKey:activeRow.projectKey,updatedAt:activeRow.updatedAt,
+      pinned:activeRow.pinned,...view,desktop:true,runId:s.cancelling?undefined:s.runId,
+      unreadReply:s.unreadAdmission===completedAdmission&&visibleAnswer(view)?s.unreadReply:undefined,
+      stop:s.unknown?'unknown':view.stop,notice:s.cancelling==='unknown'?'请重新打开会话核对停止结果。':s.unknown?'提交结果待核对，未自动重发。':view.waiting?'请在 Hermes 桌面端处理待确认事项。':''}
   }
   async function preview(p,row){
     const history=await p.history.read(row).catch(()=>null)
@@ -276,6 +421,11 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     if(row&&p.sessions.has(row.sessionId)){
       const loaded=p.sessions.get(row.sessionId)
       if(loaded.id!==row.id)fail('工作目录已变化，请刷新会话列表。')
+      if(loaded.run&&loaded.cancelling==='unknown'){
+        loaded.cancelling=false
+        loaded.phase='正在处理'
+        loaded.revision++
+      }
       return snapshot(loaded)
     }
     if(p.sessions.size>=20)fail('已连接 20 个会话，请在任务结束后断开平台再重新连接。')
@@ -286,7 +436,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       p.rows.set(row.id,row)
       row.created=true
     }
-    const s={...row,revision:prior?.revision??1,messages:[],tools:new Set(),length:0,
+    const s={...row,revision:prior?.revision??1,messages:[],tools:new Map(),length:0,
       partial:!row.created&&!p.replay,notice:'',replaying:!row.created}
     p.sessions.set(s.sessionId,s)
     try{
@@ -301,33 +451,71 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         p.previews.delete(row.id)
       }
       s.replaying=false;s.separate=true;s.tools.clear()
+      p.rows.set(s.id,s)
       return snapshot(s)
     }catch(e){p.sessions.delete(s.sessionId);throw e}
   }
   function checkText(data){
-    if(typeof data.text!=='string'||!data.text.trim()||data.text.length>60000)fail('请输入 1 至 60000 个字符。',400)
+    if(typeof data.text!=='string'||(!data.text.trim()&&!data.files?.length)||data.text.length>60000)fail('请输入消息或选择附件，正文最多 60000 个字符。',400)
   }
-  function send(p,s,data){
+  async function send(p,s,data,recheck){
     checkText(data)
     if(s.run||data.revision!==s.revision||s.stop==='unknown')fail('会话状态已变化，请核对后再发送。')
+    const input=await preparePlatformInput(p,s.id,data,recheck,uploadStore)
+    if(s.run||p.dead||s.revision!==data.revision||s.stop==='unknown'){
+      await input.discard?.()
+      fail('会话状态已变化，未发送。')
+    }
     s.run=true;s.runId=randomUUID();s.stop='';s.notice='';s.phase='正在处理';s.tools.clear()
-    s.separate=true;append(s,'user',data.text);s.revision++
+    s.cancelling=false;s.answer=undefined
+    s.separate=true;append(s,'user',input.display);s.revision++
     if(p.history)s.updatedAt=Math.floor(Date.now()/1000)
-    if(s.created&&s.title==='新会话')s.title=data.text.trim().slice(0,55)
-    void p.client.request('session/prompt',{sessionId:s.sessionId,prompt:[{type:'text',text:data.text}]})
+    if(s.created&&s.title==='新会话')s.title=input.display.trim().slice(0,55)
+    void p.client.request('session/prompt',{sessionId:s.sessionId,prompt:[{type:'text',text:input.text},...(input.blocks??[])]})
       .then(result=>{
         if(!result?.stopReason)throw Error()
         s.stop=result.stopReason
         if(!['end_turn','cancelled'].includes(s.stop))s.notice='本轮提前结束，请在原平台核对。'
-      }).catch(()=>{s.notice='发送结果无法确认，请在原平台核对，不会自动重发。';s.stop='unknown'})
-      .finally(()=>{s.run=false;s.revision++})
+      }).catch(async error=>{
+        if(error?.dispatched===false){
+          await input.discard?.()
+          s.notice='平台连接未就绪，未发送。'
+          s.stop='not_sent'
+        }else{
+          s.notice='发送结果无法确认，请在原平台核对，不会自动重发。'
+          s.stop='unknown'
+        }
+      })
+      .finally(()=>{
+        if(s.stop==='end_turn'&&!s.cancelling&&s.answer?.text.trim()&&s.messages.includes(s.answer))
+          s.unreadReply=randomUUID()
+        s.answer=undefined
+        for(const tool of s.tools.values()){
+          if(tool.state==='running')tool.state='failed'
+        }
+        s.run=false;s.runId=undefined;s.revision++
+      })
     return snapshot(s)
   }
-  async function request(path,data,principal){
+  async function request(path,data,principal,recheck){
+    const result=await dispatch(path,data,principal,recheck)
+    if(result?.id&&Array.isArray(result.messages)){
+      if(data?.action!=='older')result.attachments=true
+      // Project only the browser copy. Replayed text and history signatures
+      // must retain their original values for the next revision check.
+      result.messages=result.messages.map(m=>m.role==='user'&&typeof m.text==='string'
+        ?{...m,text:peerText(m.text)}:m)
+    }
+    return result
+  }
+  async function dispatch(path,data,principal,recheck){
     if(closed)fail('平台连接正在关闭。')
     const scope=key('platforms',home,principal)
+    // Device overviews are cache-only. Only an attached workspace polls the live list.
+    const poll=data===undefined&&/^[/]platforms[/](hermes|deepseek)[/]activity$/.test(path)
+    if(poll)path=path.slice(0,-'/activity'.length)
     const match=/^[/]platforms[/](hermes|deepseek)(?:[/]([A-Za-z0-9_-]{43})(?:[/](\d+))?)?$/.exec(path)
-    if(data===undefined&&match&&!match[2]){
+    if(!poll&&data===undefined&&match&&!match[2]){
       const slot=instances.get(match[1])
       const p=slot?.scope===scope?slot.p:undefined
       if(!p||p.dead)return {connected:false,scope,rows:[]}
@@ -338,28 +526,33 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     if(!match||!found[match[1]])fail('未发现该平台。',404)
     const [,name,id,version]=match
     const action=data?.action
+    if(data?.files!==undefined&&(action!=='send'||!id||version!==undefined))fail('附件只能随消息发送。',400)
     let slot=instances.get(name)
     if(!slot&&action==='connect'){
-      slot={scope,busy:false}
+      slot={scope,busy:false,version:0}
       instances.set(name,slot)
     }
     if(!slot)fail('请重新连接当前平台。',403)
     if(slot.scope!==scope)fail('该平台已在另一设备上连接，请先在原设备断开。',403)
+    if(poll){
+      if(!slot.p||slot.p.dead)fail('平台连接已断开，请重新连接。',503)
+      refresh(slot)
+      return listing(slot.p)
+    }
     if(slot.busy)fail('上一项操作仍在进行。')
+    // A detail GET immediately follows each list poll. Only mutations invalidate
+    // the pending catalog, otherwise a slow gateway never updates other rows.
+    if(data!==undefined)slot.version++
     slot.busy=true
     try{
       if(action==='connect'&&(!slot.p||slot.p.dead)){
-        slot.p=await connect(name,found[name])
+        slot.p=await connect(name,found[name],scope)
       }
       const p=slot.p
       if(!p||p.dead)fail('平台连接已断开，请重新连接。',503)
       if(action==='connect'){
         // A jump from the live overview can target a later page. Keep its membership and cursor.
-        if(typeof data.target==='string'&&p.rows.has(data.target)){
-          const rows=[...p.rows.values()].map(row=>p.desktop?
-            (({sessionId,...visible})=>visible)(row):summary(row))
-          return {epoch:p.epoch,replay:p.desktop||p.replay,desktop:!!p.desktop,more:!!p.cursor,rows,fallback:p.fallback}
-        }
+        if(typeof data.target==='string'&&p.rows.has(data.target))return listing(p)
         try{return await list(p,false)}catch(error){
           if(!p.sessions.size){
             instances.delete(name)
@@ -370,6 +563,16 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       }
       if(data!==undefined&&data.epoch!==p.epoch)fail('连接已更新，请刷新后再操作。')
       if(data!==undefined&&typeof data.action!=='string')fail('缺少操作名称。',400)
+      if(action==='read'){
+        if(!id||version!==undefined||!valid(data.reply))fail('缺少回复标识。',400)
+        const s=p.desktop?p.sessions.get(id):p.sessions.get(p.rows.get(id)?.sessionId)
+        if(s&&s.unreadReply===data.reply){
+          s.unreadReply=undefined
+          if(p.desktop){s.refresh=true;s.unreadAdmission=undefined}
+          else s.revision++
+        }
+        return {ok:true}
+      }
       if(action==='more')return await list(p,true)
       if(action==='disconnect'){
         if([...p.sessions.values()].some(s=>s.run))fail('仍有任务在执行。')
@@ -380,7 +583,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       if(p.desktop){
         if(data!==undefined&&(!['new','open','older','send','cancel'].includes(action)||(action==='new')!==!id||version!==undefined))
           fail('当前操作不可用。',400)
-        return await desktopView(p,id,version,data)
+        return await desktopView(p,id,version,data,recheck)
       }
       if(action==='new')return await open(p)
       const row=p.rows.get(id)
@@ -403,10 +606,18 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       const s=p.sessions.get(row.sessionId)
       if(!s||s.id!==id||s.replaying)fail('请重新打开会话。')
       if(!data)return String(s.revision)===version?{unchanged:true}:snapshot(s)
-      if(action==='send')return send(p,s,data)
-      if(action==='cancel'&&s.run&&data.runId===s.runId){
-        await p.client.cancelSession(s.sessionId)
-        if(s.run){s.phase='正在停止';s.revision++}
+      if(action==='send')return await send(p,s,data,recheck)
+      if(action==='cancel'&&s.run&&!s.cancelling&&data.runId===s.runId){
+        s.cancelling=true;s.phase='正在停止';s.revision++
+        try{await p.client.cancelSession(s.sessionId)}
+        catch(e){
+          if(s.run){
+            s.cancelling='unknown'
+            s.phase='停止结果待核对'
+            s.revision++
+          }
+          throw e
+        }
         return snapshot(s)
       }
       fail('当前操作不可用。',400)

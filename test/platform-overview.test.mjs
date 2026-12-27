@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {Readable} from 'node:stream'
 import {createPlatforms as createRelayPlatforms} from '../src/platforms.mjs'
 import {createPlatforms as createCompanionPlatforms} from '../platform-companion/src/platforms.mjs'
 import {createCompanion} from '../platform-companion/src/server.mjs'
@@ -11,7 +12,10 @@ test('companion routes authenticated platform overview GETs without an HTTP body
   const host='desktop.example.ts.net:10444'
   const calls=[]
   const {server}=createCompanion({host,identify:async()=>({key:'owner'}),platforms:{
-    async request(...args){calls.push(args);return {connected:false,scope:'scope',rows:[]}}
+    async request(...args){
+      calls.push(args)
+      return args[0].endsWith('/activity')?{epoch:'epoch',rows:[]}:{connected:false,scope:'scope',rows:[]}
+    }
   }})
   const [handle]=server.listeners('request')
   const url='/api/platforms/hermes'
@@ -20,13 +24,21 @@ test('companion routes authenticated platform overview GETs without an HTTP body
     writeHead(status){this.status=status},
     end(body){this.body=JSON.parse(body)}
   }
-  await handle({method:'GET',url,headers:{host},headersDistinct:{host:[host]}},response)
-  assert.equal(response.status,403)
-  assert.deepEqual(calls,[])
-  await handle({method:'GET',url,headers:{host,'x-mobile-request':'1'},headersDistinct:{host:[host]}},response)
-  assert.equal(response.status,200)
-  assert.deepEqual(response.body,{connected:false,scope:'scope',rows:[]})
-  assert.deepEqual(calls,[['/platforms/hermes',undefined,'owner']])
+  const headers={host,'x-mobile-request':'1'}
+  const headersDistinct={host:[host]}
+  for(const path of [url,url+'/activity']){
+    await handle({method:'GET',url:path,headers:{host},headersDistinct},response)
+    assert.equal(response.status,403)
+    await handle({method:'GET',url:path,headers,headersDistinct},response)
+    assert.equal(response.status,200)
+    assert.deepEqual(response.body,path===url?{connected:false,scope:'scope',rows:[]}:{epoch:'epoch',rows:[]})
+  }
+  const post=Object.assign(Readable.from([Buffer.from('{"action":"connect"}')]),{
+    method:'POST',url:url+'/activity',headers:{...headers,origin:'https://'+host,'content-type':'application/json'},headersDistinct
+  })
+  await handle(post,response)
+  assert.ok(response.status>=400)
+  assert.deepEqual(calls.map(args=>args.slice(0,3)),[['/platforms/hermes',undefined,'owner'],['/platforms/hermes/activity',undefined,'owner']])
 })
 
 for(const [label,createPlatforms] of [['relay',createRelayPlatforms],['companion',createCompanionPlatforms]]){
@@ -79,6 +91,11 @@ for(const [label,createPlatforms] of [['relay',createRelayPlatforms],['companion
     assert.deepEqual(foreign,{connected:false,scope:foreign.scope,rows:[]})
     assert.notEqual(foreign.scope,disconnected.scope)
     assert.deepEqual(calls,['discover','start',['session/list',undefined],'metadata'])
+    await assert.rejects(platforms.request(path+'/activity',undefined,'someone else'),{statusCode:403})
+    const poll=()=>platforms.request(path+'/activity',undefined,'owner')
+    const live=await poll()
+    assert.equal(live.epoch,epoch)
+    assert.equal(live.more,true)
 
     const paged=await request({action:'more',epoch})
     assert.equal(paged.rows.length,2)
@@ -93,6 +110,7 @@ for(const [label,createPlatforms] of [['relay',createRelayPlatforms],['companion
     await platforms.request(sessionPath,{action:'send',epoch,revision:opened.revision,text:'private request'},'owner')
     const count=calls.length
     const running=JSON.parse(JSON.stringify(await request()))
+    assert.equal((await poll()).rows.find(row=>row.id===id).running,true)
     assert.equal(running.rows.length,2)
     const {updatedAt,...activity}=running.rows.find(row=>row.id===id)
     assert.ok(Number.isFinite(updatedAt)&&updatedAt>42)
@@ -103,6 +121,7 @@ for(const [label,createPlatforms] of [['relay',createRelayPlatforms],['companion
     complete({stopReason:'end_turn'})
     await new Promise(resolve=>setImmediate(resolve))
     assert.equal((await request()).rows.find(row=>row.id===id).running,false)
+    assert.equal((await poll()).rows.find(row=>row.id===id).running,false)
     exit()
     assert.deepEqual(await request(),disconnected)
     assert.equal(calls.length,count)

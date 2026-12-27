@@ -75,7 +75,7 @@ test('two relays: no manual challenge, browser binding, read-only projection and
   for(const path of ['/take','/release','/threads/'+thread,'/threads/'+thread+'/read','/projects','/claim','/unpair']){
     assert.equal((await via(path,{action:'send',automatic:true,generation:mac.generation})).code,403)
   }
-  for(const path of ['/account','/platforms','/models','/projects'])assert.equal((await via(path)).code,403)
+  for(const path of ['/account','/platforms','/platforms/hermes/activity','/models','/projects'])assert.equal((await via(path)).code,403)
   assert.deepEqual(mac.actions,[])
   advance(12*3600_000)
   assert.equal((await via('/status')).code,403)
@@ -202,6 +202,12 @@ test('two relays: independent control, model, actions, live events and revocatio
   assert.deepEqual((await via('/platforms')).data.installed,['hermes'])
   assert.deepEqual((await via('/platforms/hermes')).data,{unchanged:true})
   assert.equal((await via('/platforms/hermes',{action:'connect'})).data.rows[0].title,'MacBook Hermes')
+  const activity='/platforms/hermes/activity'
+  const polled=await via(activity)
+  assert.equal(polled.code,200)
+  assert.deepEqual(polled.data,{unchanged:true})
+  assert.equal((await via(activity,{action:'connect'})).code,403)
+  assert.equal((await via(activity,undefined,{'X-Owner-Generation':'old'})).code,409)
   for(const op of ['claim','unpair','code','pair','devices/start'])assert.equal((await via('/'+op,{})).code,403)
   const path='/threads/'+thread
   assert.equal((await via(path,{action:'send'},{'X-Owner-Generation':'old'})).code,409)
@@ -217,6 +223,7 @@ test('two relays: independent control, model, actions, live events and revocatio
   assert.equal((await mac.call('/devices/forget',{id:win.id})).code,200)
   await ended
   assert.equal((await via(path,{action:'send'})).code,403)
+  assert.equal((await via(activity)).code,403)
   assert.equal(mac.cookie,ticket)
   assert.equal((await mac.sync()).paired,true)
   assert.equal((await win.sync()).mode,'phone')

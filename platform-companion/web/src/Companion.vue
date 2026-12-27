@@ -18,10 +18,17 @@ const options=[
   {name:'deepseek',icon:Waves,hint:'恢复上下文，继续对话',accent:'blue'},
 ] as const
 async function api(path:string,body?:Record<string,unknown>){
+  let form:FormData|undefined
+  if(body && Array.isArray(body.files) && body.files.length){
+    const {files,...payload}=body
+    form=new FormData()
+    form.append('payload',JSON.stringify(payload))
+    for(const file of files)form.append('files',file,file.name)
+  }
   const response=await fetch('/api'+path,{
     method:body?'POST':'GET',cache:'no-store',redirect:'error',credentials:'omit',
-    headers:{'X-Mobile-Request':'1',...(body?{'Content-Type':'application/json'}:{})},
-    body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(body?69000:12000)
+    headers:{'X-Mobile-Request':'1',...(body&&!form?{'Content-Type':'application/json'}:{})},
+    body:form??(body?JSON.stringify(body):undefined),signal:AbortSignal.timeout(body?69000:12000)
   }).catch(()=>{throw new Error('连接中断，请核对原平台状态，勿重复发送。')})
   const result=await response.json()
   if(!response.ok)throw new Error(result.message||'未能确认平台状态。')

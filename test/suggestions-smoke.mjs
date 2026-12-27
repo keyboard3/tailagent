@@ -26,6 +26,7 @@ async function scene(answer, desktop = false, live = false) {
   const turn = { id: randomUUID(), status: 'completed', items: [
     { id: 'prior', kind: 'user', text: '普通用户消息' },
     { id: 'answer', kind: 'user', text: '', replies: [{ key: 'prev', question: '之前的选择？', answer: '保留全部项目' }] },
+    ...(answer.text?.startsWith('正文大小') ? [{id:'note',kind:'progress',text:'同步本次进度'}] : []),
     { id: 'msg', kind: 'answer', text: '', ...answer },
   ] }
   if (answer.questions && answer.followup) turn.items.push(answer.followup)
@@ -176,6 +177,10 @@ try {
     const { page } = await scene({ text }, desktop)
     const scope = page.locator('.phone-message--answer .markdown')
     await scope.locator('svg text').first().waitFor()
+    await page.locator('.phone-progress-note summary').click()
+    const progress = await page.locator('.phone-progress-note .markdown p').evaluate(el=>getComputedStyle(el).fontSize)
+    assert.equal(progress,'13px')
+    console.log('progress',progress)
     const sizes = await scope.evaluate(root => {
       const size = s => parseFloat(getComputedStyle(root.querySelector(s)).fontSize)
       return ['p', 'td', 'pre code', 'svg text'].map(size)

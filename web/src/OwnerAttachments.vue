@@ -12,7 +12,7 @@ const preview = ref<File>()
 const dialog = ref<HTMLDialogElement>()
 
 function receive(id: string, files: File[], imagesOnly: boolean) {
-  if (id === props.threadId && !props.disabled) void props.draft.add(files, imagesOnly)
+  if (props.direct && id === props.threadId && !props.disabled) void props.draft.add(files, imagesOnly)
 }
 
 function paste(event: ClipboardEvent) {

@@ -224,7 +224,7 @@ async function api(path:string,body?:Record<string,unknown>):Promise<any>{
     const data=await res.json()
     if(!res.ok){
       if(path!=='/status'&&!busy.value&&(res.status===403||res.status===409))void refresh()
-      if(requestBody instanceof FormData && data.state==='rejected')return data
+      if(!path.startsWith('/platforms/') && requestBody instanceof FormData && data.state==='rejected')return data
       throw new Error(data.message||'请刷新后核对控制状态。')
     }
     if (data?.state === 'accepted' && (body?.action === 'send' || body?.action === 'steer')) {
@@ -355,7 +355,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
     <button class="mode-alt" @click="emit('home')">返回 Windows</button><button class="mode-alt" @click="emit('devices')">设备管理</button>
   </main>
   <PlatformWorkspace v-else-if="platform !== 'codex' && platformScope && state?.platforms" :key="platform + platformScope"
-    :name="platform" :scope="platformScope" :api="api" :resume="resume" />
+    :name="platform" :scope="platformScope" :api="api" :resume="resume" :remote="!!device" />
   <RemoteLibrary v-else-if="device&&state&&(state.mode==='desktop'||state.role==='read')" :key="state.generation" :name="device.name"
     :api="api" :initial-thread="remoteThread" :control="state.role==='control'" :resume="resume"
     :scope="namespace(state.scope||state.generation)" @take="openDialog" @home="emit('home')"/>
