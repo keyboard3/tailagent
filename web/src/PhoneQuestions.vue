@@ -32,7 +32,7 @@ function submit() {
 </script>
 
 <template>
-  <form class="phone-questions" @submit.prevent="submit">
+  <form class="phone-questions" :data-incomplete="current && open.some(row=>picks[row.key]) ? '' : undefined" @submit.prevent="submit">
     <fieldset v-for="q in rows" :key="q.key" :disabled="disabled">
       <legend>{{ q.title }}</legend>
       <p v-if="q.answered != null">已回答 · {{ q.answered }}</p>

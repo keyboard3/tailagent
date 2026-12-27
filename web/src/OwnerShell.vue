@@ -10,9 +10,22 @@ import App from './App.vue'
 import PhoneWorkspace from './PhoneWorkspace.vue'
 import RemoteLibrary from './RemoteLibrary.vue'
 import type { Device } from './devices'
+import { takeWorkspaceResume, useWorkspaceUpdates } from './updates'
 const props=defineProps<{device?:Device;initialPlatform?:Platform}>()
 const emit=defineEmits<{devices:[];home:[];restricted:[value:boolean]}>()
 const device=props.device
+const resume=ref(takeWorkspaceResume(device?.id||''))
+const justUpdated=ref(!!resume.value)
+let updatedTimer=0
+const reconnect=ref(false)
+const reconnectKey='mobidesk:workspace-reconnect'
+function rememberDisconnect(value:boolean){
+  reconnect.value=value
+  try{
+    if(value)sessionStorage.setItem(reconnectKey,String(Date.now()+300000))
+    else sessionStorage.removeItem(reconnectKey)
+  }catch{ /* The visible reminder still works without storage. */ }
+}
 const base=device?'/api/owner/via/'+device.id:'/api/owner'
 const split=computed(()=>splitCodex&&!device&&!state.value?.platformOverview)
 const namespace=(scope:string)=>device?device.id+':'+scope:scope
@@ -53,7 +66,12 @@ const discoveryError = ref('')
 const discovered = ref(false)
 let scanId = 0
 let restored = false
+const {wake:checkWeb,message:updateMessage}=useWorkspaceUpdates(device?.id||'',
+  ()=>!!state.value&&(canEnterWorkspace(state.value)||!!device||platform.value!=='codex'||reconnect.value),
+  ()=>!busy.value&&!disconnected.value&&!state.value?.changing&&!waiting.value&&!dialogOpen.value,
+  ()=>reconnect.value&&state.value?.mode==='desktop'&&platform.value==='codex')
 function choose(name: Platform, alias = '') {
+  resume.value=undefined
   if (name !== 'codex' && !installed.value.includes(name)) return
   if (name !== 'codex' && split.value) { void navigate(name, alias); return }
   aim(alias)
@@ -92,8 +110,11 @@ async function scan() {
     activate('deepseek', platformScope.value, false)
     installed.value = result.installed.filter((p: string) => p === 'hermes' || p === 'deepseek')
     discovered.value = true
-    if (!restored && (props.initialPlatform || !location.hash) && !desktopReturn.value && !dialogOpen.value) {
-      const last = (props.initialPlatform || localGet('mobidesk:active:' + platformScope.value)) as External
+    const saved=resume.value
+    const destination=saved?.view==='codex'||saved?.view==='read'?'codex':
+      saved?.scope===platformScope.value?saved.view:undefined
+    if (!restored && (destination || props.initialPlatform || !location.hash) && !desktopReturn.value && !dialogOpen.value) {
+      const last = (destination || props.initialPlatform || localGet('mobidesk:active:' + platformScope.value)) as External
       if (installed.value.includes(last)) platform.value = last
     }
     restored = true
@@ -225,6 +246,16 @@ async function refresh(force=false){
     if(destroyed||id!==read)return
     if(device&&!fresh.delegated)throw Error('无法核对副端授权。')
     const joined=canEnterWorkspace(fresh)&&!canEnterWorkspace(state.value)
+    const changed=!!state.value&&(state.value.generation!==fresh.generation||disconnected.value)
+    if(state.value&&state.value.generation!==fresh.generation)resume.value=undefined
+    if(!device){
+      if(!state.value&&fresh.mode==='desktop'){
+        try{reconnect.value=Number(sessionStorage.getItem(reconnectKey))>Date.now()}catch{}
+        if(resume.value?.view==='codex')rememberDisconnect(true)
+      }
+      if(canEnterWorkspace(state.value)&&fresh.mode==='desktop'&&!releasing.value)rememberDisconnect(true)
+      if(joined||releasing.value)rememberDisconnect(false)
+    }
     if(joined&&!fresh.paired&&!fresh.delegated){
       // Another browser took over while this one was still on the desktop page.
       initialId.value=undefined
@@ -247,6 +278,7 @@ async function refresh(force=false){
       }else sessionStorage.removeItem(intentKey)
     }catch{ /* Recovery remains optional when storage is unavailable. */ }
     state.value=fresh
+    if(changed)checkWeb()
     if(joined||beganWaiting)close()
     return fresh
   }catch{if(id===read){disconnected.value=true;if(device){state.value=undefined;forgetDevice(device.id)}}}
@@ -303,6 +335,7 @@ async function change(action:Action){
 }
 function visibility(){if(!document.hidden)void refresh()}
 onMounted(async()=>{
+  if(justUpdated.value)updatedTimer=window.setTimeout(()=>{justUpdated.value=false},2800)
   if(!device)await receive()
   if(destroyed)return
   void refresh()
@@ -313,7 +346,7 @@ onMounted(async()=>{
   },2000)
   document.addEventListener('visibilitychange',visibility)
 })
-onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEventListener('visibilitychange',visibility)})
+onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updatedTimer);document.removeEventListener('visibilitychange',visibility)})
 </script>
 <template>
   <main v-if="device&&!state" class="control-landing">
@@ -322,11 +355,12 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEvent
     <button class="mode-alt" @click="emit('home')">返回 Windows</button><button class="mode-alt" @click="emit('devices')">设备管理</button>
   </main>
   <PlatformWorkspace v-else-if="platform !== 'codex' && platformScope && state?.platforms" :key="platform + platformScope"
-    :name="platform" :scope="platformScope" :api="api" />
+    :name="platform" :scope="platformScope" :api="api" :resume="resume" />
   <RemoteLibrary v-else-if="device&&state&&(state.mode==='desktop'||state.role==='read')" :key="state.generation" :name="device.name"
-    :api="api" :initial-thread="remoteThread" :control="state.role==='control'" @take="openDialog" @home="emit('home')"/>
-  <PhoneWorkspace v-else-if="state?.scope && canEnterWorkspace(state)" :key="state.generation" :generation="state.generation" :host="label" :scope="namespace(state.scope)" :base="base"
-    :activity-revision="state.activityRevision" :initial-id="initialNew ? undefined : initialId" :initial-new="initialNew" :busy="busy||disconnected||state.changing" :api="api"
+    :api="api" :initial-thread="remoteThread" :control="state.role==='control'" :resume="resume"
+    :scope="namespace(state.scope||state.generation)" @take="openDialog" @home="emit('home')"/>
+  <PhoneWorkspace v-else-if="state?.scope && canEnterWorkspace(state)" :key="state.generation+':'+state.scope" :generation="state.generation" :host="label" :scope="namespace(state.scope)" :base="base"
+    :activity-revision="state.activityRevision" :initial-id="initialNew ? undefined : initialId" :initial-new="initialNew" :busy="busy||disconnected||state.changing" :api="api" :resume="resume"
     @refresh="refresh()" @selected="id => phoneSelected = id || undefined" @release="openRelease" />
   <main v-else-if="automaticWaiting" class="control-landing automatic-landing">
     <section class="progress-panel" aria-labelledby="progress-title">
@@ -369,6 +403,14 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEvent
   <div v-if="(notice&&!waiting||disconnected||error&&!automaticWaiting)&&!dialogOpen" class="owner-toast" role="status">
     {{disconnected?'无法核对主控状态':error||notice}}
     <button v-if="disconnected" @click="refresh()">重试</button><button v-else @click="notice='';error=''" aria-label="关闭提示"><X :size="16"/></button>
+  </div>
+  <div v-else-if="reconnect&&state?.mode==='desktop'&&direct&&platform==='codex'&&!dialogOpen" class="owner-toast" role="status">
+    Web 主控已结束
+    <button :disabled="pendingControl" @click="open()">重新接管</button>
+    <button aria-label="关闭接管提示" @click="rememberDisconnect(false)"><X :size="16"/></button>
+  </div>
+  <div v-else-if="(updateMessage||justUpdated)&&!dialogOpen" class="owner-toast web-update" role="status">
+    <Check v-if="justUpdated" :size="15"/>{{updateMessage||'已自动更新网页'}}
   </div>
   <dialog ref="dialog" class="mode-panel" aria-labelledby="mode-title" @cancel="busy && $event.preventDefault()" @close="dialogOpen=false">
     <div class="mode-top">
@@ -432,4 +474,5 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEvent
 .mode-panel button:disabled,.progress-panel button:disabled {opacity:.48}
 .owner-toast {position:fixed;bottom:12px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 24px);box-sizing:border-box;background:var(--raised);padding:8px 14px;border:1px solid var(--line);border-radius:14px;font-size:13px;z-index:20}
 .owner-toast button {flex-shrink:0;border:0;color:var(--green);background:transparent}
+.web-update {bottom:auto;top:calc(8px + env(safe-area-inset-top));pointer-events:none;color:var(--muted)}
 </style>

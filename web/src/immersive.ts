@@ -4,6 +4,7 @@ const touchSlop = 8
 const interactive = 'button, a, summary, input, textarea, select, [contenteditable="true"]'
 
 type ImmersiveOptions = {
+  initiallyHidden?: boolean
   active: Readonly<Ref<boolean>>
   blocked: Readonly<Ref<boolean>>
   timeline: Ref<HTMLElement | undefined>
@@ -11,8 +12,8 @@ type ImmersiveOptions = {
   footer: Ref<HTMLElement | undefined>
 }
 
-export function useImmersiveConversation({ active, blocked, timeline, header, footer }: ImmersiveOptions) {
-  const hidden = ref(false)
+export function useImmersiveConversation({ active, blocked, timeline, header, footer, initiallyHidden }: ImmersiveOptions) {
+  const hidden = ref(initiallyHidden===true && active.value)
   const immersive = computed(() => active.value && hidden.value)
   let touch: { id: number; x: number; y: number; moved: boolean } | undefined
   let pointer: number | undefined

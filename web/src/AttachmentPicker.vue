@@ -44,12 +44,15 @@ function escape(event: KeyboardEvent) {
 function choose(input?: HTMLInputElement) {
   if (!input) return
   open.value = false
+  input.dataset.picking='true'
+  input.oncancel=()=>{delete input.dataset.picking}
   input.click()
   void nextTick(() => toggle.value?.focus({ preventScroll: true }))
 }
 
 function receive(event: Event, imagesOnly: boolean) {
   const input = event.target as HTMLInputElement
+  delete input.dataset.picking
   const files = Array.from(input.files ?? [])
   input.value = ''
   if (files.length) emit('files', props.threadId, files, imagesOnly)

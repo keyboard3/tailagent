@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { editsAt } from './thread'
+import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import PlatformMenu from './PlatformMenu.vue'
 import { useProjectPreview } from './projectPreview'
 import { composerKeys, useSlowSend } from './composer'
@@ -67,6 +68,7 @@ const props = defineProps<{
   api: (path: string, body?: Record<string, unknown>) => Promise<any>
   initialId?: string
   initialNew?: boolean
+  resume?: WorkspaceResume
   busy: boolean
 }>()
 const emit = defineEmits<{ release: [id?: string]; selected: [id: string]; refresh: [] }>()
@@ -94,11 +96,13 @@ function resumePending(id: string): Pending | null {
 
 const threads = ref<Thread[]>([])
 const models = ref<Model[]>([])
-const quickTarget = activate('codex', props.scope)
-const creating = ref(!quickTarget && (!!props.initialNew || (!props.initialId && restore('writing') === 'new')))
+const resumed=props.resume?.view==='codex'&&props.resume.scope===props.scope?props.resume:undefined
+const quickTarget = activate('codex', props.scope)||resumed?.id
+const creating = ref(!quickTarget && (!!props.initialNew || (!props.initialId && (resumed?.creating??(restore('writing') === 'new')))))
+const newPage=ref<InstanceType<typeof PhoneNew>>()
 const selectedId = ref(creating.value ? '' : quickTarget || props.initialId || restore('selected'))
 const previousId = ref(restore('previous'))
-const drawerOpen = ref(!selectedId.value && !creating.value)
+const drawerOpen = ref(resumed?.drawer??(!selectedId.value && !creating.value))
 const detail = ref<Detail>()
 const draft = ref(restore('draft', selectedId.value))
 const direct = !props.base || props.base === '/api/owner'
@@ -226,6 +230,7 @@ const composerRegion = ref<HTMLElement>()
 
 const mobileThread = computed(() => isNarrow.value && !!selectedId.value && !drawerOpen.value)
 const chrome = useImmersiveConversation({
+  initiallyHidden:resumed?.immersive,
   active: mobileThread, blocked: computed(() => props.busy || !!action.value || checking.value),
   timeline, header: phoneTop, footer: composerRegion,
 })
@@ -422,12 +427,30 @@ function topEdge(el: HTMLElement) {
 function saveReading() {
   window.clearTimeout(bookmarkTimer)
   const el = timeline.value
-  if (!el || !detail.value || !selectedId.value || !el.clientHeight || (isNarrow.value && drawerOpen.value)) return
-  if (followLatest.value) return store('reading', '', selectedId.value)
+  if (!el || !detail.value || !selectedId.value || !el.clientHeight || (isNarrow.value && drawerOpen.value)) return true
+  if (followLatest.value) {
+    store('reading', '', selectedId.value)
+    return !restore('reading',selectedId.value)
+  }
   const top = topEdge(el)
   const node = Array.from(el.querySelectorAll<HTMLElement>('[data-message]')).find(item => item.getBoundingClientRect().bottom > top)
-  if (node) store('reading', JSON.stringify({ item: node.dataset.message, dy: node.getBoundingClientRect().top - top }), selectedId.value)
+  if (!node)return false
+  const bookmark=JSON.stringify({item:node.dataset.message,dy:node.getBoundingClientRect().top-top})
+  store('reading',bookmark,selectedId.value)
+  return restore('reading',selectedId.value)===bookmark
 }
+beforeWebUpdate(()=>{
+  const id=selectedId.value
+  if(attachmentsFor.hasFiles())return '新版已就绪，发送或移除附件后自动更新'
+  if(props.busy||checking.value||action.value||pinning.value||pending.value||uncertain.value||loading.value)
+    return '新版已就绪，待当前操作确认后自动更新'
+  if(liveRequests.value.length||document.querySelector('.phone-questions[data-incomplete]'))
+    return '新版已就绪，处理完当前问题后自动更新'
+  if(creating.value?!newPage.value?.canReload():id&&restore('draft',id)!==draft.value)
+    return '草稿尚未安全保存，已暂停更新'
+  if(!saveReading())return '正在保留阅读位置，暂缓更新'
+  return {view:'codex',scope:props.scope,id:id||undefined,drawer:drawerOpen.value,creating:creating.value,immersive:immersive.value}
+})
 async function restoreReading(id: string) {
   followLatest.value = false
   await nextTick()
@@ -896,7 +919,7 @@ onBeforeUnmount(() => {
     </aside>
 
     <main class="phone-main" :aria-label="selected ? titleOf(selected) : undefined" :inert="isNarrow && drawerOpen">
-      <PhoneNew v-if="creating" :key="projectTarget.join(',')" :sources="projectTarget" :api="api" :models="models" :previous="previousId" :busy="busy"
+      <PhoneNew v-if="creating" ref="newPage" :key="projectTarget.join(',')" :sources="projectTarget" :api="api" :models="models" :previous="previousId" :busy="busy"
         :store="store" :restore="restore" :new-id="requestClientId" :direct="direct" :attachments="attachmentsFor('')"
         @lock="action = $event ? 'send' : undefined" @open="created" />
       <div v-else-if="!selectedId" class="phone-empty">

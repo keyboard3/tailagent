@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import { ArrowLeft, ChevronRight, Folder, Pin, RefreshCw } from 'lucide-vue-next'
 import { projectLabel, titleOf, type Thread, type Turn } from './thread'
 import PlatformMenu from './PlatformMenu.vue'
 import MessageBody from './MessageBody.vue'
 import QuickSwitch from './QuickSwitch.vue'
 
-const props=defineProps<{name:string;control:boolean;initialThread?:string;api:(path:string)=>Promise<any>}>()
+const props=defineProps<{name:string;control:boolean;scope:string;resume?:WorkspaceResume;initialThread?:string;api:(path:string)=>Promise<any>}>()
+const library=ref<HTMLElement>()
+const resumed=props.resume?.view==='read'&&props.resume.scope===props.scope?props.resume:undefined
 defineEmits<{take:[];home:[]}>()
 const rows=ref<Thread[]>([]),turns=ref<Turn[]>([])
 const selected=ref(''),error=ref(''),loading=ref(false)
@@ -50,14 +53,18 @@ async function load(id='',quiet=false){
   finally{if(n===seq){loading.value=false;refreshing=false}}
 }
 async function loadInitial() {
-  const initialThread = props.initialThread
+  const initialThread = props.initialThread||resumed?.id
   const initial = load()
   const request = seq
   await initial
   if (request === seq && initialThread && rows.value.some(row => row.id === initialThread)) {
     await load(initialThread)
+    await nextTick()
+    if(library.value&&selected.value===resumed?.id&&Number.isFinite(resumed?.offset))library.value.scrollTop=resumed!.offset!
   }
 }
+beforeWebUpdate(()=>loading.value?'正在读取会话，稍后自动更新':
+  {view:'read',scope:props.scope,id:selected.value||undefined,offset:library.value?.scrollTop})
 onMounted(()=>{void loadInitial();timer=window.setInterval(()=>{if(!document.hidden&&!loading.value)void load(selected.value,true)},5000)})
 onBeforeUnmount(()=>{++seq;clearInterval(timer)})
 </script>
@@ -74,7 +81,7 @@ onBeforeUnmount(()=>{++seq;clearInterval(timer)})
       <span v-else>只读授权 · 可查看 Codex 会话文字</span>
       <button v-if="control" @click="$emit('take')">接管 Mac</button>
     </div>
-    <div class="library">
+    <div ref="library" class="library">
       <p v-if="error" role="alert">{{error}}</p>
       <p v-else-if="loading">正在同步…</p>
       <template v-else-if="selected">

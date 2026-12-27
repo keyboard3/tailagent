@@ -174,6 +174,9 @@ async function submit() {
 }
 onMounted(() => { void load(); if (pending.value) void check() })
 onBeforeUnmount(() => { gone = true; window.clearTimeout(timer) })
+defineExpose({canReload:()=>!working.value&&!loading.value&&!locked.value&&!sheet.value?.open&&
+  props.restore('new-text')===text.value&&props.restore('new-project')===project.value&&
+  props.restore('new-model')===model.value&&props.restore('new-effort')===effort.value})
 </script>
 
 <template>

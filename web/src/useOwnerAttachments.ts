@@ -59,7 +59,7 @@ export function useOwnerAttachments() {
     return { state, add, remove, clear }
   }
 
-  return (id: string) => {
+  function forThread(id: string) {
     let draft = drafts.get(id)
     if (!draft) {
       draft = createDraft()
@@ -67,6 +67,9 @@ export function useOwnerAttachments() {
     }
     return draft
   }
+  return Object.assign(forThread,{
+    hasFiles:()=>Array.from(drafts.values()).some(({state})=>state.preparing||state.items.length>0)
+  })
 }
 
 export type OwnerAttachmentDraft = ReturnType<ReturnType<typeof useOwnerAttachments>>

@@ -5,6 +5,7 @@ import PlatformMenu from './PlatformMenu.vue'
 import { composerKeys } from './composer'
 import QuickSwitch from './QuickSwitch.vue'
 import { activate } from './recent'
+import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import { type External, names, localGet, localSet } from './platform'
 import MessageBody from './MessageBody.vue'
 import HermesReport, { hermesNotice } from './HermesReport.vue'
@@ -16,9 +17,10 @@ type Page = {id:string; messages:Message[]; partial:boolean; historyCursor?:stri
 type Detail = Row & Page & {revision:number
   tools:number; phase:string; notice:string; stop?:string; runId?:string; desktop?:boolean
   activity?: {name:string;state:string}[] }
-const props = defineProps<{name:External;scope:string;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
+const props = defineProps<{name:External;scope:string;resume?:WorkspaceResume;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
 const base = '/platforms/' + props.name
-let requested = activate(props.name, props.scope)
+const resumed=props.resume?.scope===props.scope&&props.resume.view===props.name?props.resume:undefined
+let requested = activate(props.name, props.scope)||resumed?.id||''
 const prefix = 'mobidesk:external:' + props.scope + ':' + props.name + ':'
 const drawer = ref(true)
 const list = ref<Row[]>([])
@@ -137,6 +139,20 @@ function remember(){
   const position=readingPosition()
   if(position && current.value)localSet(prefix+'pos:'+current.value.id,latest.value?'':JSON.stringify(position))
 }
+beforeWebUpdate(()=>{
+  const id=current.value?.id
+  if(acting.value||connecting.value||history.value.loading||stopped.value||current.value?.stop==='unknown')
+    return '新版已就绪，待当前操作确认后自动更新'
+  if(id&&localGet(prefix+'draft:'+id)!==draft.value)return '草稿未保存，暂缓更新'
+  const position=readingPosition()
+  if(id&&position){
+    if(!latest.value&&position[0]<0)return '正在阅读早期消息，返回近期消息后自动更新'
+    const mark=latest.value?'':JSON.stringify(position)
+    localSet(prefix+'pos:'+id,mark)
+    if(localGet(prefix+'pos:'+id)!==mark)return '无法保存阅读位置，暂缓更新'
+  }
+  return {view:props.name,scope:props.scope,id,drawer:drawer.value}
+})
 function scrollToPosition(index:number,dy:number){
   const el=timeline.value
   const node=el?.querySelector<HTMLElement>('[data-index="'+index+'"]')
@@ -328,7 +344,7 @@ onMounted(()=>{
   narrow.addEventListener('change',resize)
   window.addEventListener('pagehide',remember)
   document.addEventListener('visibilitychange',visibleAgain)
-  void connect()
+  void connect().then(()=>{if(!gone&&resumed?.drawer&&small.value)drawer.value=true})
   listTimer=window.setInterval(pollList,5000)
 })
 onBeforeUnmount(()=>{
