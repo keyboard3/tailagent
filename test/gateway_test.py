@@ -1,5 +1,8 @@
 import asyncio
+import base64
 import sys
+from types import SimpleNamespace
+from unittest.mock import patch
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -187,5 +190,278 @@ class TestHistory(unittest.IsolatedAsyncioTestCase):
             if digit != '0':
                 page = await self.gateway.handle('older', dict(sid='d', cursor=page['historyCursor']))
         self.assertFalse(page['partial'])
+
+
+CAPABILITIES = ['durable-admission-v1', 'session-transcript-v1', 'slash-exec-attachments-v1']
+
+
+class SubmitClient(Client):
+    def __init__(self):
+        super().__init__()
+        self.rows = [dict(row_kind='message', role='assistant', text='same', row_id=1)]
+        self.reply = dict(admission_id='m', status='started')
+        self.replay = []
+        self.on_submit = None
+        self.cancel_error = None
+        self.capabilities = CAPABILITIES
+        self.uploads = []
+        self.bad_upload = False
+        self.live = [dict(session_id='d', source='local', running=False, message_count=1)]
+
+    async def rpc(self, name, **kw):
+        if name == 'session.resume':
+            return dict(session_id='d', subscription_id='sub', running=False,
+                        replay_epoch='epoch', last_sequence=12)
+        if name == 'session.list':
+            return {'sessions': self.live}
+        if name == 'runtime.describe':
+            return {'capabilities': self.capabilities}
+        if name == 'image.attach_bytes':
+            self.uploads.append(kw)
+            if self.bad_upload and len(self.uploads) == 2:
+                return {'attached': False}
+            return dict(attached=True, mime='image/png', path=str(Path.cwd() / f'{len(self.uploads)}.png'))
+        if name == 'prompt.cancel':
+            if self.cancel_error:
+                raise self.cancel_error
+            return self.reply
+        if name == 'session.transcript':
+            return dict(rows=list(self.rows))
+        if name == 'prompt.submit':
+            self.sent.append(kw)
+            if self.on_submit:
+                self.on_submit(kw)
+            return self.reply
+        if name == 'prompt.receipt':
+            return self.reply
+        if name == 'session.events.since':
+            assert kw == dict(session_id='d', replay_epoch='epoch', last_sequence=12)
+            return dict(replay_epoch='epoch', events=self.replay)
+        raise AssertionError(name)
+
+
+class TestSubmission(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.client = SubmitClient()
+        self.gateway = Gateway(self.client)
+        await self.gateway.handle('catalog', {})
+        result = await self.gateway.handle('open', dict(sid='d'))
+        self.view = self.gateway.views['d']
+        self.request = dict(sid='d', text='go', revision=result['revision'])
+
+    async def send(self, **params):
+        return await self.gateway.handle('send', dict(self.request, **params))
+
+    async def read(self):
+        return await self.gateway.handle('read', dict(sid='d'))
+
+    def completion(self, **fields):
+        receipt = dict(submission_id=self.client.sent[-1]['input_id'], final_assistant_row_id=2)
+        payload = dict(admission_id='m', status='complete', outcome='completed', text='same',
+                       persisted_turn=receipt)
+        return dict(type='message.complete', payload=dict(payload, **fields))
+
+    async def test_visible_row_only(self):
+        result = await self.send()
+        self.assertNotIn('attachments', self.client.sent[0])
+        self.assertEqual(result['admission'], 'm')
+        self.assertEqual(result['submittedAdmission'], 'm')
+        for expected in ('wrong', None):
+            self.assertEqual(await self.gateway.handle('cancel', dict(sid='d', expected=expected)),
+                             {'conflict': True})
+        self.view.event(self.completion())
+        self.assertIsNone((await self.read())['completedAdmission'])
+        old = self.client.rows[0]
+        self.client.rows.append(dict(old, row_id=2, display_kind='hidden'))
+        self.assertIsNone((await self.read())['completedAdmission'])
+        self.client.rows[-1] = dict(old, row_id=2, text='  ')
+        self.assertIsNone((await self.read())['completedAdmission'])
+        self.client.rows[-1] = dict(old, row_id=2)
+        result = await self.read()
+        self.assertEqual(result['completedAdmission'], 'm')
+        self.assertIsNone(result['admission'])
+        self.assertNotIn('submittedAdmission', result)
+        self.assertEqual((await self.read())['completedAdmission'], 'm')
+        self.client.rows.pop()
+        self.view.dirty = True
+        self.assertIsNone((await self.read())['completedAdmission'])
+
+    async def test_early_event_and_next_turn(self):
+        self.client.on_submit = lambda _: self.view.event(self.completion())
+        result = await self.send()
+        self.client.rows.append(dict(self.client.rows[0], row_id=2))
+        self.assertIsNone(result['admission'])
+        self.assertEqual(result['submittedAdmission'], 'm')
+        result = await self.read()
+        self.assertEqual(result['completedAdmission'], 'm')
+        self.client.on_submit = None
+        self.client.reply = dict(admission_id='n', status='started')
+        result = await self.send(revision=result['revision'])
+        self.assertIsNone(result['completedAdmission'])
+        self.assertEqual(result['admission'], 'n')
+
+    async def test_terminal_receipt_and_replay(self):
+        self.client.reply.update(status='terminal', outcome='completed')
+        result = await self.send()
+        self.assertIsNone(result['admission'])
+        self.assertEqual(result['submittedAdmission'], 'm')
+        self.client.replay = [self.completion(admission_id='wrong'), self.completion()]
+        self.client.rows.append(dict(self.client.rows[0], row_id=2))
+        self.assertEqual((await self.read())['completedAdmission'], 'm')
+
+    async def test_receipt_alone_cannot_bind_answer(self):
+        await self.send()
+        self.client.reply.update(status='terminal', outcome='completed')
+        self.client.rows.append(dict(self.client.rows[0], row_id=2))
+        self.view.last_check = 0
+        result = await self.read()
+        self.assertIsNone(result['completedAdmission'])
+        self.assertIsNone(result['admission'])
+
+    async def test_failed_turn(self):
+        await self.send()
+        self.client.rows.append(dict(self.client.rows[0], row_id=2))
+        self.view.event(self.completion(status='error', outcome='failed'))
+        result = await self.read()
+        self.assertIsNone(result['completedAdmission'])
+        self.assertEqual(result['terminalAdmission'], 'm')
+
+    async def test_cancelled_and_empty(self):
+        await self.send()
+        self.view.event(self.completion(status='interrupted', outcome='cancelled'))
+        result = await self.read()
+        self.assertEqual(result['stop'], 'cancelled')
+        self.assertEqual(result['terminalAdmission'], 'm')
+        self.assertIsNone(result['completedAdmission'])
+        self.client.reply.update(admission_id='n')
+        await self.send(revision=result['revision'])
+        self.view.event(self.completion(admission_id='n', text='', persisted_turn={}))
+        result = await self.read()
+        self.assertEqual(result['terminalAdmission'], 'n')
+        self.assertIsNone(result['completedAdmission'])
+
+    async def test_wrong_submission(self):
+        await self.send()
+        self.client.rows.append(dict(self.client.rows[0], row_id=2))
+        self.view.event(self.completion(persisted_turn=dict(submission_id='other', final_assistant_row_id=2)))
+        self.assertIsNone((await self.read())['completedAdmission'])
+
+    async def test_image_capability(self):
+        for capabilities, native in ((CAPABILITIES, True), (CAPABILITIES[:-1], False), ([], False)):
+            self.client.capabilities = capabilities
+            self.assertEqual(await self.gateway.handle('imageCapability', {}), {'native': native})
+        self.assertFalse(self.client.uploads)
+        self.assertFalse(self.client.sent)
+
+    async def test_image_capability_errors(self):
+        with patch.object(self.client, 'rpc') as rpc:
+            for result in (None, {}, {'capabilities': 'invalid'}, {'capabilities': [None]}):
+                rpc.return_value = result
+                with self.assertRaises(RuntimeError):
+                    await self.gateway.handle('imageCapability', {})
+            rpc.side_effect = TimeoutError()
+            with self.assertRaises(TimeoutError):
+                await self.gateway.handle('imageCapability', {})
+
+    async def test_images(self):
+        data = base64.b64encode(b'\x89PNG\r\n\x1a\nmock').decode()
+        image = dict(data=data, mime='image/png')
+        self.assertEqual((await self.send(images=[image, image]))['submittedAdmission'], 'm')
+        self.assertEqual(self.client.uploads, [dict(session_id='d', content_base64=data)] * 2)
+        self.assertEqual(len(self.client.sent), 1)
+        self.assertEqual(self.client.sent[0]['attachments'], [
+            dict(path=str(Path.cwd() / '1.png'), mime='image/png'),
+            dict(path=str(Path.cwd() / '2.png'), mime='image/png')])
+
+    async def test_rejected_staging(self):
+        data = base64.b64encode(b'\x89PNG\r\n\x1a\nmock').decode()
+        image = dict(data=data, mime='image/png')
+        for invalid in ([], [image] * 7, [image, dict(image, mime='image/gif')],
+                        [dict(image, data='invalid')], [dict(image, path='client')]):
+            self.assertEqual(await self.send(images=invalid), {'refusal': 'invalid_params'})
+        self.assertFalse(self.client.uploads)
+        self.client.capabilities = []
+        self.assertEqual(await self.send(images=[image]), {'refusal': 'invalid_params'})
+        self.client.capabilities = None
+        self.assertEqual(await self.send(images=[image]), {'refusal': 'not_sent'})
+        self.assertFalse(self.client.uploads)
+        self.client.capabilities = CAPABILITIES
+        self.client.bad_upload = True
+        self.assertEqual(await self.send(images=[image, image]), {'refusal': 'invalid_params'})
+        self.assertFalse(self.client.sent)
+        self.assertFalse(self.view.unconfirmed)
+        await self.send()
+        self.assertNotIn('attachments', self.client.sent[0])
+
+    async def test_uncertain_submit(self):
+        image = dict(data=base64.b64encode(b'\x89PNG\r\n\x1a\nmock').decode(), mime='image/png')
+
+        def fail(kw):
+            raise TimeoutError()
+
+        self.client.on_submit = fail
+        with patch.dict(sys.modules, {'hermes_cli.gateway_client':
+                        SimpleNamespace(GatewayRPCError=ValueError, NOT_SENT='not_sent')}):
+            with self.assertRaises(TimeoutError):
+                await self.send(images=[image])
+        self.assertTrue(self.view.unconfirmed)
+        self.assertEqual(len(self.client.sent), 1)
+
+    async def test_terminal_receipt_outside_live_page(self):
+        await self.send()
+        self.view.event(dict(type='session.info', payload=dict(pending=[dict(admission_id='m')])))
+        self.view.event(dict(type='tool.start', admission_id='m', payload=dict(tool_call_id='tool')))
+        self.client.live = [dict(session_id=str(n), running=True) for n in range(200)]
+        self.view.last_check = 0
+        self.assertTrue((await self.read())['running'])
+        self.client.reply.update(status='terminal', outcome='completed')
+        self.view.last_check = 0
+        result = await self.read()
+        self.assertFalse(result['running'])
+        self.assertFalse(result['activity'])
+        self.assertIsNone(result['admission'])
+        self.client.rows.append(dict(self.client.rows[0], row_id=2))
+        self.view.event(dict(type='tool.start', admission_id='external', payload=dict(tool_call_id='other')))
+        self.view.event(self.completion())
+        result = await self.read()
+        self.assertEqual(result['completedAdmission'], 'm')
+        self.assertTrue(result['running'])
+        self.assertEqual(result['activity'][0]['state'], 'running')
+
+    async def test_terminal_event_clears_active_tools(self):
+        await self.send()
+        self.view.event(dict(type='tool.start', admission_id='m', payload=dict(tool_call_id='tool')))
+        self.view.event(self.completion(status='error', outcome='failed'))
+        result = await self.read()
+        self.assertFalse(result['running'])
+        self.assertFalse(result['activity'])
+
+    async def test_activity_and_alias(self):
+        self.gateway.rows['alias'] = dict(sessionId='alias', running=True)
+        self.gateway.rows['other'] = dict(sessionId='other', running=True)
+        self.assertEqual((await self.gateway.handle('open', dict(sid='alias')))['canonicalSessionId'], 'd')
+        self.assertIs(self.gateway.views['alias'], self.gateway.views['d'])
+        rows = self.gateway.rows.copy()
+        self.client.live = [dict(session_id=str(n), running=True) for n in range(200)]
+        self.assertEqual(await self.gateway.handle('activity', {}), {'rows': []})
+        self.client.live = [dict(session_id='d', running=True)]
+        self.assertEqual((await self.gateway.handle('activity', {}))['rows'], [
+            dict(sessionId='d', running=True), dict(sessionId='alias', running=True),
+            dict(sessionId='other', running=False)])
+        self.assertEqual(self.gateway.rows, rows)
+
+    async def test_cancel_result(self):
+        await self.send()
+        with patch.dict(sys.modules, {'hermes_cli.gateway_client':
+                        SimpleNamespace(GatewayRPCError=ValueError, NOT_SENT='not_sent')}):
+            self.client.cancel_error = ValueError('permission_denied')
+            args = dict(sid='d', expected='m')
+            self.assertEqual(await self.gateway.handle('cancel', args), {'refusal': 'permission_denied'})
+            self.client.cancel_error = None
+            self.assertTrue((await self.gateway.handle('cancel', args))['cancelAccepted'])
+            self.client.reply.update(status='terminal', outcome='completed')
+            result = await self.gateway.handle('cancel', args)
+            self.assertFalse(result['running'])
+            self.assertNotIn('cancelAccepted', result)
 
 if __name__=='__main__':unittest.main()

@@ -1,5 +1,6 @@
-"""Narrow, local adapter to the installed Hermes desktop gateway. No credential or storage access."""
+"""Narrow, local adapter to the installed Hermes desktop gateway. Hermes manages native image uploads and storage."""
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -7,6 +8,61 @@ import sys
 import time
 import uuid
 from pathlib import Path
+
+MAX_IMAGE = 8 * 1024 * 1024
+MAX_BATCH = 20 * 1024 * 1024
+
+
+def validate_images(images):
+    if not isinstance(images, list) or not 1 <= len(images) <= 6:
+        raise ValueError()
+    remaining = MAX_BATCH
+    for image in images:
+        if not isinstance(image, dict) or set(image) != {'data', 'mime'}:
+            raise ValueError()
+        encoded = image['data']
+        limit = min(MAX_IMAGE, remaining)
+        if not isinstance(encoded, str) or len(encoded) > 4 * ((limit + 2) // 3):
+            raise ValueError()
+        data = base64.b64decode(encoded, validate=True)
+        if not 0 < len(data) <= limit or base64.b64encode(data).decode('ascii') != encoded:
+            raise ValueError()
+        remaining -= len(data)
+        signatures = {
+            'image/png': data.startswith(b'\x89PNG\r\n\x1a\n'),
+            'image/jpeg': data.startswith(b'\xff\xd8\xff'),
+            'image/gif': data.startswith((b'GIF87a', b'GIF89a')),
+            'image/webp': data.startswith(b'RIFF') and data[8:12] == b'WEBP',
+        }
+        if not isinstance(image['mime'], str) or not signatures.get(image['mime']):
+            raise ValueError()
+
+
+async def supports_native_images(g):
+    # On the canonical gateway runtime.describe opts this connection into explicit
+    # attachments. Without it, an upload could silently join the next text prompt.
+    description = await g.rpc('runtime.describe')
+    capabilities = description.get('capabilities') if isinstance(description, dict) else None
+    if not isinstance(capabilities, list) or not all(isinstance(c, str) and c.strip() for c in capabilities):
+        raise RuntimeError('invalid runtime capabilities')
+    required = {'durable-admission-v1', 'session-transcript-v1', 'slash-exec-attachments-v1'}
+    return required.issubset(capabilities)
+
+
+async def stage_images(g, sid, images):
+    validate_images(images)
+    if not await supports_native_images(g):
+        raise ValueError()
+    attachments = []
+    for image in images:
+        result = await g.rpc('image.attach_bytes', session_id=sid, content_base64=image['data'])
+        path = result.get('path')
+        if (result.get('attached') is not True or result.get('mime') != image['mime']
+                or not isinstance(path, str) or not Path(path).is_absolute() or '\x00' in path):
+            raise ValueError()
+        attachments.append(dict(path=path, mime=image['mime']))
+    return attachments
+
 
 def emit(data):
     sys.stdout.buffer.write(json.dumps(data, ensure_ascii=True, separators=(',', ':')).encode() + b'\n')
@@ -49,7 +105,7 @@ def tool_summary(row):
             success = True
     return label + '成功' if success else label
 
-def project(rows):
+def project(rows, answers=None):
     messages = []
     for row in rows:
         if row.get('row_kind') != 'message' or row.get('display_kind') == 'hidden':
@@ -61,6 +117,8 @@ def project(rows):
             text = row.get('display_content', row.get('text'))
             if isinstance(text, str) and text.strip():
                 messages.append(dict(role='user' if role == 'user' else 'answer', text=text))
+                if answers is not None and role == 'assistant' and type(row.get('row_id')) is int:
+                    answers.add(row['row_id'])
     return messages
 
 async def transcript_page(g, sid, cursor=None):
@@ -73,7 +131,8 @@ async def transcript_page(g, sid, cursor=None):
         if cursor and page.get('reset'):
             return None
         rows = page['rows']
-        messages = project(rows)
+        answers = set()
+        messages = project(rows, answers)
         size = sum(len(message['text']) for message in messages)
         if size <= 700000 or limit == 1:
             break
@@ -86,14 +145,68 @@ async def transcript_page(g, sid, cursor=None):
     edge = page.get('next_cursor')
     first = rows[0] if rows else {}
     boundary = (edge, first.get('row_id'), first.get('row_kind'))
-    return messages, partial, boundary
+    return messages, partial, boundary, answers
+
+class Submission:
+    """Bind a successful admission to the final assistant row, even if the event wins the RPC race."""
+    def __init__(self, input_id, replay):
+        self.input_id = input_id
+        self.replay = replay
+        self.admission = None
+        self.finished = False
+        self.row = None
+        self.visible = False
+        self.no_answer = False
+
+    def finish(self, admission, payload, event=False):
+        if self.admission and self.admission != admission:
+            return
+        if self.no_answer:
+            return
+        self.admission = admission
+        self.finished = True
+        if payload.get('outcome') != 'completed' or (event and payload.get('status') != 'complete'):
+            self.no_answer = bool(payload.get('outcome') or event)
+            self.row = None
+            self.visible = False
+            self.replay = None
+            return
+        if event:
+            self.replay = None
+            persisted = payload.get('persisted_turn') or {}
+            row = persisted.get('final_assistant_row_id')
+            self.no_answer = bool(payload.get('failure_reason') or payload.get('unsaved')
+                                  or (not row and payload.get('text') == ''))
+            if (persisted.get('submission_id') == self.input_id and type(row) is int and row > 0
+                    and not payload.get('failure_reason') and not payload.get('unsaved')):
+                self.row = row
+
+    async def recover(self, g, sid):
+        # A receipt has no row address. Only a matching completion in the same replay epoch can supply it.
+        if not self.finished or not self.replay:
+            return
+        epoch, sequence = self.replay
+        self.replay = None
+        try:
+            replay = await g.rpc('session.events.since', session_id=sid, replay_epoch=epoch,
+                                 last_sequence=sequence)
+        except Exception:
+            return
+        if replay.get('snapshot_required') or replay.get('replay_epoch') != epoch:
+            return
+        for event in replay.get('events', []):
+            payload = event.get('payload') or {}
+            if event.get('type') == 'message.complete' and payload.get('admission_id') == self.admission:
+                self.finish(self.admission, payload, event=True)
+                break
+
 
 class View:
     def __init__(self, snapshot):
         self.sid = snapshot['session_id']
         self.sub = snapshot['subscription_id']
         self.running = bool(snapshot['running'] or snapshot.get('pending'))
-        self.pending = bool(snapshot.get('pending'))
+        self.pending = {row.get('admission_id') for row in snapshot.get('pending') or []}
         self.waiting = bool(snapshot.get('prompts'))
         self.messages = []
         self.partial = False
@@ -110,15 +223,56 @@ class View:
         self.last_check = time.monotonic()
         self.ended = set()
         self.admission = None
+        self.turn = None
+        self.submitting = None
+        self.replay = None
+        if snapshot.get('replay_epoch') and type(snapshot.get('last_sequence')) is int:
+            self.replay = snapshot['replay_epoch'], snapshot['last_sequence']
+
+    def clear_active_tools(self):
+        self.tools = {key: value for key, value in self.tools.items() if value[1] != 'running'}
+
+    def settle_receipt(self, admission, receipt):
+        # The live list can be stale or capped at 200. The terminal receipt settles
+        # only this admission, leaving any other observed execution untouched.
+        if self.turn and self.turn.admission == admission:
+            self.turn.finish(admission, receipt)
+        self.pending.discard(admission)
+        if self.mine == admission:
+            self.mine = None
+        if self.admission in (None, admission) or self.admission in self.ended:
+            self.waiting = False
+            self.running = bool(self.pending)
+            self.delta = ''
+            self.clear_active_tools()
+            self.stop = 'cancelled' if receipt.get('outcome') in ('cancelled','interrupted') else ''
+        self.dirty = True
+        self.rev += 1
 
     def event(self, event):
         k, p = event.get('type'), event.get('payload') or {}
         a = event.get('admission_id') or p.get('admission_id')
+        if event.get('replay_epoch') and type(event.get('seq')) is int:
+            self.replay = event['replay_epoch'], event['seq']
+        if k == 'message.complete' and a and a not in self.ended:
+            if self.turn and self.turn.admission == a:
+                self.turn.finish(a, p, event=True)
+            elif self.submitting and (p.get('persisted_turn') or {}).get('submission_id') == self.submitting.input_id:
+                self.submitting.finish(a, p, event=True)
         if k == 'session.replay_gap':
             self.gap = True
         elif k in ('tool.start', 'tool.complete', 'message.start', 'message.delta', 'message.complete'):
             if a and a in self.ended:
                 return
+            if self.turn and self.turn.finished and a == self.turn.admission:
+                if k != 'message.complete':
+                    return
+                if self.admission not in (None, a) and self.admission not in self.ended:
+                    # A late completion can supply the missing row without ending a newer turn.
+                    self.ended.add(a)
+                    self.dirty = True
+                    self.rev += 1
+                    return
             if a and self.admission != a:
                 self.admission = a
                 self.tools = {}
@@ -141,10 +295,12 @@ class View:
             elif k == 'message.complete':
                 if a:
                     self.ended.add(a)
+                    self.pending.discard(a)
                 if self.mine == a:
                     self.mine = None
                 self.stop = 'cancelled' if p.get('status') in ('interrupted','cancelled') or p.get('outcome')=='cancelled' else ''
-                self.running = bool(self.mine)
+                self.running = bool(self.mine or self.pending)
+                self.clear_active_tools()
                 self.delta = ''
                 self.dirty = True
                 self.waiting = False
@@ -152,11 +308,19 @@ class View:
         elif k in ('approval.request','clarify.request','approval.settled','clarify.settled'):
             self.waiting = k.endswith('.request')
         elif k == 'session.info' and 'pending' in p:
-            if self.pending == bool(p['pending']):
+            pending = {row.get('admission_id') for row in p['pending'] or []}
+            if self.turn and self.turn.finished:
+                pending.discard(self.turn.admission)
+            running = bool(pending or self.mine or self.waiting or p.get('running'))
+            if self.pending == pending and (self.running == running or 'running' not in p):
                 return
-            self.pending = bool(p['pending'])
-            if p['pending'] and not self.running:
-                self.running = self.dirty = True
+            self.pending = pending
+            if running != self.running:
+                self.running = running
+                self.dirty = True
+                if not running:
+                    self.clear_active_tools()
+                    self.delta = ''
             self.last_check = 0
         else:
             return
@@ -167,27 +331,36 @@ class View:
             raise RuntimeError('reconnect')
         if time.monotonic() - self.last_check > (2 if self.running else 6):
             self.last_check = time.monotonic()
+            revision = self.rev
             active = await g.rpc('session.list', scope='live', limit=200)
-            row = next((r for r in active['sessions'] if r['session_id'] == self.sid), None)
+            rows = active['sessions']
+            row = next((r for r in rows if r['session_id'] == self.sid), None)
             if self.mine:
-                receipt = await g.rpc('prompt.receipt', session_id=self.sid, admission_id=self.mine)
-                if receipt['status'] == 'terminal':
-                    self.mine = None
-                    self.stop = 'cancelled' if receipt.get('outcome')=='cancelled' else ''
-                    self.rev += 1
-                    self.dirty = True
-                elif receipt['status'] == 'unknown':
+                admission = self.mine
+                receipt = await g.rpc('prompt.receipt', session_id=self.sid, admission_id=admission)
+                if self.mine == admission and receipt['status'] == 'terminal':
+                    self.settle_receipt(admission, receipt)
+                elif self.mine == admission and receipt['status'] == 'unknown':
                     self.gap = True
                     raise RuntimeError('unknown')
-            if row is not None or (not self.mine and self.admission in self.ended):
+            if self.rev == revision and (row is not None or len(rows) < 200):
                 running = bool((row or {}).get('running') or self.mine or self.waiting or self.pending)
                 if self.running != running:
                     self.running = running
                     self.dirty = True
                     self.rev += 1
+                    if not running:
+                        self.clear_active_tools()
             if not self.running and self.delta:
                 self.dirty = True
                 self.delta = ''
+        if self.turn and self.turn.finished:
+            had_no_answer = self.turn.no_answer
+            await self.turn.recover(g, self.sid)
+            if self.turn.no_answer != had_no_answer:
+                self.rev += 1
+            if self.turn.row and not self.turn.visible:
+                self.dirty = True
         if self.dirty:
             before = self.rev
             await self.refresh_history(g)
@@ -195,7 +368,12 @@ class View:
         return self
 
     async def refresh_history(self, g):
-        messages, partial, boundary = await transcript_page(g, self.sid)
+        messages, partial, boundary, answers = await transcript_page(g, self.sid)
+        if self.turn:
+            visible = self.turn.row in answers
+            if self.turn.visible != visible:
+                self.turn.visible = visible
+                self.rev += 1
         if boundary != self.boundary:
             self.cursors.clear()
         if (messages, partial, boundary) != (self.messages, self.partial, self.boundary):
@@ -217,13 +395,13 @@ class View:
             return {'conflict': True}
         # Another client may have changed the latest page since this view was read.
         # Check without replacing a freshly submitted message that is not yet stored.
-        _, _, latest = await transcript_page(g, self.sid)
+        _, _, latest, _ = await transcript_page(g, self.sid)
         if latest != self.boundary:
             return self.history_conflict()
         page = await transcript_page(g, self.sid, edge)
         if self.gap or page is None or page[2][0] == edge:
             return self.history_conflict()
-        messages, partial, boundary = page
+        messages, partial, boundary, _ = page
         return dict(sessionId=sid, messages=messages, partial=partial,
                     **self.history_cursor(sid, boundary[0]))
 
@@ -246,9 +424,13 @@ class View:
         if self.delta:
             messages = messages + [dict(role='answer', text=self.delta)]
         cursor = self.history_cursor(sid or self.sid, self.boundary[0]) if self.boundary else {}
-        return dict(messages=messages, partial=self.partial, revision=self.rev, **cursor, **self.progress(),
+        completed = self.turn.admission if self.turn and self.turn.visible else None
+        terminal = self.turn.admission if self.turn and (completed or self.turn.no_answer) else None
+        return dict(canonicalSessionId=self.sid, messages=messages, partial=self.partial,
+                    revision=self.rev, **cursor, **self.progress(),
+                    completedAdmission=completed, terminalAdmission=terminal,
                     activity=activity[-12:],
-                    stop=self.stop, owned=bool(self.mine), waiting=self.waiting, unconfirmed=bool(self.unconfirmed))
+                    stop=self.stop, owned=bool(self.mine), admission=self.mine, waiting=self.waiting, unconfirmed=bool(self.unconfirmed))
 
 class Gateway:
     def __init__(self, client):
@@ -274,6 +456,29 @@ class Gateway:
                         if view is v:
                             emit(dict(method='session/activity',
                                       params=dict(sessionId=sid, revision=v.rev, **progress)))
+
+    async def activity(self):
+        # Keep the stored pages and their cursor intact. A full live page is
+        # incomplete, so absence there cannot settle a previously running row.
+        revisions = {sid: view.rev for sid, view in self.views.items()}
+        live = (await self.g.rpc('session.list', scope='live', limit=200))['sessions']
+        states = {row['session_id']: row['running'] for row in live if type(row.get('running')) is bool}
+        rows = []
+        for sid in self.rows:
+            view = self.views.get(sid)
+            owner = view.sid if view else sid
+            if view and (view.rev != revisions[sid] or view.mine or view.pending or view.waiting):
+                running = view.running
+            elif owner in states:
+                running = states[owner]
+            elif len(live) < 200:
+                running = False
+            elif view and (view.running or view.admission in view.ended or (view.turn and view.turn.finished)):
+                running = view.running
+            else:
+                continue
+            rows.append(dict(sessionId=sid, running=running))
+        return dict(rows=rows)
 
     async def listing(self, cursor=None):
         args = dict(picker=True, limit=200)
@@ -302,6 +507,10 @@ class Gateway:
         g = self.g
         if method == 'initialize':
             return {'protocolVersion':1}
+        if method == 'imageCapability':
+            return {'native': await supports_native_images(g)}
+        if method == 'activity':
+            return await self.activity()
         if method == 'catalog':
             return await self.listing(p.get('cursor'))
         sid = p.get('sid')
@@ -333,12 +542,18 @@ class Gateway:
             previous = next((w for w in self.views.values() if w.sid == snap['session_id']),None)
             active = View(snap)
             if previous:
+                active.turn = previous.turn
+                active.submitting = previous.submitting
                 active.mine = previous.mine
                 active.unconfirmed = previous.unconfirmed
                 if previous.unconfirmed:
                     match = next((r for r in snap.get('pending',[]) if r.get('input_id') == previous.unconfirmed), None)
                     if match and match.get('status') in ('queued','started') and match.get('admission_id'):
                         active.mine = match['admission_id']
+                        if active.submitting:
+                            active.turn = active.submitting
+                            active.turn.admission = active.mine
+                            active.submitting = None
                         active.unconfirmed = None
                 active.running = active.running or bool(active.mine)
                 active.rev = previous.rev + 1
@@ -359,25 +574,45 @@ class Gateway:
                 return {'conflict':True}
             # The admission layer rejects an empty attachment array. Text-only
             # requests must omit this optional field, as the Hermes CLI does.
-            v.unconfirmed = uuid.uuid4().hex
+            args = dict(session_id=v.sid, input_id=uuid.uuid4().hex, text=p['text'])
+            if 'images' in p:
+                try:
+                    args['attachments'] = await stage_images(g, v.sid, p['images'])
+                except ValueError:
+                    return {'refusal': 'invalid_params'}
+                except Exception:
+                    return {'refusal': 'not_sent'}
+                if v.rev != p['revision'] or v.gap:
+                    return {'conflict': True}
+            v.unconfirmed = args['input_id']
+            v.submitting = Submission(v.unconfirmed, v.replay)
             try:
-                receipt = await g.rpc('prompt.submit', session_id=v.sid, input_id=v.unconfirmed, text=p['text'])
+                receipt = await g.rpc('prompt.submit', **args)
             except Exception as exc:
                 from hermes_cli.gateway_client import GatewayRPCError, NOT_SENT
                 if isinstance(exc, GatewayRPCError) and str(exc) in ('invalid_params','permission_denied','session_busy','not_found','runtime_draining'):
                     v.unconfirmed = None
+                    v.submitting = None
                     return {'refusal':str(exc)}
                 if str(exc)==NOT_SENT:
                     v.unconfirmed = None
+                    v.submitting = None
                     return {'refusal':'not_sent'}
                 raise
             if receipt.get('voice_stopped'):
                 v.unconfirmed = None
+                v.submitting = None
                 return {'refusal':'voice_stopped'}
             a = receipt['admission_id']
             if not a or receipt.get('status') not in ('queued','started','terminal'):
                 raise RuntimeError('unknown')
             v.unconfirmed = None
+            v.turn, v.submitting = v.submitting, None
+            if v.turn.admission and v.turn.admission != a:
+                v.turn = Submission(args['input_id'], v.replay)
+            v.turn.admission = a
+            if receipt['status'] == 'terminal':
+                v.settle_receipt(a, receipt)
             if a not in v.ended and receipt.get('status')!='terminal':
                 v.running = True
                 v.mine = a
@@ -389,31 +624,48 @@ class Gateway:
                 v.messages.append(dict(role='user',text=p['text']))
             else:
                 v.dirty = True
-            v.stop = 'cancelled' if receipt.get('outcome')=='cancelled' else ''
+            if receipt.get('outcome') in ('cancelled', 'interrupted'):
+                v.stop = 'cancelled'
+            elif a not in v.ended:
+                v.stop = ''
             v.rev += 1
             # A subsequent history read must never turn a confirmed submit into
             # an ambiguous failure. The next poll reconciles the transcript.
-            return dict(sessionId=sid, **v.result(sid))
+            return dict(sessionId=sid, submittedAdmission=a, **v.result(sid))
         elif method == 'cancel':
-            if not v.mine:
+            if not v.mine or p.get('expected') != v.mine:
                 return {'conflict':True}
-            from hermes_cli.gateway_client import GatewayRPCError
+            from hermes_cli.gateway_client import GatewayRPCError, NOT_SENT
             a = v.mine
             try:
-                await g.rpc('prompt.cancel',session_id=v.sid,admission_id=a)
-            except GatewayRPCError as e:
-                if str(e)!='stale_generation':
-                    raise
-                r = await g.rpc('prompt.receipt',session_id=v.sid,admission_id=a)
-                if r.get('status')!='started' or v.mine!=a:
-                    return {'conflict':True}
-                await g.rpc('session.interrupt',session_id=v.sid,execution_generation=r['execution_generation'])
+                try:
+                    receipt = await g.rpc('prompt.cancel', session_id=v.sid, admission_id=a)
+                except GatewayRPCError as exc:
+                    if str(exc) != 'stale_generation':
+                        raise
+                    receipt = await g.rpc('prompt.receipt', session_id=v.sid, admission_id=a)
+                    if receipt.get('status') != 'started' or v.mine != a:
+                        return {'conflict': True}
+                    await g.rpc('session.interrupt', session_id=v.sid,
+                                execution_generation=receipt['execution_generation'])
+            except GatewayRPCError as exc:
+                return {'refusal': str(exc)}
+            except Exception as exc:
+                if str(exc) == NOT_SENT:
+                    return {'refusal': 'not_sent'}
+                raise
+            if receipt.get('admission_id') != a or receipt.get('status') not in ('started', 'terminal'):
+                raise RuntimeError('unknown')
+            if v.mine == a and receipt['status'] == 'terminal':
+                v.settle_receipt(a, receipt)
             v.last_check = 0
         elif method not in ('open','new','read'):
             raise ValueError()
         await v.read(g)
         if method=='read' and v.rev==p.get('revision'):
             return {'unchanged':True}
+        if method == 'cancel' and v.mine == a:
+            return dict(sessionId=sid, cancelAccepted=True, **v.result(sid))
         return dict(sessionId=sid, **v.result(sid))
 
 async def main():

@@ -303,7 +303,12 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
           check(workspace(ctx)||delegated(ctx),'设备授权已变化。',403)
           check(ctx.generation===generation,'设备控制状态已变更，请刷新。')
         }
-        return await platforms.request(path,data,ctx.local?'local':ctx.principal.key)
+        const recheckFiles=async()=>{
+          await recheckIdentity(ctx)
+          check(!delegates.has(ctx)&&ctx.generation===generation&&!closing&&!transitioning&&!job&&
+            (mode==='desktop'||workspace(ctx)),'附件发送权限已变化，未发送。',403)
+        }
+        return await platforms.request(path,data,ctx.local?'local':ctx.principal.key,data?.files?recheckFiles:undefined)
       }
       finally{activeCalls--}
     }
@@ -449,7 +454,8 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
         : path==='/threads'||path==='/projects'||readReceipt.test(path)||
           thread&&['send','steer','interrupt','answer','pin','settings'].includes(data.action)||
           path==='/take'&&data.automatic===true||path==='/release'||path==='/cancel')
-      const external=control&&/^\/platforms(?:\/(?:hermes|deepseek)(?:\/[\w-]{43}(?:\/\d{1,12})?)?)?$/.test(path)
+      const platformPoll=data===undefined&&/^[/]platforms[/](hermes|deepseek)[/]activity$/.test(path)
+      const external=control&&!Object.hasOwn(data??{},'files')&&(platformPoll||/^\/platforms(?:\/(?:hermes|deepseek)(?:\/[\w-]{43}(?:\/\d{1,12})?)?)?$/.test(path))
       check(allowed||external,'此操作超出副端授权范围。',403)
       const result=await request(path,data,target)
       check(permitted(),'授权已变化，请在副端核对操作结果。',403)

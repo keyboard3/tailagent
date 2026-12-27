@@ -16,6 +16,7 @@ function add(item) {
   turns.push(turn)
   return turn.id
 }
+add({kind:'progress',text:'本轮进度'})
 const first = add({ questions: [
   { key: 'q1', title: '要执行哪些操作？', options: ['推送到 main', '跳过'] },
   { key: 'q2', title: '发布到哪里？', options: ['部署到 Mac', '稍后再说'] },
@@ -59,6 +60,7 @@ try {
   await page.locator('.quick-agree').first().evaluate(el => { el.click(); el.click() })
   await page.getByText('测试完成', { exact: true }).waitFor()
   const pixels = locator => locator.evaluate(el => parseFloat(getComputedStyle(el).fontSize))
+  assert.equal(await pixels(page.locator('.progress-message .markdown p').first()), 13)
   assert.equal(await pixels(page.locator('.user-message .user-bubble').last()), 15)
   assert.equal(await pixels(page.getByText('测试完成', { exact: true })), 15)
   assert.equal(sent.length, 2)

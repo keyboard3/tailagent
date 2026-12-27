@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {localPath} from './install-root.mjs'
 import {imageKeyPattern} from './images.mjs';
 import {validateFiles} from './uploads.mjs';
+import {parsePlatformUpload} from './platform-upload.mjs';
 import {createHistoryStreams} from './history-streams.mjs';
 import {validControl} from './windows-controller.mjs';
 import {createWindowsStreams} from './windows-streams.mjs';
@@ -31,6 +32,7 @@ async function readBody(req, limit) {
 }
 
 async function parseUpload(body, contentType, ownerPath) {
+  if(ownerPath?.startsWith('/api/owner/platforms/'))return parsePlatformUpload(body,contentType);
   let form;
   try { form=await new Response(body,{headers:{'Content-Type':contentType}}).formData(); }
   catch { return; }
@@ -121,7 +123,8 @@ export function mobileServer(gateway, {
       }
       if (owner && path.startsWith('/api/owner/')) {
         ownerMultipart=req.method==='POST'&&h['content-type']?.split(';')[0]==='multipart/form-data'&&
-          (path==='/api/owner/threads'||/^\/api\/owner\/threads\/[0-9a-f-]{36}$/.test(path));
+          (path==='/api/owner/threads'||/^\/api\/owner\/platforms\/(?:hermes|deepseek)\/[\w-]{43}$/.test(path)||
+           /^\/api\/owner\/threads\/[0-9a-f-]{36}$/.test(path));
         const multipart=ownerMultipart;
         if (!['GET','POST'].includes(req.method) || h['x-mobile-request']!=='1' ||
             (req.method==='POST' && (h.origin!==origin || (!multipart&&h['content-type']?.split(';')[0]!=='application/json'))))

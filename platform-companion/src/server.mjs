@@ -4,13 +4,18 @@ import {createWebAssets,isWebAsset} from './web-assets.mjs'
 import {createServeIdentity} from './owner-identity.mjs'
 import {createPlatforms} from './platforms.mjs'
 
+import {parsePlatformUpload} from './platform-upload.mjs'
+
 const limit=400000
+const uploadLimit=20*1024**2+128*1024
+const activity=/^\/api\/platforms\/(hermes|deepseek)\/activity$/
 const route=/^\/api\/platforms(?:\/(hermes|deepseek)(?:\/([\w-]{43})(?:\/(\d{1,12}))?)?)?$/
 const actions=new Set(['connect','more','new','disconnect'])
-const sessionActions=new Set(['open','older','send','cancel'])
+const sessionActions=new Set(['open','older','read','send','cancel'])
 
 export function createCompanion({host,identify=createServeIdentity(host),platforms=createPlatforms(),assets=createWebAssets({dist:fileURLToPath(new URL('../dist/',import.meta.url)),windows:true})}){
   if(!/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:10444$/.test(host))throw Error('Invalid private host')
+  let uploading=0
   const origin='https://'+host
   const server=createServer({requestTimeout:15000,headersTimeout:10000},async (req,res)=>{
     res.setHeader('Cache-Control','no-store')
@@ -24,14 +29,17 @@ export function createCompanion({host,identify=createServeIdentity(host),platfor
       res.end(JSON.stringify(body))
     }
     const deny=()=>json(403,{message:'请用这台电脑所属的 Tailscale 账号打开私网入口。'})
+    let uploadSlot=false
     try{
       const {headers:h,url:path,method}=req
       if(h.host!==host||req.headersDistinct.host?.length!==1||!['GET','POST'].includes(method))return deny()
       const write=method==='POST'
       const launch=!write&&path==='/'&&h['sec-fetch-mode']==='navigate'&&h['sec-fetch-dest']==='document'
       if(!launch&&((h.origin&&h.origin!==origin)||(h['sec-fetch-site']&&!['same-origin','none'].includes(h['sec-fetch-site']))))return deny()
-      if(write&&(h.origin!==origin||h['content-type']?.split(';')[0]!=='application/json'))return deny()
-      const match=route.exec(path)
+      const contentType=h['content-type']?.split(';')[0]
+      const multipart=write&&contentType==='multipart/form-data'
+      if(write&&(h.origin!==origin||(!multipart&&contentType!=='application/json')))return deny()
+      const match=route.exec(path)||(!write&&activity.exec(path))
       const asset=!write&&isWebAsset(path)&&path!=='/sw.js'
       if(!match&&!asset)return json(404,{message:'没有这个入口。'})
       if(match&&h['x-mobile-request']!=='1')return deny()
@@ -46,22 +54,42 @@ export function createCompanion({host,identify=createServeIdentity(host),platfor
       }
       let data
       if(write){
-        if(!match[1]||match[3])return deny()
+        if(!match[1]||match[3]||(multipart&&!match[2]))return deny()
+        if(multipart){
+          if(uploading>=2)return json(503,{message:'附件上传繁忙，请稍后再试。'})
+          uploading++
+          uploadSlot=true
+        }
+        const max=multipart?uploadLimit:limit
+        if(Number(h['content-length'])>max)return json(413,{message:'请求过大。'})
         const chunks=[]
         let size=0
         for await(const chunk of req.iterator({destroyOnReturn:false})){
           size+=chunk.length
-          if(size>limit)return json(413,{message:'消息过长。'})
+          if(size>max)return json(413,{message:'消息过长。'})
           chunks.push(chunk)
         }
-        try{data=JSON.parse(Buffer.concat(chunks).toString('utf8'))}catch{return json(400,{message:'请求格式错误。'})}
+        const bytes=Buffer.concat(chunks)
+        if(multipart){
+          try{data=await parsePlatformUpload(bytes,h['content-type'])}
+          catch(e){return json(e.statusCode||400,{message:e.statusCode?e.message:'附件格式错误。'})}
+          if(!data)return json(400,{message:'附件请求格式错误。'})
+          if((await identify(req,true))?.key!==who.key)return deny()
+        }else{
+          try{data=JSON.parse(bytes.toString('utf8'))}catch{return json(400,{message:'请求格式错误。'})}
+          if(Object.hasOwn(data??{},'files'))return deny()
+        }
         if(!data||typeof data!=='object'||Array.isArray(data)||!(match[2]?sessionActions:actions).has(data.action))return deny()
       }
-      json(200,await platforms.request(path.slice(4),data,who.key))
+      const recheck=async()=>{
+        if((await identify(req,true))?.key!==who.key)
+          throw Object.assign(new Error(),{statusCode:403,publicMessage:'设备身份已变化，未发送。'})
+      }
+      json(200,await platforms.request(path.slice(4),data,who.key,...(data?.files?[recheck]:[])))
     }catch(e){
       if(e.publicMessage)return json(e.statusCode,{message:e.publicMessage})
       json(503,{message:'平台未能确认操作，请重新核对会话。'})
-    }
+    }finally{if(uploadSlot)uploading--}
   })
   return {server,platforms}
 }

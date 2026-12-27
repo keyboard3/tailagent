@@ -44,7 +44,13 @@ Open the sidebar and tap the current platform to select Codex, Hermes or DeepSee
 - Compressed history requires built-in Node.js Zstandard decompression. Previews keep up to 400 recent messages and 800,000 UTF-16 code units, excluding reasoning and raw tool records. On Node.js 20 or with oversized or unverifiable logs, only resume may be available. Titles for large logs may update after opening.
 - [Hermes](https://hermesagent.com/docs/developer-guide/acp-internals) supports loading earlier messages through its local desktop gateway. Expand groups of tool calls to see categories and known statuses. Tool arguments and outputs stay off the page. In ACP fallback mode the session list and replay depend on ACP capabilities.
 
-The web interface supports text prompts, updates and cancellation. Permission requests are declined and surfaced to the user. The selected agent's local settings and billing apply. New chats use separate private working folders. Update the web interface and the corresponding Relay backend together.
+Active sessions appear first, followed by verified unread replies from the current connection. Seeing a reply clears its marker. Only confirmed runs started through this Relay can be stopped here. Reconnecting refreshes status without resending messages.
+
+Open the target computer’s page directly and use **＋** or paste to attach images and documents. Send up to six attachments per message, up to 8 MiB per image, 16 MiB per document and 20 MiB total. Re-select pending files after reloading or switching platforms.
+
+Relay uses native image input when available. Documents such as PDFs and Word files, and images on connections without native image input, are saved in the target computer’s private `.local/uploads/` directory. The platform receives their absolute paths in the conversation. Reading them depends on the agent’s tools and permissions. Files may remain on disk after submission or when the outcome is uncertain. Check the original conversation before retrying.
+
+The selected agent's local settings and billing apply. New chats use separate private working folders. Update the web interface and the corresponding Relay backend together.
 
 This unofficial, self-hosted beta is for one trusted user. Keep your computer online. The interface is in Simplified Chinese. This project is independent of OpenAI.
 
