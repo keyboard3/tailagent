@@ -34,7 +34,7 @@ const label = computed(() => {
   if (!props.connected) return '正在恢复实时连接'
   if (props.latest && now.value - lastUpdate.value < 3000)
     return props.latest.kind === 'progress' ? '正在更新进度' : '正在回答'
-  if (props.activity?.running) return '正在执行工具'
+  if (props.activity?.running) return ''
   if (props.activity?.thinking) return '正在思考'
   if (props.activity?.waiting) return '等待中'
   return '正在处理'
@@ -42,20 +42,22 @@ const label = computed(() => {
 </script>
 
 <template>
-  <ToolActivity v-if="activity?.total" :activity="activity" />
-  <div class="phone-activity" :class="{ paused: waiting || !connected }">
+  <ToolActivity v-if="activity?.total" :activity="activity">
+    <time v-if="!label" title="从本机首次看到本轮运行开始计时">{{ elapsed }}</time>
+  </ToolActivity>
+  <div v-if="label" class="phone-activity" :class="{ paused: waiting || !connected }">
     <span class="activity-label" role="status">
       <CircleHelp v-if="waiting" :size="15" /><WifiOff v-else-if="!connected" :size="15" />
       <Radio v-else :size="15" />{{ label }}
     </span>
     <span v-if="effort && strengths[effort]">{{ strengths[effort] }}思考</span>
-    <span v-if="updates">{{ updates }} 条进度</span>
+    <span v-if="updates">{{ updates }} 条进展</span>
     <time title="从本机首次看到本轮运行开始计时">{{ elapsed }}</time>
   </div>
 </template>
 
 <style scoped>
-.phone-activity { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin: 12px 0 16px; color: var(--phone-muted); font-size: 12px; line-height: 20px; }
+.phone-activity { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin: 5px 0 16px; color: var(--phone-muted); font-size: 12px; line-height: 20px; }
 .activity-label { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--green); }
 .paused .activity-label { color: var(--phone-alert); }
 time { font-variant-numeric: tabular-nums; margin-inline-start: auto; }

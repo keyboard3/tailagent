@@ -60,7 +60,7 @@ function receive(event: Event, imagesOnly: boolean) {
   <div ref="picker" class="attachment-picker" @keydown.esc="escape">
     <button ref="toggle" class="icon-button attachment-toggle" type="button" aria-label="添加附件"
       :aria-expanded="open" aria-controls="attachment-sources" :disabled="disabled" @click="open = !open">
-      <Plus :size="22" aria-hidden="true" />
+      <Plus :size="18" aria-hidden="true" />
     </button>
     <div v-show="open" id="attachment-sources" class="attachment-menu" role="group" aria-label="添加附件">
       <button type="button" @click="choose(camera)"><Camera :size="19" aria-hidden="true" />拍照</button>

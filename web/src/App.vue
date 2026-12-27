@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import PlatformMenu from './PlatformMenu.vue'
+import { useProjectPreview } from './projectPreview'
+import { composerKeys, useSlowSend } from './composer'
 import QuickSwitch from './QuickSwitch.vue'
 import ChangePreview from './ChangePreview.vue'
 import { activate } from './recent'
@@ -140,6 +142,7 @@ const settingsOpen = ref(false)
 const tasksOpen = ref(false)
 const query = ref('')
 const openProjects = ref(new Set<string>())
+const projectPreview = useProjectPreview()
 const projects = ref<Project[]>([])
 const projectsError = ref('')
 const showAllProjects = ref(false)
@@ -198,14 +201,16 @@ const attachmentPreview = ref<DraftAttachment>()
 const attachmentDialog = ref<HTMLDialogElement>()
 const mobileViewportHeight = ref<number>()
 const browsingQuestions = ref(false)
-const previousQuestionAvailable = ref(false)
-const nextQuestionAvailable = ref(false)
 let nextAttachmentId = 0
 let attachmentDraftGeneration = 0
 const attachments = computed(() => (selected.value && attachmentDrafts.get(selected.value.id)) ?? [])
 const attachmentError = computed(() => selected.value && attachmentErrors.get(selected.value.id))
 const preparing = computed(() => !!selected.value && preparingAttachments.has(selected.value.id))
 const pending = computed(() => selected.value && delivery.value[selected.value.id])
+const sendKeys = composerKeys()
+const slowSend = useSlowSend(() => pending.value?.clientId)
+const uploading = computed(() => pending.value?.state === 'sending' &&
+  pending.value.progress !== undefined && pending.value.progress !== 100)
 const sendError = computed(() => selected.value ? sendErrors.value[selected.value.id] : '')
 const searchText = computed(() => query.value.trim().toLocaleLowerCase())
 function matchesSearch(...values: (string | undefined)[]) {
@@ -217,10 +222,11 @@ function projectThreads(group: Project) {
 }
 const visibleThreads = computed(() => threads.value.filter(thread => matchesSearch(thread.title, thread.project, thread.projectKey)))
 const visibleProjects = computed(() => {
-  if (searchText.value) {
-    return projects.value.filter(group => matchesSearch(group.name, group.key) || projectThreads(group).length)
-  }
-  return showAllProjects.value ? projects.value : projects.value.slice(0, projectPreviewCount)
+  const groups = searchText.value || showAllProjects.value ? projects.value : projects.value.slice(0, projectPreviewCount)
+  return groups.map(group => ({
+    ...group,
+    preview: projectPreview.preview(group.key, projectThreads(group), selected.value?.id, !!searchText.value),
+  })).filter(group => matchesSearch(group.name, group.key) || group.preview.visible.length)
 })
 const pinnedThreads = computed(() => visibleThreads.value.filter(thread => thread.pinned))
 const recentThreads = computed(() => visibleThreads.value.filter(thread => !thread.pinned))
@@ -979,7 +985,6 @@ type ReadingPosition = {
 }
 const readingPositions = new Map<string, ReadingPosition>()
 let restoringPosition = false
-let questionStop: { item: HTMLElement; scrollTop: number } | undefined
 let questionScrollInput = false
 let readingAnchorObserver: ResizeObserver | undefined
 let updateSeekEpoch: number | undefined
@@ -1097,30 +1102,6 @@ function rememberReadingPosition(id: string) {
   }
 }
 
-function questionTargets(el: HTMLElement) {
-  const questions = Array.from(el.querySelectorAll<HTMLElement>('[data-user-question]'))
-  if (questionStop && Math.abs(questionStop.scrollTop - el.scrollTop) <= 2) {
-    const index = questions.indexOf(questionStop.item)
-    if (index !== -1) return { previous: questions[index - 1], next: questions[index + 1] }
-  }
-  const top = readerTop(el) + 16
-  let previous: HTMLElement | undefined
-  for (const item of questions) {
-    const offset = item.getBoundingClientRect().top
-    if (offset < top - 4) previous = item
-    if (offset > top + 4) return { previous, next: item }
-  }
-  return { previous, next: undefined }
-}
-
-function updateQuestionNavigation() {
-  const el = timeline.value
-  if (!el?.clientHeight) return
-  const targets = questionTargets(el)
-  previousQuestionAvailable.value = !!targets.previous || !!historyCursor.value
-  nextQuestionAvailable.value = !!targets.next && (distanceFromBottom(el) > 4 || browsingQuestions.value)
-}
-
 async function jumpToReply(reply: Reply, jump: { epoch: number }) {
   const key = JSON.stringify([reply.turnId, reply.itemId])
   const el = timeline.value
@@ -1144,7 +1125,6 @@ async function jumpToReply(reply: Reply, jump: { epoch: number }) {
   if (!target || !conversationVisible.value || !el.clientHeight) return false
   readingAnchorObserver?.disconnect()
   browsingQuestions.value = false
-  questionStop = undefined
   questionScrollInput = false
   el.scrollTop += target.getBoundingClientRect().top - readerTop(el) - 16
   onTimelineScroll()
@@ -1154,25 +1134,6 @@ async function jumpToReply(reply: Reply, jump: { epoch: number }) {
     recordRendered(reply.thread.id, [reply])
   }
   return true
-}
-
-async function jumpToQuestion(direction: 'previous' | 'next') {
-  const el = timeline.value
-  if (!el || restoringPosition || olderLoading.value) return
-  readingAnchorObserver?.disconnect()
-  const epoch = selectionEpoch
-  let target = questionTargets(el)[direction]
-  if (!target && direction === 'previous' && historyCursor.value) {
-    await loadOlder()
-    if (selectionEpoch !== epoch) return
-    target = questionTargets(el).previous
-  }
-  if (!target) return
-  browsingQuestions.value = true
-  questionScrollInput = false
-  el.scrollTop += target.getBoundingClientRect().top - readerTop(el) - 16
-  questionStop = { item: target, scrollTop: el.scrollTop }
-  updateQuestionNavigation()
 }
 
 function noteReadingInput() {
@@ -1202,11 +1163,9 @@ async function scrollToBottom() {
   if (selectionEpoch !== epoch || restoringPosition) return
   readingAnchorObserver?.disconnect()
   browsingQuestions.value = false
-  questionStop = undefined
   questionScrollInput = false
   if (timeline.value) timeline.value.scrollTop = timeline.value.scrollHeight
   slideToBottom.value = false
-  updateQuestionNavigation()
   scheduleReplyRead()
 }
 
@@ -1219,11 +1178,9 @@ function onTimelineScroll() {
   }
   if (questionScrollInput) {
     browsingQuestions.value = false
-    questionStop = undefined
     questionScrollInput = false
   }
   slideToBottom.value = distanceFromBottom(el) >= 75
-  updateQuestionNavigation()
   if (!slideToBottom.value) scheduleReplyRead()
 }
 
@@ -1433,7 +1390,6 @@ async function openThread(thread: Thread, reveal = true, waitForHistory = false,
   updateSeekEpoch = bookmark ? epoch : undefined
   restoringPosition = !!position || !!bookmark
   browsingQuestions.value = restoringPosition
-  questionStop = undefined
   questionScrollInput = false
   reading?.abort()
   stopStream()
@@ -1500,7 +1456,6 @@ async function openThread(thread: Thread, reveal = true, waitForHistory = false,
   }
   restoringPosition = false
   restoringBookmark = undefined
-  updateQuestionNavigation()
   if (reveal) el?.focus({ preventScroll: true })
   if (waitForHistory) await firstRead
 }
@@ -1575,7 +1530,6 @@ async function loadOlder() {
       await nextTick()
       if (el && epoch === selectionEpoch) {
         el.scrollTop = empty ? el.scrollHeight : offset + el.scrollHeight - height
-        updateQuestionNavigation()
       }
       break
     }
@@ -1590,13 +1544,11 @@ watch(timeline, (el, _prev, cleanup) => {
   if (!el) return
   const observer = new ResizeObserver(() => {
     if (!slideToBottom.value && !browsingQuestions.value && !restoringPosition) el.scrollTop = el.scrollHeight
-    updateQuestionNavigation()
     scheduleReplyRead()
   })
   observer.observe(el)
   cleanup(() => observer.disconnect())
 })
-watch([visibleTurns, historyCursor, immersive], updateQuestionNavigation, { flush: 'post' })
 
 function dismissUnknown() {
   const id = selected.value?.id
@@ -1692,12 +1644,6 @@ async function dispatchMessage(text: string, files: DraftAttachment[], suggestio
     }
     if (selected.value?.id === id) void refreshHistory()
   }
-}
-
-function onComposerKey(event: KeyboardEvent) {
-  if (event.key !== 'Enter' || (!event.metaKey && !event.ctrlKey) || event.isComposing || event.keyCode === 229) return
-  event.preventDefault()
-  void send()
 }
 
 function updateComposerViewport() {
@@ -1902,7 +1848,7 @@ onBeforeUnmount(() => {
             </button>
             <div v-if="openProjects.has(group.key)" class="project-threads">
               <p v-if="projectPages[group.key]?.sharedRoot" class="inline-feedback">含同名项目共用目录下尚未分配的会话。</p>
-              <ThreadRow v-for="thread in projectThreads(group)" :key="thread.id" :thread="thread" :active="selected?.id === thread.id"
+              <ThreadRow v-for="thread in group.preview.visible" :key="thread.id" :thread="thread" :active="selected?.id === thread.id"
                 :unread="unreadThreadIds.has(thread.id)" :busy="pinBusy" :waiting="pinBusy && pinActionId === thread.id"
                 @open="openThread" @pin="togglePin" />
               <p v-if="projectPages[group.key]?.error" class="inline-feedback" role="status">{{ projectPages[group.key].error }}
@@ -1910,7 +1856,11 @@ onBeforeUnmount(() => {
               </p>
               <p v-else-if="projectPages[group.key]?.loading" class="inline-feedback" role="status">正在加载项目会话…</p>
               <p v-else-if="!projectPages[group.key]?.threads.length" class="inline-feedback">还没有可打开的会话。</p>
-              <button v-if="projectPages[group.key]?.nextCursor" class="text-button" type="button"
+              <button v-if="group.preview.hidden" class="text-button" type="button"
+                :aria-expanded="group.preview.open" @click="projectPreview.toggle(group.key)">
+                {{ group.preview.open ? '收起会话' : '展开更多（' + group.preview.hidden + '）' }}
+              </button>
+              <button v-if="projectPages[group.key]?.nextCursor && (!group.preview.hidden || group.preview.open)" class="text-button" type="button"
                 :disabled="projectPages[group.key].loading" @click="loadProject(group.key, true)">加载更多项目会话 <ChevronDown :size="14" /></button>
             </div>
           </div>
@@ -2023,8 +1973,7 @@ onBeforeUnmount(() => {
             <section v-for="turn in visibleTurns" :key="turn.id" class="turn" :data-turn-id="turn.id"
               :data-completed-turn="turn.status.toLowerCase() === 'completed' ? '' : undefined">
               <template v-for="item in turn.items" :key="item.id">
-                <article v-if="item.kind === 'user'" class="user-message" :data-reading-item="JSON.stringify([turn.id, item.id])"
-                  :data-user-question="item.replies?.length ? undefined : ''">
+                <article v-if="item.kind === 'user'" class="user-message" :data-reading-item="JSON.stringify([turn.id, item.id])">
                   <span class="sr-only">你</span>
                   <dl v-if="item.replies?.length" class="user-bubble question-replies">
                     <template v-for="(reply, index) in item.replies" :key="index">
@@ -2077,7 +2026,6 @@ onBeforeUnmount(() => {
             </section>
             <article v-if="pending?.preview" class="user-message pending-message" aria-label="你的消息" :key="pending.clientId">
               <div class="user-bubble">{{ pending.preview }}</div>
-              <p class="message-byline">{{ pending.state === 'sending' ? '正在提交' : pending.state === 'accepted' ? '已受理，等待同步' : '结果待确认' }}</p>
             </article>
             <p v-else-if="!previewing && activeStatus && (activeStatus !== '已完成' || visibleTurns.at(-1)?.id === latest?.id)"
               class="turn-status" :class="{ running: activeStatus === '进行中' }" role="status">
@@ -2090,22 +2038,11 @@ onBeforeUnmount(() => {
         </div>
 
         <footer ref="composerRegion" class="composer-region">
-          <div v-if="previousQuestionAvailable || nextQuestionAvailable || slideToBottom || browsingQuestions"
+          <div v-if="slideToBottom || browsingQuestions"
             class="timeline-navigation" role="group" aria-label="消息导航">
             <button v-if="slideToBottom || browsingQuestions" class="jump-button text-button" type="button" @click="scrollToBottom">
               <ArrowDown :size="15" aria-hidden="true" /> 查看最新
             </button>
-            <div v-if="previousQuestionAvailable || nextQuestionAvailable" class="question-navigation">
-              <button class="icon-button" type="button" aria-label="上一条提问" title="上一条提问"
-                :disabled="!previousQuestionAvailable || olderLoading" @click="jumpToQuestion('previous')">
-                <LoaderCircle v-if="olderLoading" class="spinning" :size="15" aria-hidden="true" />
-                <ChevronUp v-else :size="17" aria-hidden="true" />
-              </button>
-              <button class="icon-button" type="button" aria-label="下一条提问" title="下一条提问"
-                :disabled="!nextQuestionAvailable || olderLoading" @click="jumpToQuestion('next')">
-                <ChevronDown :size="17" aria-hidden="true" />
-              </button>
-            </div>
           </div>
           <div class="composer-wrap">
             <UpdateNotice v-if="showUpdate && !drawerOpen && (narrowLayout || !settingsOpen)"
@@ -2126,15 +2063,14 @@ onBeforeUnmount(() => {
               <OwnerSwitch v-if="handoffReadOnly" :thread="selected.id" action="continue" />
               <button v-else-if="readiness.retry" class="text-button" type="button" :disabled="checkingHistory" @click="recover">{{ checkingHistory ? '核对中' : '重新核对' }}</button>
             </div>
-            <div v-if="pending" class="delivery-notice" :class="{ uncertain: pending.state === 'unknown' }" role="status">
-              <LoaderCircle v-if="pending.state === 'sending'" class="spinning" :size="16" /><CircleHelp v-else :size="16" />
-              <span v-if="pending.state === 'sending' && pending.progress !== undefined" class="upload-progress">
-                <span>{{ pending.progress === 100 ? '附件已上传，正在提交…' : '正在上传附件…' }}</span>
+            <div v-if="pending && (uploading || pending.state === 'unknown')" class="delivery-notice" :class="{ uncertain: pending.state === 'unknown' }" role="status">
+              <LoaderCircle v-if="uploading" class="spinning" :size="16" /><CircleHelp v-else :size="16" />
+              <span v-if="uploading" class="upload-progress">
+                <span>正在上传附件…</span>
                 <progress max="100" :value.attr="pending.progress ?? undefined" aria-label="附件上传进度"></progress>
               </span>
-              <span v-else-if="pending.state === 'accepted'">{{ pending.message || '已受理，正在等待桌面端同步，请勿重复发送。' }}</span>
-              <span v-else>{{ pending.state === 'sending' ? '正在提交…' : '发送结果待确认，正在核对会话。' }} {{ pending.message }}</span>
-              <button v-if="pending.state !== 'sending'" class="text-button" type="button" @click="recover">重新核对</button>
+              <span v-else>发送结果待确认，正在核对会话。{{ pending.message }}</span>
+              <button v-if="pending.state === 'unknown'" class="text-button" type="button" @click="recover">重新核对</button>
               <button v-if="pending.state === 'unknown' && writeAccess && connection === 'live'" class="text-button" type="button" @click="dismissUnknown">停止等待</button>
             </div>
             <div v-if="sendError" class="composer-notice send-error">
@@ -2164,9 +2100,12 @@ onBeforeUnmount(() => {
                   :disabled="preparing || attachments.length >= attachmentLimit" @files="addAttachments" />
                 <textarea ref="textarea" rows="1" :value="draft" aria-label="消息草稿"
                   :placeholder="writeAccess ? '给 Codex 发消息…' : '在此保留草稿…'"
-                  @input="editDraft(($event.target as HTMLTextAreaElement).value)" @keydown="onComposerKey" @paste="onComposerPaste"></textarea>
+                  @input="editDraft(($event.target as HTMLTextAreaElement).value)" v-on="sendKeys" @paste="onComposerPaste"></textarea>
                 <button class="send-button" type="submit" :disabled="!canSend" aria-label="发送消息"
-                  :aria-describedby="showSendReason ? 'send-reason' : undefined"><ArrowUp :size="21" /></button>
+                  :aria-describedby="showSendReason ? 'send-reason' : undefined">
+                  <LoaderCircle v-if="pending?.state === 'sending' || pending?.state === 'accepted'" class="spinning" :size="19" />
+                  <ArrowUp v-else :size="21" />
+                </button>
               </div>
             </form>
             <dialog ref="attachmentDialog" class="attachment-preview" aria-label="附件图片预览" @close="attachmentPreview = undefined"
@@ -2192,7 +2131,10 @@ onBeforeUnmount(() => {
                 <Box :size="15" aria-hidden="true" />
                 <span>{{ modelLabel }}</span>
               </span>
-              <span class="composer-state">
+              <span v-if="pending?.state === 'accepted' && slowSend" class="composer-state" role="status">
+                等待同步 <button class="text-button" type="button" @click="recover">重新核对</button>
+              </span>
+              <span v-else class="composer-state">
                 <Monitor v-if="writeAccess" :size="14" aria-hidden="true" /><LockKeyhole v-else :size="13" aria-hidden="true" />
                 {{ draft || attachments.length ? '本地草稿' : writeAccess ? '桌面端处理' : '只读会话' }}
               </span>

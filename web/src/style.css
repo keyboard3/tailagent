@@ -229,15 +229,10 @@ svg { flex-shrink: 0; }
 .composer-wrap { padding-top: 12px; padding-bottom: max(11px, env(safe-area-inset-bottom)); }
 .timeline-navigation {
   position: absolute; bottom: calc(100% + 8px); inset-inline: 0;
-  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 5px;
-  width: min(100%, 798px); margin-inline: auto; padding-inline: 13px; pointer-events: none;
+  display: flex; justify-content: center; pointer-events: none;
 }
 .timeline-navigation button { pointer-events: auto; }
-.jump-button, .question-navigation { border: 1px solid var(--line); background: var(--control); box-shadow: 0 3px 12px #2a493315; }
-.jump-button { grid-column: 2; grid-row: 1; border-radius: 20px; min-height: 38px; }
-.question-navigation { grid-column: 3; grid-row: 1; justify-self: end; display: flex; border-radius: 10px; }
-.question-navigation .icon-button { width: 36px; height: 36px; }
-.question-navigation .icon-button:disabled { opacity: .38; }
+.jump-button { border: 1px solid var(--line); background: var(--control); box-shadow: 0 3px 12px #2a493315; border-radius: 20px; min-height: 38px; }
 .composer { border: 1px solid #d5e0d3; background: #fffefa; border-radius: 15px; padding: 6px; }
 .composer:focus-within { border-color: #7ea58c; box-shadow: 0 0 0 2px #d8e7d9; }
 .composer-row { display: flex; align-items: flex-end; gap: 7px; position: relative; }
@@ -312,7 +307,6 @@ svg { flex-shrink: 0; }
     pointer-events: none;
   }
   .conversation.is-immersive .timeline-navigation button { pointer-events: none; }
-  .question-navigation .icon-button { width: 43px; height: 43px; }
   .workspace.drawer-open .sidebar { display: flex; position: fixed; z-index: 4; inset: 0 auto 0 0; width: min(370px, calc(100% - 32px)); height: auto; padding-left: env(safe-area-inset-left); border-right: 1px solid var(--line); box-shadow: 10px 0 35px #263d3438; }
   .drawer-open .sidebar-header { padding-left: 16px; }
   .drawer-backdrop { display: block; position: fixed; z-index: 3; inset: 0; background: #1c2e2790; touch-action: none; }

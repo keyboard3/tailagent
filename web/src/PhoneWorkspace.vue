@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import PlatformMenu from './PlatformMenu.vue'
+import { useProjectPreview } from './projectPreview'
+import { composerKeys, useSlowSend } from './composer'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, Globe, History, LoaderCircle, Menu,
@@ -100,6 +102,8 @@ const attachmentsFor = useOwnerAttachments()
 const attachments = computed(() => attachmentsFor(selectedId.value))
 const hasContent = computed(() => !!draft.value.trim() || attachments.value.state.items.length > 0)
 const pending = ref(resumePending(selectedId.value))
+const sendKeys = composerKeys()
+const slowSend = useSlowSend(() => pending.value?.clientId)
 const lastSend = ref<{ total: number; relay?: number; first?: number }>()
 let firstOutput: { thread: string; turn: string; start: number } | undefined
 const action = ref<Action>()
@@ -137,19 +141,31 @@ const visibleThreads = computed(() => {
   return threads.value.filter(thread => `${thread.title} ${thread.project}`.toLocaleLowerCase().includes(term))
 })
 const projects = computed(() => {
-  const grouped = new Map<string, { key: string; name: string; rows: Thread[] }>()
-  for (const row of visibleThreads.value) {
+  const grouped = new Map<string, { key: string; name: string; rows: Thread[]; total: number }>()
+  const matches = new Set(visibleThreads.value)
+  for (const row of threads.value) {
     if (!row.project || !row.projectKey) continue
     const key = row.projectKey
-    if (!grouped.has(key)) grouped.set(key, { key, name: projectLabel(row.project), rows: [] })
-    grouped.get(key)!.rows.push(row)
+    if (!grouped.has(key)) grouped.set(key, { key, name: projectLabel(row.project), rows: [], total: 0 })
+    const group = grouped.get(key)!
+    group.total++
+    if (matches.has(row)) group.rows.push(row)
   }
-  return [...grouped.values()].sort((a, b) => Math.max(...b.rows.map(t => t.updatedAt)) - Math.max(...a.rows.map(t => t.updatedAt)))
+  return [...grouped.values()].filter(group => group.rows.length)
+    .sort((a, b) => Math.max(...b.rows.map(t => t.updatedAt)) - Math.max(...a.rows.map(t => t.updatedAt)))
 })
 const expanded = ref(new Set(restore('expanded-projects').split(',').filter(Boolean)))
+const projectPreview = useProjectPreview()
 const showAll = ref(false)
 const showPins = ref(false)
-const projectRows = computed(() => query.value.trim() || showAll.value ? projects.value : projects.value.slice(0, 5))
+const projectRows = computed(() => {
+  const searching = !!query.value.trim()
+  const groups = searching || showAll.value ? projects.value : projects.value.slice(0, 5)
+  return groups.map(group => ({
+    ...group,
+    preview: projectPreview.preview(group.key, group.rows, selectedId.value, searching),
+  }))
+})
 function toggleProject(key: string) {
   if (!expanded.value.delete(key)) expanded.value.add(key)
   store('expanded-projects', [...expanded.value].join(','))
@@ -171,6 +187,7 @@ const activeId = computed(() => detail.value?.activeId ?? null)
 const liveRequests = computed(() => detail.value?.requests ?? [])
 const blocked = computed(() => detail.value?.blocked?.trim() ?? '')
 const uncertain = computed(() => Boolean(detail.value?.uncertain))
+const awaitingEcho = computed(() => !!pending.value && !actionError.value && (!!action.value || !!pending.value.accepted))
 const writeAllowed = computed(() =>
   Boolean(detail.value && !loading.value && !syncError.value && !blocked.value && !uncertain.value &&
     !pending.value && !props.busy && !action.value && !checking.value))
@@ -179,6 +196,9 @@ const currentModel = computed(() => models.value.find(model => model.id === deta
 const composerHint = computed(() => activeId.value ? '追加给当前轮次…' : '给 Codex 发消息…')
 const syncLabel = computed(() => {
   if (syncError.value) return '连接中断'
+  if (awaitingEcho.value) {
+    return connected.value ? '实时连接' : '同步中'
+  }
   if (!detail.value || checking.value) return '正在同步'
   if (uncertain.value) return '待核对'
   if (liveRequests.value.length) return '等待你处理'
@@ -577,20 +597,23 @@ function manualAnswer(request: PhoneRequest) {
 }
 function chooseAnswer(request: PhoneRequest, question: Question, option: string) {
   if (!writeAllowed.value) return
+  answerConfirmation.value = undefined
   answers.value[answerKey(request, question)] = option
   if (hasAnswers(request) && !manualAnswer(request)) respond(request, true)
 }
-const answerConfirmation = ref<{ key: string; message: string; id: string }>()
+const answerConfirmation = ref<{ key: string; message: string; id: string; approval: boolean }>()
+function selectedAnswer(request: PhoneRequest, q: Question) {
+  const answer = answers.value[answerKey(request, q)]?.trim()
+  const description = q.options?.find(o => o.label === answer)?.description
+  return [answer, description].filter(Boolean).join('\n')
+}
 function responseSummary(request: PhoneRequest) {
-  const rows = request.questions?.map(q => {
-    const answer = answers.value[answerKey(request, q)]?.trim()
-    const description = q.options?.find(o => o.label === answer)?.description
-    return [q.question, answer, description].filter(Boolean).join('\n')
-  }) ?? []
+  const rows = request.questions?.map(q => [q.question, selectedAnswer(request, q)].join('\n')) ?? []
   return [request.title, request.detail, ...rows].filter(Boolean).join('\n\n')
 }
 function responseKey(request: PhoneRequest) {
-  return JSON.stringify([selectedId.value, activeId.value, request.id, request.kind, responseSummary(request)])
+  if (request.kind === 'approval') return JSON.stringify([selectedId.value, activeId.value, request.id, request.kind, responseSummary(request)])
+  return JSON.stringify([selectedId.value, activeId.value, request, responseSummary(request)])
 }
 function confirmAnswer() {
   const pendingAnswer = answerConfirmation.value
@@ -600,20 +623,25 @@ function confirmAnswer() {
     respond(request, true, pendingAnswer.key)
   }
 }
-watch([selectedId, activeId, liveRequests], () => {
+watch([selectedId, activeId, liveRequests, answers, writeAllowed], () => {
   const current = answerConfirmation.value
-  if (current && !liveRequests.value.some(r => responseKey(r) === current.key)) answerConfirmation.value = undefined
-})
+  if (current && ((!current.approval && !writeAllowed.value) || !liveRequests.value.some(r => responseKey(r) === current.key))) answerConfirmation.value = undefined
+}, { deep: true, flush: 'sync' })
+watch(draft, () => {
+  if (!answerConfirmation.value?.approval) answerConfirmation.value = undefined
+}, { flush: 'sync' })
 function respond(request: PhoneRequest, accept: boolean, confirmedKey?: string) {
   if (!writeAllowed.value) return
-  const message = responseSummary(request)
-  if (accept && (request.kind === 'approval' || needsConfirmation(message)) && confirmedKey !== responseKey(request)) {
-    answerConfirmation.value = { key: responseKey(request), message, id: request.id }
+  if (request.kind === 'question' && !hasAnswers(request)) return
+  const approval = request.kind === 'approval'
+  const confirm = approval || request.questions?.some(q =>
+    needsConfirmation(selectedAnswer(request, q), [request.title, request.detail, q.question].join('\n')))
+  if (accept && confirm && confirmedKey !== responseKey(request)) {
+    answerConfirmation.value = { key: responseKey(request), message: responseSummary(request), id: request.id, approval }
     return
   }
   const payload: Record<string, unknown> = { requestId: request.id, accept, turnId: activeId.value }
   if (request.kind === 'question') {
-    if (!hasAnswers(request)) return
     payload.answers = Object.fromEntries((request.questions ?? []).map(question =>
       [question.id, answers.value[answerKey(request, question)].trim()]))
   }
@@ -675,7 +703,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="phone-workspace" :style="viewportHeight ? { '--phone-height': viewportHeight + 'px' } : undefined"
-    :class="{ 'phone-mobile-thread': mobileThread, 'phone-reading': immersive }"
+    :class="{ 'phone-mobile-thread': mobileThread, 'phone-reading': immersive, 'phone-submitting': action === 'send' || action === 'steer' || pending?.accepted }"
     @pointerdown.capture="chrome.onPointerDown" @focusin="chrome.onFocus" @focusout="chrome.onBlur"
     @compositionstart="chrome.onCompositionStart" @compositionend="chrome.onCompositionEnd" @keydown="onKey">
     <div ref="phoneTop" class="phone-top" :inert="immersive">
@@ -696,7 +724,8 @@ onBeforeUnmount(() => {
             <ArrowDown :size="16" aria-hidden="true" /><span>最新消息</span>
           </button>
           <button class="phone-sync" type="button" :disabled="checking || !!action"
-            :class="{ 'has-error': syncError || uncertain }" aria-label="重新同步会话" :title="syncLabel" @click="checkSync">
+            :class="{ 'has-error': syncError || (uncertain && !awaitingEcho) }"
+            aria-label="重新同步会话" :title="syncLabel" @click="checkSync">
             <span class="phone-sync-dot" aria-hidden="true"></span><span class="phone-sync-label">{{ syncLabel }}</span><RefreshCw :size="14" aria-hidden="true" />
           </button>
         </template>
@@ -740,16 +769,20 @@ onBeforeUnmount(() => {
               <div class="phone-folder-bar">
                 <button class="phone-folder-toggle" type="button" :aria-expanded="expanded.has(p.key)" @click="toggleProject(p.key)">
                   <ChevronRight :size="14" aria-hidden="true" /><Folder :size="16" aria-hidden="true" />
-                  <strong>{{ p.name }}</strong><small>{{ p.rows.length }}</small>
+                  <strong>{{ p.name }}</strong><small>{{ p.total }}</small>
                 </button>
                 <button type="button" class="phone-icon phone-folder-add" :aria-label="'在 ' + p.name + ' 新建会话'"
                   :disabled="busy || !!action || checking || !!restore('new-pending')" @click="newInProject(p.rows)"><Plus :size="17" /></button>
               </div>
               <div v-if="expanded.has(p.key)" class="phone-folder-list">
-                <button v-for="row in p.rows" :key="row.id" class="phone-folder-thread" type="button"
+                <button v-for="row in p.preview.visible" :key="row.id" class="phone-folder-thread" type="button"
                   :aria-current="row.id === selectedId ? 'true' : undefined" :disabled="!!action || checking" @click="select(row.id)">
                   <Pin v-if="row.pinned" :size="13" aria-label="已置顶" />
                   <span>{{ titleOf(row) }}</span><time>{{ localDate(row.updatedAt) }}</time>
+                </button>
+                <button v-if="p.preview.hidden" class="phone-more" type="button"
+                  :aria-expanded="p.preview.open" @click="projectPreview.toggle(p.key)">
+                  {{ p.preview.open ? '收起会话' : '展开更多（' + p.preview.hidden + '）' }}
                 </button>
               </div>
             </div>
@@ -820,10 +853,10 @@ onBeforeUnmount(() => {
                   :text="item.text" :compact="item.kind === 'user'" />
                 <PhoneQuestions v-if="item.questions?.length" :questions="item.questions" :replies="replies"
                   :current="turn.id === detail?.turns.at(-1)?.id && !liveRequests.length"
-                  :disabled="!writeAllowed" @submit="submitChoices(item.id, $event)" />
+                  :disabled="!writeAllowed" :draft="draft" @submit="submitChoices(item.id, $event)" />
                 <ChatImages v-if="direct && item.images?.length" :thread-id="selectedId" :scope="scope" :images="item.images" />
                 <AgreeButton v-if="settingsAllowed && turn.id === detail?.turns.at(-1)?.id && suggestion?.itemId === item.id"
-                  :key="turn.id + item.id" :actions="suggestion.actions" @agree="agree(turn.id, item.id, $event)" />
+                  :key="turn.id + item.id" :actions="suggestion.actions" :draft="draft" @agree="agree(turn.id, item.id, $event)" />
                 <ul v-if="item.files?.length" class="sent-files" aria-label="已发文件">
                   <li v-for="(file, index) in item.files" :key="index" class="sent-file"><FileText :size="15" />{{ file }}</li>
                 </ul>
@@ -837,7 +870,6 @@ onBeforeUnmount(() => {
             </section>
 
             <article v-if="pending" class="phone-message phone-message--user phone-local" aria-label="你的消息">
-              <p class="phone-byline" role="status">{{ pending.accepted ? '已接收，正在同步' : action ? '发送中' : '待核对' }}</p>
               <div class="phone-user-bubble phone-echo">{{ [pending.draft, ...(pending.attachmentNames ?? [])].filter(Boolean).join('\n') }}</div>
             </article>
             <PhoneActivity v-if="activeId" :key="activeId" :activity="activity?.turn === activeId ? activity : undefined" :started="observedAt" :updates="progressCount"
@@ -875,6 +907,9 @@ onBeforeUnmount(() => {
                   <div v-if="manualAnswer(request)" class="phone-request-actions">
                     <button class="phone-primary" type="submit" :disabled="!writeAllowed || !hasAnswers(request)">提交回答</button>
                   </div>
+                  <ConfirmReply v-if="answerConfirmation?.id === request.id && !answerConfirmation.approval"
+                    :key="answerConfirmation.key" :message="answerConfirmation.message"
+                    @cancel="answerConfirmation = undefined" @send="confirmAnswer" />
                 </form>
               </article>
             </section>
@@ -883,21 +918,23 @@ onBeforeUnmount(() => {
 
         <div ref="composerRegion" class="phone-composer-region" :inert="immersive">
           <div class="phone-composer-wrap">
-            <div v-if="syncError || blocked || uncertain || actionError || (pending && !action) || modelsError" class="phone-notice" role="status">
+            <div v-if="syncError || (blocked && !uncertain) || (uncertain && !pending) || actionError || modelsError" class="phone-notice" role="status">
               <p v-if="syncError">{{ syncError }} 草稿已保留。</p>
-              <p v-if="blocked">{{ blocked }}</p>
-              <p v-if="uncertain">当前操作结果待核对。会话同步后再继续。</p>
+              <p v-if="blocked && !uncertain">{{ blocked }}</p>
+              <p v-if="uncertain && !pending">当前操作结果待核对。会话同步后再继续。</p>
               <p v-if="actionError">{{ actionError }}</p>
               <p v-if="modelsError">{{ modelsError }}</p>
-              <p v-if="pending && !action">{{ pending.accepted ? '已接收，等待会话同步，请勿重复发送。' : '发送结果待核对，请先确认会话中是否已有这条消息。' }}</p>
-              <button v-if="pending && !action && !uncertain" class="phone-secondary" type="button"
+            </div>
+            <div v-if="pending && !action && (!pending.accepted || slowSend)" class="phone-byline" role="status">
+              <span>{{ pending.accepted ? '等待同步' : '发送结果待核对，请先确认会话中是否已有这条消息。' }}</span>
+              <button v-if="!uncertain" class="phone-secondary" type="button"
                 :disabled="checking" @click="clearPendingAfterCheck">已核对会话，恢复操作</button>
             </div>
             <form class="phone-composer" @submit.prevent="send">
               <OwnerAttachments :direct="direct" :key="selectedId" :thread-id="selectedId" :draft="attachments"
                 :disabled="!writeAllowed || !!liveRequests.length">
                 <textarea :value="draft" :placeholder="composerHint" aria-label="会话草稿" rows="2"
-                  @input="rememberDraft(($event.target as HTMLTextAreaElement).value)"></textarea>
+                  v-on="sendKeys" @input="rememberDraft(($event.target as HTMLTextAreaElement).value)"></textarea>
               </OwnerAttachments>
               <div class="phone-tools">
                 <QuickSwitch v-if="isNarrow" :items="threads" :current="selectedId" :previous="previousId"
@@ -913,7 +950,7 @@ onBeforeUnmount(() => {
                 <button class="phone-send" type="submit" :aria-label="activeId ? '追加给当前轮次' : '发送消息'"
                   :title="activeId ? '追加给当前轮次' : '发送消息'"
                   :disabled="!writeAllowed || !hasContent || attachments.state.preparing || !!liveRequests.length">
-                  <LoaderCircle v-if="action === 'send' || action === 'steer'" :size="19" class="phone-spin" aria-hidden="true" />
+                  <LoaderCircle v-if="action === 'send' || action === 'steer' || pending?.accepted" :size="19" class="phone-spin" aria-hidden="true" />
                   <ArrowUp v-else :size="20" aria-hidden="true" />
                 </button>
               </div>
@@ -922,7 +959,7 @@ onBeforeUnmount(() => {
         </div>
       </template>
     </main>
-    <ConfirmReply v-if="answerConfirmation" :message="answerConfirmation.message"
+    <ConfirmReply v-if="answerConfirmation?.approval" approval :message="answerConfirmation.message"
       @cancel="answerConfirmation = undefined" @send="confirmAnswer" />
   </div>
 </template>

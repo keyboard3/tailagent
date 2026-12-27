@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowUp, Check, ChevronDown, Folder, LoaderCircle, RefreshCw, Search, X } from 'lucide-vue-next'
 import PhonePicker from './PhonePicker.vue'
+import { composerKeys } from './composer'
 import OwnerAttachments from './OwnerAttachments.vue'
 import type { OwnerAttachmentDraft } from './useOwnerAttachments'
 import { ArrowLeft, FolderPlus, FolderOpen, MessageCircle, ChevronRight } from 'lucide-vue-next'
@@ -21,6 +22,7 @@ const props = defineProps<{
 const emit = defineEmits<{ open: [thread: string]; lock: [busy: boolean] }>()
 const text = ref(props.restore('new-text'))
 const pending = ref(props.restore('new-pending'))
+const sendKeys = composerKeys()
 const pendingFiles = ref(props.restore('new-pending-files'))
 const project = ref(props.sources.length && !pending.value ? '' : props.restore('new-project'))
 const model = ref(props.restore('new-model'))
@@ -176,10 +178,9 @@ onBeforeUnmount(() => { gone = true; window.clearTimeout(timer) })
 
 <template>
   <div class="new-work">
-    <div v-if="pending" class="new-sending">
+    <div v-if="pending" class="new-sending phone-transcript">
       <article class="phone-message phone-message--user phone-local" aria-label="你的消息">
         <div v-if="preview" class="phone-user-bubble phone-echo">{{ preview }}</div>
-        <p class="phone-byline" role="status">{{ saving ? '创建并发送中' : '待核对' }}</p>
       </article>
     </div>
     <div v-else class="new-intro">
@@ -198,12 +199,13 @@ onBeforeUnmount(() => { gone = true; window.clearTimeout(timer) })
     <div class="phone-composer-region">
       <div class="phone-composer-wrap">
         <div v-if="!saving && (pending || error)" class="phone-notice" role="status">
-          <p>{{ pending ? '正在核对首条消息，请勿重复发送。' : error }}</p>
+          <p>{{ pending ? '首条消息结果待确认。' : error }}</p>
           <button v-if="pending && !saving" type="button" class="phone-secondary" @click="check">核对结果</button>
         </div>
         <form class="phone-composer" @submit.prevent="submit">
-          <OwnerAttachments v-if="!pending" :direct="direct" :draft="attachments" thread-id="" :disabled="locked">
-            <textarea v-model="text" rows="3" maxlength="100000" aria-label="新会话草稿"
+          <OwnerAttachments :direct="direct" :draft="attachments" thread-id="" :disabled="locked">
+            <textarea v-if="pending" rows="3" readonly aria-label="新会话草稿" placeholder="给 Codex 发消息…"></textarea>
+            <textarea v-else v-model="text" v-on="sendKeys" rows="3" maxlength="100000" aria-label="新会话草稿"
               :placeholder="current ? '给 Codex 发消息…' : '先写下想法，再选择项目…'"></textarea>
           </OwnerAttachments>
           <div class="phone-tools">
@@ -260,7 +262,7 @@ onBeforeUnmount(() => { gone = true; window.clearTimeout(timer) })
 
 <style scoped>
 .new-work { grid-row: 1 / -1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.new-sending { flex: 1; overflow: auto; padding: 22px 18px; }
+.new-sending { flex: 1; overflow: auto; }
 .new-intro { flex: 1; min-height: 0; padding: 20px; overflow: auto; display: flex; align-items: center; justify-content: safe center; flex-direction: column; }
 .new-intro h2 { font-size: 23px; margin: 17px 0 22px; letter-spacing: -.6px; }
 .new-intro p,.project-list p { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; text-align: center; }

@@ -86,7 +86,7 @@ function show(file: File) {
 .owner-attachments > p[role=alert] { color: var(--phone-alert); }
 .owner-input { display: flex; align-items: flex-start; gap: 4px; }
 .owner-input :deep(.attachment-picker) { position: relative; flex: none; }
-.owner-input :deep(.attachment-toggle) { background: var(--control); color: var(--green); }
+.owner-input :deep(.attachment-toggle) { margin-top: -2px; }
 .owner-input :deep(.attachment-menu) { width: min(218px, 75vw); }
 .owner-input :slotted(textarea) { flex: 1; min-width: 0; }
 .attachment-preview { margin: auto; }

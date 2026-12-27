@@ -10,6 +10,7 @@ const props = defineProps<{
   replies: ReadonlyMap<string, ReadonlyMap<string, string>>
   current: boolean
   disabled: boolean
+  draft: string
 }>()
 const emit = defineEmits<{ submit: [choices: { index: number; answer: string }[]] }>()
 const picks = ref<Record<string, string>>({})
@@ -22,13 +23,15 @@ const ready = computed(() => open.value.length && open.value.every(row => picks.
 const manual = computed(() => open.value.some(row => !row.options.length || custom.value[row.key]))
 function choose(key: string, option: string) {
   if (props.disabled || !props.current) return
+  confirmation.value = ''
   custom.value[key] = false
   picks.value[key] = option
   if (!manual.value) submit()
 }
 const confirmation = ref('')
 const preview = computed(() => open.value.map(row => [row.title, picks.value[row.key]].join('\n')).join('\n\n'))
-watch(() => [props.disabled, props.current, preview.value], () => { confirmation.value = '' }, { flush: 'sync' })
+watch(() => [props.disabled, props.current, props.draft, JSON.stringify(open.value), preview.value],
+  () => { confirmation.value = '' }, { flush: 'sync' })
 function confirm() {
   const message = confirmation.value
   confirmation.value = ''
@@ -36,7 +39,7 @@ function confirm() {
 }
 function submit() {
   if (!props.current || props.disabled || !ready.value) return
-  if (needsConfirmation(preview.value)) confirmation.value = preview.value
+  if (open.value.some(row => needsConfirmation(picks.value[row.key], row.title))) confirmation.value = preview.value
   else send()
 }
 function send() {
@@ -57,17 +60,17 @@ function send() {
         </button>
         <textarea rows="1" :aria-label="'其他回答，' + q.title" :placeholder="q.options.length ? '或填写其他回答' : '填写你的回答'"
           :value="custom[q.key] ? picks[q.key] : ''"
-          @input="custom[q.key] = true; picks[q.key] = ($event.target as HTMLTextAreaElement).value"></textarea>
+          @input="confirmation = ''; custom[q.key] = true; picks[q.key] = ($event.target as HTMLTextAreaElement).value"></textarea>
       </template>
       <ul v-else><li v-for="(option, i) in q.options" :key="i">{{ option }}</li></ul>
     </fieldset>
     <button v-if="current && open.length && manual" type="submit" :disabled="disabled || !ready" class="submit-choice">提交回答</button>
+    <ConfirmReply v-if="confirmation" :key="confirmation" :message="confirmation" @cancel="confirmation = ''" @send="confirm" />
   </form>
-  <ConfirmReply v-if="confirmation" :message="confirmation" @cancel="confirmation = ''" @send="confirm" />
 </template>
 
 <style scoped>
-.phone-questions { display: grid; gap: 14px; padding: 14px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); overflow-wrap: anywhere; }
+.phone-questions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 14px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); overflow-wrap: anywhere; }
 fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
 legend { font-size: 14px; font-weight: 650; padding: 0; line-height: 1.6; }
 p, ul { margin: 6px 0 0; font-size: 13px; color: var(--muted); }

@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Menu, ArrowUp, ArrowDown, Square, SquarePen, RefreshCw, ChevronLeft, X, LoaderCircle, Unplug } from 'lucide-vue-next'
 import PlatformMenu from './PlatformMenu.vue'
+import { composerKeys } from './composer'
 import QuickSwitch from './QuickSwitch.vue'
 import { activate } from './recent'
 import { type External, names, localGet, localSet } from './platform'
@@ -28,6 +29,7 @@ const current = ref<Detail>()
 const connecting = ref(false)
 const acting = ref(false)
 const sending = ref(false)
+const sendKeys = composerKeys()
 let reading: Promise<unknown> | undefined
 const stopped = ref(false)
 const error = ref('')
@@ -167,6 +169,7 @@ async function act(action:'send'|'cancel'){
   if(!view||unavailable.value||error.value)return
   if(action==='send'&&(!draft.value.trim()||view.running||view.stop==='unknown'))return
   acting.value=true;sending.value=action==='send'
+  if(sending.value)void nextTick(follow)
   const n=++serial
   try{
     await reading?.catch(()=>{})
@@ -215,7 +218,7 @@ onBeforeUnmount(()=>{
 </script>
 
 <template>
-  <div class="external" :style="height ? {height:height+'px'} : undefined" :class="{ reading: immersive }" @pointerdown.capture="chrome.onPointerDown"
+  <div class="external" :style="height ? {height:height+'px'} : undefined" :class="{ reading: immersive, sending }" @pointerdown.capture="chrome.onPointerDown"
     @focusin="chrome.onFocus" @focusout="chrome.onBlur" @compositionstart="chrome.onCompositionStart"
     @compositionend="chrome.onCompositionEnd">
     <aside v-show="!small || drawer" class="external-side">
@@ -257,10 +260,13 @@ onBeforeUnmount(()=>{
           <p v-if="!current">请选择或新建会话。</p>
           <template v-else>
             <p v-if="current.partial" class="ext-help">仅显示当前连接可见的内容，之前的记录请在原平台查看。</p>
-            <p v-if="!current.messages.length && !current.partial">可以发送第一条消息了。</p>
+            <p v-if="!current.messages.length && !current.partial && !sending">可以发送第一条消息了。</p>
             <article v-for="(m,i) in current.messages" :key="i" class="phone-message" :data-index="i"
               :class="'phone-message--'+m.role" :aria-label="m.role==='user'?'你':names[name]">
               <MessageBody :text="m.text" :compact="m.role==='user' && name!=='hermes'" :class="{'phone-user-bubble':m.role==='user'}" />
+            </article>
+            <article v-if="sending" class="phone-message phone-message--user" aria-label="你">
+              <MessageBody :text="draft" :compact="name!=='hermes'" class="phone-user-bubble" />
             </article>
             <div v-if="current.running" class="progress" role="status">
               <div class="phase"><LoaderCircle class="spinning" :size="15"/>{{ current.phase }}<span v-if="current.tools">工具调用 {{ current.tools }} 次</span></div>
@@ -275,16 +281,15 @@ onBeforeUnmount(()=>{
       </div>
       <footer ref="footer" :inert="immersive">
         <p v-if="error" role="alert">{{ error }}<button v-if="current" type="button" :disabled="unavailable" @click="enter(current.id)">重新核对</button><button v-else @click="openList"><ChevronLeft :size="16"/>返回列表</button></p>
-        <p v-else-if="sending" role="status">正在发送…</p>
         <p v-else-if="current?.stop==='unknown'" role="status">发送结果待核对，草稿已保留。<button type="button" :disabled="unavailable" @click="enter(current.id)">重新核对</button></p>
         <form v-if="current" @submit.prevent="act('send')">
           <QuickSwitch v-if="small" :items="list" :current="current.id" :storage="prefix+'quick'"
             :ready="!!epoch" :disabled="unavailable" @select="enter" />
-          <textarea :value="draft" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
+          <textarea :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
             :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="2" maxlength="60000"></textarea>
           <button v-if="current.running&&current.runId" type="button" :disabled="unavailable" aria-label="停止当前轮次" @click="act('cancel')"><Square :size="16"/></button>
           <span v-else-if="current.running" class="watching">同步中</span>
-          <button v-else type="submit" :disabled="unavailable||!!error||!draft.trim()||current.stop==='unknown'" aria-label="发送"><LoaderCircle v-if="sending" class="spinning" :size="19"/><ArrowUp v-else :size="21"/></button>
+          <button v-else type="submit" :disabled="unavailable||!!error||!draft.trim()||current.stop==='unknown'" aria-label="发送"><LoaderCircle v-if="sending" class="spinning" :size="19"/><ArrowUp v-else :size="17"/></button>
         </form>
       </footer>
     </main>
@@ -299,6 +304,7 @@ onBeforeUnmount(()=>{
 .external-bar strong,.external-bar :deep(.platform-menu) { flex: 1; min-width: 0; margin-inline: 0; }
 .external button { border: 0; background: transparent; min-height: 42px; padding: 7px 11px; border-radius: 12px; color: inherit; display: inline-flex; align-items: center; justify-content: center; gap: 7px; font-size: 14px; }
 .external button:disabled { opacity: .5; }
+.external.sending button:disabled:not([type=submit]) { opacity: 1; }
 .external .ext-new, .external input { border: 1px solid var(--line); background: var(--raised); }
 .external input { margin-top: 10px; border-radius: 12px; padding: 10px 12px; color: inherit; font-size: 16px; }
 .external nav, .ext-timeline { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
@@ -321,7 +327,8 @@ onBeforeUnmount(()=>{
 .ext-timeline { overflow-anchor: none; }
 .external form { max-width: 760px; margin: 0 auto; display: flex; align-items: end; gap: 6px; border: 1px solid var(--edge); border-radius: 24px; padding: 7px; }
 .external textarea { min-width: 0; flex: 1; color: inherit; resize: none; background: transparent; border: none; outline: none; padding: 6px 9px; font: inherit; font-size: 16px; line-height: 1.45; }
-.external form button:not(.quick-trigger) { border-radius: 50%; background: var(--green); color: var(--base); width: 42px; }
+.external form button:not(.quick-trigger) { position: relative; border-radius: 9px; background: var(--green); color: var(--base); width: 32px; min-height: 32px; padding: 0; margin-block: 5px; }
+.external form button:not(.quick-trigger)::after { content: ""; position: absolute; inset: -6px -4px; }
 .external form :deep(.quick-trigger) { flex: 0 0 40px; padding: 0; color: var(--green); }
 @media(max-width:700px){
   .external { grid-template-columns: minmax(0,1fr); }
