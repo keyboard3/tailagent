@@ -31,8 +31,10 @@ function notify(handler, ...args) {
 
 export function createOwnerClient({
   executable, cwd, env, spawnProcess = spawn, onEvent, onExit, onRequest,
-  experimentalSteps = false, timeoutMs = 30_000
+  experimentalSteps = false, timeoutMs = 30_000, acpArgs
 }) {
+  // ACP also uses newline-delimited JSON-RPC. Only internal launchers supply argv.
+  const frameFor = acpArgs ? value => encode({jsonrpc:'2.0', ...value}) : encode;
   const pending = new Map();
   const serverRequests = new Set();
   const writes = new Set();
@@ -101,12 +103,12 @@ export function createOwnerClient({
     if (terminal) throw terminal;
     if (pending.size >= maxPending) throw failure('busy', 'Too many pending app-server requests.');
     const id = ++nextId;
-    const payload = encode({ id, method, params });
+    const payload = frameFor({ id, method, params });
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(failure('timeout', `App-server request timed out: ${method}.`, { dispatched: true }));
-      }, timeoutMs);
+      }, acpArgs && method === 'session/prompt' ? 3600000 : timeoutMs);
       pending.set(id, { resolve, reject, timer });
       // A failed write retires the transport and rejects all RPCs still in flight.
       write(payload).catch(() => {});
@@ -117,15 +119,15 @@ export function createOwnerClient({
     let payload;
     try {
       if (!onRequest) {
-        payload = encode({ id, error: { code: -32601, message: 'This client does not handle server requests.' } });
+        payload = frameFor({ id, error: { code: -32601, message: 'This client does not handle server requests.' } });
       } else {
         const result = await onRequest(method, params);
         if (result === undefined) throw new Error();
-        payload = encode({ id, result });
+        payload = frameFor({ id, result });
         if (!Object.hasOwn(JSON.parse(payload), 'result')) throw new Error();
       }
     } catch {
-      payload = encode({ id, error: { code: -32000, message: 'The client declined the server request.' } });
+      payload = frameFor({ id, error: { code: -32000, message: 'The client declined the server request.' } });
     }
     if (serverRequests.delete(id)) await write(payload);
   }
@@ -142,7 +144,7 @@ export function createOwnerClient({
       } else if (!validId(message.id) || serverRequests.has(message.id)) {
         return false;
       } else if (serverRequests.size >= maxPending) {
-        write(encode({ id: message.id, error: { code: -32000, message: 'The client is busy.' } })).catch(() => {});
+        write(frameFor({ id: message.id, error: { code: -32000, message: 'The client is busy.' } })).catch(() => {});
       } else {
         serverRequests.add(message.id);
         void answerRequest(message).catch(() => {});
@@ -195,7 +197,7 @@ export function createOwnerClient({
   }
 
   async function launch() {
-    const args = ['app-server', '--listen', 'stdio://'];
+    const args = acpArgs ?? ['app-server', '--listen', 'stdio://'];
     if (experimentalSteps === true) args.unshift('--enable', 'step_model_switching');
     const spawnError = failure('spawn', 'Could not start the official app-server.');
     try {
@@ -218,11 +220,15 @@ export function createOwnerClient({
     for (const stream of [child.stdin, child.stdout, child.stderr]) {
       stream.on('error', () => retire(failure('io', 'The app-server stream reported an error.')));
     }
+    if (acpArgs) return sendRequest('initialize', {
+      protocolVersion: 1, clientCapabilities: {},
+      clientInfo: {name:'mobidesk-relay',version:'0.2.0'}
+    });
     await sendRequest('initialize', {
       clientInfo: { name: 'mobidesk_phone_owner', version: '0.2.0' },
       capabilities: { experimentalApi: true }
     });
-    await write(encode({ method: 'initialized', params: {} }));
+    await write(frameFor({ method: 'initialized', params: {} }));
     if (terminal) throw terminal;
   }
 
@@ -246,6 +252,11 @@ export function createOwnerClient({
       }
       await starting;
       return sendRequest(method, params);
+    },
+    async cancelSession(sessionId) {
+      if (!acpArgs || !starting || !sessionId) throw failure('protocol','No ACP session');
+      await starting;
+      await write(frameFor({method:'session/cancel',params:{sessionId}}));
     },
     async close() {
       if (exitInfo) {

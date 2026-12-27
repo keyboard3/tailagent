@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PlatformMenu from './PlatformMenu.vue'
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import type { ListPage } from './thread'
 import App from './App.vue'
@@ -154,6 +155,7 @@ onBeforeUnmount(() => {
     :handoff-returning="!!handoff" :handoff-thread-id="handoffTarget"
     @invalidate="invalidate" @handoff-complete="message => emit('handoffComplete', message)" />
   <main v-else-if="error" class="session" role="status">
+      <PlatformMenu />
       <OwnerSwitch />
       <p>{{ error }}</p>
       <button class="text-button" @click="retry">重试</button>

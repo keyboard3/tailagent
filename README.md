@@ -4,19 +4,37 @@
 
 **Scroll to read edge to edge. Tap to bring the conversation controls back.**
 
-Pick up a Codex conversation on your phone. As you scroll through a long answer, story or code sample, the header and composer slide away. Tap a quiet spot in the text to reply without scrolling to the end.
+Pick up a Codex conversation on your phone. As you scroll through a long answer, story or code sample, the header and composer slide away. Tap a quiet spot in the text to reply without scrolling to the end. A slim line on the left marks replies, and one on the right marks your messages. Thread titles stay in the sidebar.
 
-| Standard · 71.2% reading height | Immersive · 100% reading height |
+| Standard · 78.0% reading height | Immersive · 100% reading height |
 | :---: | :---: |
 | <img src="docs/assets/reading-normal.png" width="310" alt="With the header and composer visible, the story reaches its second section"> | <img src="docs/assets/reading-immersive.png" width="310" alt="With controls hidden, the same view includes the third section of the story"> |
 
-Same sample conversation, text size and starting point. In Edge touch emulation with a **390 × 820 CSS pixel** viewport and phone control on Windows, the reading area grew from 584 to 820 pixels. That’s **236 extra pixels, or about 40% more vertical room**. The percentages measure available conversation height divided by the visible app height. They include whitespace and exclude system bars, browser chrome and the soft keyboard. Results vary by device and screen state.
+Same sample conversation, text size and starting point. In Edge touch emulation with a **390 × 820 CSS pixel** viewport and phone control on Windows, the reading area grew from 640 to 820 pixels. That’s **180 extra pixels, or about 28% more vertical room**. The percentages measure available conversation height divided by the visible app height. They include whitespace and exclude system bars, browser chrome and the soft keyboard. Results vary by device and screen state.
 
 ## Continue from your phone
 
 - Browse projects and pinned threads, read Markdown, Mermaid diagrams and images, and add the web app to your home screen.
 - On supported Windows setups, take control from the sidebar, create a thread, choose a model, steer or interrupt a running task, then hand control back. See the [Windows guide](WINDOWS.md).
 - During phone control, follow streamed answers and tool activity. When the app detects a single suggestion at the end of the latest reply, tapping **同意** sends that word immediately and keeps your draft. Tool approvals remain separate.
+
+## Local platform switching (experimental)
+
+On phones, the lower-left switcher shows up to four conversations with platform labels. Recent visits in this tab take priority for 30 minutes. Remaining slots show local suggestions. Drafts and reading positions stay separate. See [device and platform boundaries](docs/devices.md) for the optional Windows companion and the multi-device design.
+
+### Projects and change previews
+
+In phone control mode, **新建会话 → 选择项目** lets you select a recent project, register an existing folder, create an empty project or start an unassigned conversation. Unassigned conversations share an account-specific scratch directory and retain their history. Registration does not send the draft.
+
+The folder picker uses existing `~/Developer` and `~/dev` directories, plus the parent of the installation if named dev, Developer or projects. Override with `MOBIDESK_PROJECT_ROOTS` using absolute directories separated by semicolons on Windows or colons on macOS. Choose trusted project folders only. This setting controls adding projects. Existing conversations retain their original working directories.
+
+Expand **代码变更** to inspect completed file edits recorded by Codex for the current account. Large patches are truncated and labeled. Direct shell writes may be absent. Folder management and previews require the updated Relay backend.
+
+### Local agents
+
+Open the sidebar and tap the current platform to select Codex, Hermes or DeepSeek Harness when detected. Choosing an external platform starts its local ACP service. A view change keeps running tasks alive. The Codex handoff controls stay independent. Drafts and reading positions are scoped per platform and session.
+
+[Hermes](https://hermesagent.com/docs/developer-guide/acp-internals) lists ACP-visible sessions and can replay their messages. [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/acp-app/README.md) resumes eligible sessions without replaying previous messages. The mobile view supports text prompts, updates, tool counts and cancellation. Permission requests are declined and surfaced to the user. The selected agent's local settings and billing apply. New chats use separate private working folders. Windows launchers have been checked in isolated profiles. macOS CLI discovery still needs a device test. This feature needs the new Relay backend.
 
 This unofficial, self-hosted beta is for one trusted user. Keep your computer online. The interface is in Simplified Chinese. This project is independent of OpenAI.
 

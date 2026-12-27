@@ -24,16 +24,16 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 66px;
-  padding: calc(9px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) 9px max(20px, env(safe-area-inset-left));
+  min-height: 54px;
+  padding: calc(5px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) 5px max(20px, env(safe-area-inset-left));
   border-bottom: 1px solid var(--line);
   background: var(--base);
 }
 
 .phone-heading { min-width: 0; flex: 1; }
-.phone-owner { display: flex; align-items: center; gap: 6px; color: var(--green); font-size: 12px; }
+.phone-owner { white-space: nowrap; display: flex; align-items: center; gap: 6px; color: var(--green); font-size: 12px; }
 .phone-heading h1 { margin: 2px 0 0; font-size: clamp(16px, 3.3vw, 19px); line-height: 1.3; }
-.phone-heading h1, .phone-project, .phone-thread-copy > *, .phone-previous small {
+.phone-heading h1, .phone-host, .phone-thread-copy > *, .phone-previous small {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -131,16 +131,7 @@
   grid-template-rows: minmax(0, 1fr) auto;
   position: relative;
 }
-.phone-context {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--line);
-}
-.phone-project { min-width: 0; color: var(--phone-muted); font-size: 12px; }
-.phone-sync { margin-inline-start: auto; padding: 0 4px; font-size: 12px; color: var(--phone-muted); }
+.phone-sync { margin-inline-start: auto; flex: none; padding: 0 4px; font-size: 12px; color: var(--phone-muted); }
 .phone-sync-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
 .phone-sync.has-error .phone-sync-dot { background: var(--phone-alert); }
 .phone-request-link { padding-inline: 6px; color: var(--phone-alert); font-size: 12px; }
@@ -165,24 +156,18 @@
 .phone-turn + .phone-turn { margin-top: 24px; }
 .phone-message { min-width: 0; margin-block: 0 18px; }
 .phone-byline { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 12px; font-weight: 650; color: var(--phone-muted); }
-.phone-byline img { border-radius: 5px; }
 .phone-message--user { display: flex; flex-direction: column; align-items: flex-end; }
 .phone-message--user .phone-user-bubble {
   max-width: min(100%, 610px);
   width: fit-content;
-  padding: 10px 14px;
-  border-radius: 16px 16px 5px 16px;
-  background: var(--bubble);
+  padding: 0;
   line-height: 1.65;
   overflow-wrap: anywhere;
 }
 .phone-message--user .chat-pictures, .phone-message--user .sent-files { max-width: 100%; }
-.phone-message--progress { padding-inline-start: 12px; border-inline-start: 2px solid var(--edge); }
 .phone-turn-status { color: var(--phone-alert); font-size: 12px; }
 .phone-echo { white-space: pre-wrap; font-size: 14px; }
-.phone-streaming .phone-byline::after {
-  content: ''; width: 5px; height: 5px; border-radius: 50%; background: var(--green);
-}
+.phone-local .phone-byline { order: 1; margin: 5px 0 0; font-weight: 400; }
 
 .phone-requests { display: grid; gap: 10px; }
 .phone-request {
@@ -333,11 +318,21 @@
     box-shadow: 10px 0 24px #07161531;
   }
   .phone-navigation.is-open { display: flex; }
-  .phone-context { padding-inline: max(14px, env(safe-area-inset-left)) max(14px, env(safe-area-inset-right)); }
+  .phone-latest { min-width: 40px; min-height: 44px; }
+  .phone-latest span { display: none; }
+  .phone-host { display: none; }
+  .phone-header .phone-release { min-height: 40px; }
+  .phone-header:has(.phone-request-link) .phone-sync-label { display: none; }
   .phone-transcript { padding: 17px max(15px, env(safe-area-inset-right)) 22px max(15px, env(safe-area-inset-left)); }
   .phone-composer-wrap { padding-inline: max(11px, env(safe-area-inset-left)) max(11px, env(safe-area-inset-right)); }
 }
 
+@media (max-width: 375px) {
+  .phone-header .phone-sync-label, .phone-header .phone-release svg { display: none; }
+  .phone-sync { min-width: 40px; }
+  .phone-owner svg { display: none; }
+  .phone-header { gap: 3px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .phone-spin { animation: none; }
   .phone-mobile-thread .phone-top, .phone-mobile-thread .phone-composer-region { transition: none; }

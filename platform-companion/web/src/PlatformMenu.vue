@@ -1,0 +1,56 @@
+<script setup lang="ts">
+import { inject, ref, onMounted, onBeforeUnmount } from 'vue'
+import { Layers, Check, ChevronDown, RefreshCw } from 'lucide-vue-next'
+import { platformKey, names, type Platform } from './platform'
+
+defineProps<{ disabled?: boolean }>()
+const hub = inject(platformKey)
+const open = ref(false)
+const emit = defineEmits<{ home: [] }>()
+const root = ref<HTMLElement>()
+function choose(name: Platform) {
+  open.value = false
+  hub?.choose(name)
+}
+function outside(event: Event) {
+  if (!root.value?.contains(event.target as Node)) open.value = false
+}
+onMounted(() => document.addEventListener('pointerdown', outside))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
+</script>
+
+<template>
+  <div v-if="hub" ref="root" class="platform-menu" @keydown.esc.stop="open = false">
+    <button type="button" class="platform-current" :aria-expanded="open" :disabled="disabled"
+      aria-label="切换平台" @click="open = !open">
+      <Layers :size="16" /><strong>{{ names[hub.current.value] }}</strong>
+      <ChevronDown :size="15" :class="{ turned: open }" />
+    </button>
+    <div v-if="open" class="platform-choices" role="group" aria-label="本机平台">
+      <button v-for="name of (['codex', ...hub.installed.value] as Platform[])" :key="name"
+        type="button" :aria-pressed="hub.current.value === name" @click="choose(name)">
+        {{ names[name] }} <Check v-if="hub.current.value === name" :size="15" />
+      </button>
+      <button type="button" class="rescan" @click="emit('home')"><Layers :size="14"/>全部平台</button>
+      <p v-if="hub.error.value" role="status">{{ hub.error.value }}</p>
+      <p v-else-if="!hub.ready.value">正在查找本机平台…</p>
+      <p v-else-if="!hub.installed.value.length">没有发现其他平台。</p>
+      <p v-else>切换会保留任务。Codex 在原入口打开。</p>
+      <button type="button" class="rescan" @click="hub.rescan"><RefreshCw :size="14" />重新检测</button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.platform-menu { position: relative; z-index: 5; flex: none; margin: 4px 12px 8px; color: var(--ink); }
+.platform-menu button { display: flex; align-items: center; gap: 9px; min-height: 42px; border: 0; border-radius: 10px;
+  background: transparent; padding: 0 12px; width: 100%; font-size: 14px; color: inherit; }
+.platform-menu .platform-current { background: var(--raised); border: 1px solid var(--line); }
+.platform-current strong { font-weight: 550; flex: 1; text-align: left; }
+.turned { transform: rotate(180deg); }
+.platform-choices { position: absolute; top: calc(100% + 4px); inset-inline: 0; padding: 5px; border-radius: 15px;
+  border: 1px solid var(--edge); background: var(--raised); box-shadow: 0 10px 28px #15201f19; max-height: 57dvh; overflow: auto; }
+.platform-choices button[aria-pressed=true] { color: var(--green); background: var(--control-active); justify-content: space-between; }
+.platform-choices p { color: var(--muted); font-size: 12px; line-height: 1.6; margin: 7px 11px 0; }
+.platform-choices .rescan { color: var(--green); font-size: 12px; }
+</style>

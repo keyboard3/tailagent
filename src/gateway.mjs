@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { changePreview } from './change-preview.mjs'
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { withFiles, showAttachments } from './attachment-text.mjs';
@@ -689,7 +690,12 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
       if (candidates++ < imagePageLimit) return images.publish({ id, turnId, itemId, source, project });
     };
     const turns = [];
-    for (const turn of unique.values()) turns.unshift(await publicTurn(turn, publishImage, id));
+    for (const turn of unique.values()) {
+      const view = await publicTurn(turn, publishImage, id);
+      const edits = scope === 'current' && changePreview(turn);
+      if (edits) view.edits = edits;
+      turns.unshift(view);
+    }
     const page = { turns, nextCursor, writable: !reason, reason, settings };
     if (cursor === null && typeof thread?.path === 'string') historyPaths.set(page, { id, path: thread.path });
     return page;

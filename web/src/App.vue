@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import PlatformMenu from './PlatformMenu.vue'
+import QuickSwitch from './QuickSwitch.vue'
+import ChangePreview from './ChangePreview.vue'
+import { activate } from './recent'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   ArrowDown, ArrowUp, Bell, Box, Check, ChevronDown, ChevronRight, ChevronUp, CircleHelp, FileText, Folder, FolderOpen, List, Monitor,
@@ -47,6 +51,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ invalidate: [message?: string]; handoffComplete: [message?: string] }>()
 const scope = props.scope
+const quickTarget = scope ? activate('codex', scope) : ''
 const handoffLoading = ref(!!props.handoffReturning)
 const cacheSuffix = scope ? ':windows:' + scope : ''
 const diagnostics = ref(false)
@@ -128,6 +133,7 @@ let feedbackTimer: ReturnType<typeof setTimeout> | undefined
 const pinActionId = ref('')
 const threadList = ref<HTMLElement>()
 const selected = ref<Thread>()
+const confirmedThread = ref('')
 const mobileView = ref(false)
 const sidebarOpen = ref(true)
 const settingsOpen = ref(false)
@@ -226,7 +232,7 @@ const projectNameCounts = computed(() => {
 const visibleTurns = computed(() => turns.value.map(turn => ({
   ...turn,
   items: turn.items.filter(item => item.kind === 'user' || item.kind === 'progress' || item.kind === 'answer'),
-})).filter(turn => turn.items.length))
+})).filter(turn => turn.items.length || turn.edits))
 const repliesByQuestionKey = computed(() => questionReplies(turns.value))
 const latest = computed(() => turns.value.at(-1))
 const activeStatus = computed(() => {
@@ -340,6 +346,11 @@ const { replies, unreadReplies, feedRevision, recordRendered, pollReplies, refre
 function listedThread(id: string) {
   return threads.value.find(thread => thread.id === id) ??
     Object.values(projectPages.value).flatMap(page => page.threads).find(thread => thread.id === id)
+}
+const quickThreads = computed(() => [...threads.value, ...Object.values(projectPages.value).flatMap(page => page.threads)])
+function quickOpen(id: string) {
+  const thread = listedThread(id)
+  if (thread && !thread.sharedPin) void openThread(thread)
 }
 
 const unreadThreads = computed(() => unreadReplies.value.map(reply => listedThread(reply.thread.id) ?? reply.thread))
@@ -496,7 +507,8 @@ function applyList(page: ListPage, pages: ListPage[]) {
     else if (!page.pinNotice && current.pinned) selected.value = { ...current, pinned: false }
   } else if (first && !handoffLoading.value) {
     const resume = scope && takeResume(scope)
-    if (resume) void resumeAfterUpdate(resume)
+    if (quickTarget && listedThread(quickTarget)) quickOpen(quickTarget)
+    else if (resume) void resumeAfterUpdate(resume)
     else if (desktop.matches && threads.value.length) void openThread(threads.value[0], false)
   }
   if (first && handoffLoading.value) void resumeAfterHandoff()
@@ -1217,6 +1229,7 @@ function onTimelineScroll() {
 
 function mergeLatest(id: string, page: HistoryPage, initial = false) {
   if (disposed || selected.value?.id !== id) return
+  confirmedThread.value = id
   const wasPreview = previewing.value
   previewing.value = false
   if (scope && !selected.value.sharedPin) {
@@ -1820,6 +1833,7 @@ onBeforeUnmount(() => {
         </button>
       </header>
 
+      <PlatformMenu :disabled="!!attachmentDrafts.size || controlling || pending?.state === 'sending'" />
       <OwnerSwitch :thread="selected?.id" />
       <OwnerSwitch action="new" />
       <div class="sidebar-mode" role="group" aria-label="侧栏页面">
@@ -1963,7 +1977,7 @@ onBeforeUnmount(() => {
       </footer>
     </aside>
 
-    <main class="conversation" :class="{ 'is-immersive': immersive }" aria-label="会话" :inert="drawerOpen"
+    <main class="conversation" :class="{ 'is-immersive': immersive }" :aria-label="selected ? titleOf(selected) : '会话'" :inert="drawerOpen"
       @pointerdown.capture="conversationChrome.onPointerDown" @focusin="conversationChrome.onFocus"
       @focusout="conversationChrome.onBlur" @compositionstart="conversationChrome.onCompositionStart"
       @compositionend="conversationChrome.onCompositionEnd">
@@ -1976,7 +1990,6 @@ onBeforeUnmount(() => {
           </button>
           <button v-if="!sidebarOpen" class="icon-button desktop-control" type="button" aria-label="展开侧栏" @click="sidebarOpen = true"><PanelLeftOpen :size="20" /></button>
           <div class="conversation-heading">
-            <h2 :title="titleOf(selected)">{{ titleOf(selected) }}</h2>
             <div class="breadcrumb" :title="selected.project"><Folder :size="13" /> <span>{{ selected.project || '未分配项目' }}</span></div>
           </div>
           <PinButton :thread="selected" :busy="pinBusy" :waiting="pinBusy && pinActionId === selected.id" @toggle="togglePin" />
@@ -2012,7 +2025,7 @@ onBeforeUnmount(() => {
               <template v-for="item in turn.items" :key="item.id">
                 <article v-if="item.kind === 'user'" class="user-message" :data-reading-item="JSON.stringify([turn.id, item.id])"
                   :data-user-question="item.replies?.length ? undefined : ''">
-                  <p class="message-byline">你</p>
+                  <span class="sr-only">你</span>
                   <dl v-if="item.replies?.length" class="user-bubble question-replies">
                     <template v-for="(reply, index) in item.replies" :key="index">
                       <dt>{{ reply.question }}</dt>
@@ -2033,9 +2046,8 @@ onBeforeUnmount(() => {
                 </article>
                 <article v-else-if="item.questions?.length" class="answer-message" :data-reading-item="JSON.stringify([turn.id, item.id])"
                   :data-answer-id="item.kind === 'answer' ? item.id : undefined">
-                  <div class="answer-mark"><img src="/mark.svg" width="30" height="30" alt="" /></div>
                   <div class="answer-body">
-                    <p class="message-byline">Codex</p>
+                    <span class="sr-only">Codex</span>
                     <p v-if="item.text.trim()" class="question-preface">{{ item.text }}</p>
                     <QuestionCard :questions="item.questions" :replies="repliesByQuestionKey"
                       :desktop="!!scope" @desktop="controlPanel?.show()"
@@ -2045,9 +2057,8 @@ onBeforeUnmount(() => {
                 </article>
                 <article v-else-if="item.kind === 'answer'" class="answer-message"
                   :data-reading-item="JSON.stringify([turn.id, item.id])" :data-answer-id="item.id">
-                  <div class="answer-mark"><img src="/mark.svg" width="30" height="30" alt="" /></div>
                   <div class="answer-body">
-                    <p class="message-byline">Codex<span class="sr-only">最终回复</span></p>
+                    <span class="sr-only">Codex 最终回复</span>
                     <MessageBody v-if="item.text" :text="item.text" />
                   <ChatImages :scope="scope" v-if="item.images?.length" :thread-id="selected.id" :images="item.images" />
                     <template v-if="latest?.id === turn.id && suggestion === item.id && readiness.allowed">
@@ -2062,8 +2073,9 @@ onBeforeUnmount(() => {
                   <ChatImages :scope="scope" v-if="item.images?.length" :thread-id="selected.id" :images="item.images" />
                 </article>
               </template>
+              <ChangePreview v-if="turn.edits" :edits="turn.edits" />
             </section>
-            <article v-if="pending?.preview" class="user-message pending-message" :key="pending.clientId">
+            <article v-if="pending?.preview" class="user-message pending-message" aria-label="你的消息" :key="pending.clientId">
               <div class="user-bubble">{{ pending.preview }}</div>
               <p class="message-byline">{{ pending.state === 'sending' ? '正在提交' : pending.state === 'accepted' ? '已受理，等待同步' : '结果待确认' }}</p>
             </article>
@@ -2168,6 +2180,9 @@ onBeforeUnmount(() => {
               </div>
             </dialog>
             <div class="composer-caption">
+              <QuickSwitch v-if="narrowLayout" :items="quickThreads" :current="selected.id"
+                :storage="scope ? 'mobidesk:desktop:quick:' + scope : ''" :ready="confirmedThread === selected.id && !selected.sharedPin"
+                :disabled="controlling || preparing || pending?.state === 'sending' || handoffLoading" @select="quickOpen" />
               <DesktopControls v-if="scope" :key="selected.id" ref="controlPanel" :thread-id="selected.id"
                 :change="settingsChange" @reservation="settingsChange = $event"
                 :turn-id="latest?.id" :settings="threadSettings" :label="modelLabel" :explain="effortName"

@@ -1,0 +1,226 @@
+import {createHash,randomUUID} from 'node:crypto'
+import {isAbsolute,basename,join} from 'node:path'
+import {homedir} from 'node:os'
+import {mkdir} from 'node:fs/promises'
+import {fileURLToPath} from 'node:url'
+import {discoverPlatforms} from './platform-discovery.mjs'
+import {createOwnerClient} from './owner-client.mjs'
+
+const names=['hermes','deepseek']
+const fail=(message,statusCode=409)=>{throw Object.assign(new Error(message),{publicMessage:message,statusCode})}
+const key=(...values)=>createHash('sha256').update(JSON.stringify(values)).digest('base64url')
+const valid=value=>typeof value==='string'&&value.length>0&&value.length<=1024&&!/[\x00-\x1f]/.test(value)
+const root=fileURLToPath(new URL('../.local/workspaces/',import.meta.url))
+const summary=s=>({id:s.id,title:s.title,project:basename(s.cwd),running:!!s.run})
+const snapshot=s=>({...summary(s),messages:s.messages,revision:s.revision,notice:s.notice,
+  phase:s.run?s.phase:'',tools:s.tools.size,partial:s.partial,stop:s.stop,runId:s.runId})
+function append(s,role,text){
+  if(typeof text!=='string'||!text)return
+  const last=s.messages.at(-1)
+  if(last?.role===role&&!s.separate)last.text+=text
+  else s.messages.push({role,text})
+  s.separate=false
+  s.length+=text.length
+  while(s.messages.length>1&&(s.messages.length>400||s.length>800000)){
+    s.length-=s.messages.shift().text.length;s.partial=true
+  }
+  if(s.length>800000){s.messages[0].text=s.messages[0].text.slice(-800000);s.length=800000;s.partial=true}
+}
+function update(s,u){
+  if(!u||!s)return
+  switch(u.sessionUpdate){
+    case 'user_message_chunk':
+      if(s.replaying&&u.content?.type==='text')append(s,'user',u.content.text)
+      break
+    case 'agent_message_chunk':
+      if(u.content?.type==='text')append(s,'answer',u.content.text)
+      s.phase='正在回答';break
+    case 'agent_thought_chunk':s.phase='正在思考';break
+    case 'tool_call':
+    case 'tool_call_update':
+      if(valid(u.toolCallId)&&s.tools.size<4096)s.tools.add(u.toolCallId)
+      s.phase=['completed','failed'].includes(u.status)?'正在处理':'正在使用工具'
+      break
+    case 'session_info_update':
+      if(valid(u.title))s.title=u.title.slice(0,120)
+      break
+    default:return
+  }
+  s.revision++
+}
+
+export function createPlatforms({discover=discoverPlatforms,makeClient=createOwnerClient,workspace=root,home=homedir()}={}){
+  const instances=new Map()
+  let closed=false,config,discovery,expires=0
+  async function installed(force){
+    if(!force&&config&&Date.now()<expires)return config
+    discovery??=discover().then(found=>{config=found;expires=Date.now()+30000;return found}).finally(()=>{discovery=undefined})
+    return discovery
+  }
+  async function connect(name,entry){
+    const cwd=join(workspace,name)
+    await mkdir(cwd,{recursive:true,mode:0o700})
+    const p={cwd,name,rows:new Map(),sessions:new Map(),epoch:randomUUID()}
+    const client=makeClient({...entry,cwd,
+      onEvent(method,data){
+        if(method!=='session/update')return
+        const s=p.sessions.get(data?.sessionId)
+        if(s&&(s.run||s.replaying))update(s,data.update)
+      },
+      onRequest(method,data){
+        // No file or terminal capabilities and no implicit permission grants.
+        if(method!=='session/request_permission')return
+        const s=p.sessions.get(data?.sessionId)
+        if(s){s.notice='本次工具请求未授权，请在原平台处理。';s.revision++}
+        return {outcome:{outcome:'cancelled'}}
+      },
+      onExit(){p.dead=true}
+    })
+    p.client=client
+    try{
+      const hello=await client.start()
+      if(hello?.protocolVersion!==1)fail('平台协议版本不兼容。')
+      const caps=hello.agentCapabilities??{}
+      p.replay=caps.loadSession===true
+      p.canList=!!caps.sessionCapabilities?.list
+      p.canResume=!!caps.sessionCapabilities?.resume
+      return p
+    }catch(error){void client.close().catch(()=>{});throw error}
+  }
+  function describe(p,raw){
+    if(!valid(raw?.sessionId)||!valid(raw.cwd)||!isAbsolute(raw.cwd)||/^[\\/]{2}/.test(raw.cwd))return
+    const id=key(p.name,raw.sessionId,raw.cwd)
+    return {id,sessionId:raw.sessionId,cwd:raw.cwd,title:valid(raw.title)?raw.title.slice(0,120):
+      (basename(raw.cwd)||'会话')+' · '+id.slice(0,6)}
+  }
+  async function list(p,more){
+    const rows=more?new Map(p.rows):new Map()
+    if(p.canList&&(!more||p.cursor)){
+      const page=await p.client.request('session/list',more?{cursor:p.cursor}:{})
+      if(!Array.isArray(page?.sessions))fail('平台会话列表格式异常。')
+      for(const raw of page.sessions.slice(0,200)){
+        const row=describe(p,raw)
+        if(row)rows.set(row.id,row)
+      }
+      p.cursor=valid(page.nextCursor)?page.nextCursor:undefined
+    }
+    for(const s of p.sessions.values())rows.set(s.id,s)
+    p.rows=rows
+    return {epoch:p.epoch,replay:p.replay,more:!!p.cursor,rows:[...rows.values()].map(summary)}
+  }
+  async function open(p,row){
+    if(row&&p.sessions.has(row.sessionId)){
+      const loaded=p.sessions.get(row.sessionId)
+      if(loaded.id!==row.id)fail('工作目录已变化，请刷新会话列表。')
+      return snapshot(loaded)
+    }
+    if(p.sessions.size>=20)fail('已连接 20 个会话，请在任务结束后断开平台再重新连接。')
+    if(!row){
+      const result=await p.client.request('session/new',{cwd:p.cwd,mcpServers:[]})
+      row=describe(p,{sessionId:result?.sessionId,cwd:p.cwd,title:'新会话'})
+      if(!row||p.sessions.has(row.sessionId))fail('未能确认新会话，请刷新列表核对。')
+      p.rows.set(row.id,row)
+      row.created=true
+    }
+    const s={...row,revision:1,messages:[],tools:new Set(),length:0,
+      partial:!row.created&&!p.replay,notice:'',replaying:!row.created}
+    p.sessions.set(s.sessionId,s)
+    try{
+      if(!row.created){
+        if(!p.replay&&!p.canResume)fail('此版本无法恢复已有会话。')
+        await p.client.request(p.replay?'session/load':'session/resume',{sessionId:s.sessionId,cwd:s.cwd,mcpServers:[]})
+      }
+      s.replaying=false;s.separate=true;s.tools.clear()
+      return snapshot(s)
+    }catch(e){p.sessions.delete(s.sessionId);throw e}
+  }
+  function send(p,s,data){
+    if(typeof data.text!=='string'||!data.text.trim()||data.text.length>60000)fail('请输入 1 至 60000 个字符。',400)
+    if(s.run||data.revision!==s.revision||s.stop==='unknown')fail('会话状态已变化，请核对后再发送。')
+    s.run=true;s.runId=randomUUID();s.stop='';s.notice='';s.phase='正在处理';s.tools.clear()
+    s.separate=true;append(s,'user',data.text);s.revision++
+    if(s.created&&s.title==='新会话')s.title=data.text.trim().slice(0,55)
+    void p.client.request('session/prompt',{sessionId:s.sessionId,prompt:[{type:'text',text:data.text}]})
+      .then(result=>{
+        if(!result?.stopReason)throw Error()
+        s.stop=result.stopReason
+        if(!['end_turn','cancelled'].includes(s.stop))s.notice='本轮提前结束，请在原平台核对。'
+      }).catch(()=>{s.notice='发送结果无法确认，请在原平台核对，不会自动重发。';s.stop='unknown'})
+      .finally(()=>{s.run=false;s.revision++})
+    return snapshot(s)
+  }
+  async function request(path,data,principal){
+    if(closed)fail('平台连接正在关闭。')
+    const found=await installed(path==='/platforms')
+    const scope=key('platforms',home,principal)
+    if(path==='/platforms'&&data===undefined)return {scope,installed:names.filter(n=>found[n])}
+    const match=/^[/]platforms[/](hermes|deepseek)(?:[/]([A-Za-z0-9_-]{43})(?:[/](\d+))?)?$/.exec(path)
+    if(!match||!found[match[1]])fail('未发现该平台。',404)
+    const [,name,id,version]=match
+    const action=data?.action
+    let slot=instances.get(name)
+    if(!slot&&action==='connect'){
+      slot={scope,busy:false}
+      instances.set(name,slot)
+    }
+    if(!slot)fail('请重新连接当前平台。',403)
+    if(slot.scope!==scope)fail('该平台已在另一设备上连接，请先在原设备断开。',403)
+    if(slot.busy)fail('上一项操作仍在进行。')
+    slot.busy=true
+    try{
+      if(action==='connect'&&(!slot.p||slot.p.dead)){
+        slot.p=await connect(name,found[name])
+      }
+      const p=slot.p
+      if(!p||p.dead)fail('平台连接已断开，请重新连接。',503)
+      if(action==='connect'){
+        try{return await list(p,false)}catch(error){
+          if(!p.sessions.size){
+            instances.delete(name)
+            void p.client.close().catch(()=>{})
+          }
+          throw error
+        }
+      }
+      if(data!==undefined&&data.epoch!==p.epoch)fail('连接已更新，请刷新后再操作。')
+      if(data!==undefined&&typeof data.action!=='string')fail('缺少操作名称。',400)
+      if(action==='more')return await list(p,true)
+      if(action==='disconnect'){
+        if([...p.sessions.values()].some(s=>s.run))fail('仍有任务在执行。')
+        await p.client.close()
+        instances.delete(name)
+        return {}
+      }
+      if(action==='new')return await open(p)
+      const row=p.rows.get(id)
+      if(!row)fail('该会话不在当前平台列表中。',404)
+      if(action==='open')return await open(p,row)
+      const s=p.sessions.get(row.sessionId)
+      if(!s||s.id!==id||s.replaying)fail('请重新打开会话。')
+      if(!data)return String(s.revision)===version?{unchanged:true}:snapshot(s)
+      if(action==='send')return send(p,s,data)
+      if(action==='cancel'&&s.run&&data.runId===s.runId){
+        await p.client.cancelSession(s.sessionId)
+        if(s.run){s.phase='正在停止';s.revision++}
+        return snapshot(s)
+      }
+      fail('当前操作不可用。',400)
+    }catch(error){
+      if(error.publicMessage)throw error
+      fail('平台未确认操作，请核对原应用的登录和会话状态。不会自动重试。',503)
+    }finally{
+      slot.busy=false
+      if(!slot.p||slot.p.dead)instances.delete(name)
+    }
+  }
+  function busy(){
+    return [...instances.values()].some(slot=>slot.busy||[...(slot.p?.sessions.values()??[])].some(s=>s.run))
+  }
+  async function close(){
+    if(busy())fail('其他平台还有任务或请求正在进行。')
+    closed=true
+    await Promise.all([...instances.values()].map(slot=>slot.p?.client.close()))
+    instances.clear()
+  }
+  return {request,busy,close}
+}

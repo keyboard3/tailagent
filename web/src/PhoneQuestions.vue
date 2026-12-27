@@ -17,6 +17,13 @@ const rows = computed(() => props.questions.map((q, index) => ({
 })))
 const open = computed(() => rows.value.filter(row => row.answered == null))
 const ready = computed(() => open.value.length && open.value.every(row => picks.value[row.key]?.trim()))
+const manual = computed(() => open.value.some(row => !row.options.length || custom.value[row.key]))
+function choose(key: string, option: string) {
+  if (props.disabled || !props.current) return
+  custom.value[key] = false
+  picks.value[key] = option
+  if (!manual.value) submit()
+}
 function submit() {
   if (!props.current || props.disabled || !ready.value) return
   emit('submit', open.value.map(row => ({ index: row.index, answer: picks.value[row.key].trim() })))
@@ -30,7 +37,7 @@ function submit() {
       <p v-if="q.answered != null">已回答 · {{ q.answered }}</p>
       <template v-else-if="current">
         <button v-for="(option, i) in q.options" :key="i" type="button" class="phone-choice"
-          :aria-pressed="picks[q.key] === option" @click="custom[q.key] = false; picks[q.key] = option">
+          :aria-pressed="picks[q.key] === option" @click="choose(q.key, option)">
           <span>{{ option }}</span><Check v-if="picks[q.key] === option" :size="16" aria-hidden="true" />
         </button>
         <textarea rows="1" :aria-label="'其他回答，' + q.title" :placeholder="q.options.length ? '或填写其他回答' : '填写你的回答'"
@@ -39,7 +46,7 @@ function submit() {
       </template>
       <ul v-else><li v-for="(option, i) in q.options" :key="i">{{ option }}</li></ul>
     </fieldset>
-    <button v-if="current && open.length" type="submit" :disabled="disabled || !ready" class="submit-choice">提交回答</button>
+    <button v-if="current && open.length && manual" type="submit" :disabled="disabled || !ready" class="submit-choice">提交回答</button>
   </form>
 </template>
 

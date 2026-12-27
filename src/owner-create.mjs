@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto'
+import {projectManager} from './owner-projects.mjs'
 import {mkdir, readFile, writeFile, realpath, stat} from 'node:fs/promises'
 import {basename, dirname, isAbsolute, join, normalize, parse} from 'node:path'
 
@@ -14,7 +15,9 @@ const pathKey=value=>{
   return process.platform==='win32'?path.toLowerCase():path
 }
 
-export function ownerCreation({client,host,authorize,lookup,account,directory,models,loaded,active,ended,ambiguous,rowFor,reserveFirst,clearFirst}){
+export function ownerCreation({client,host,authorize,lookup,account,directory,models,loaded,active,ended,ambiguous,rowFor,reserveFirst,clearFirst,projectOptions}){
+  const manager=projectManager({client,authorize,alone,account,...projectOptions})
+  let managing=false
   const root=join(directory,'creations',digest([account.userId,account.accountId,account.sessionId]))
   const creating=new Set()
   const keys=new Set()
@@ -25,17 +28,37 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
     for(const row of rows){
       if(row.ephemeral!==false||row.parentThreadId!=null||row.attachedToThreadId!=null||row.archived||!uuid.test(row.id))continue
       const cwd=pathKey(row.cwd)
-      if(!cwd)continue
+      if(!cwd||manager.isScratch(cwd))continue
       const projectId=typeof row.projectId==='string'&&row.projectId.trim()?row.projectId:null
       const key=digest([cwd,projectId])
       if(!choices.has(key))choices.set(key,{key,cwd:row.cwd,projectId,source:row.id,name:basename(row.cwd),parent:basename(dirname(row.cwd))})
+    }
+    const registered=await manager.catalog().catch(()=>[])
+    for(const row of registered){
+      const cwd=pathKey(row.cwd)
+      if(!cwd)continue
+      const key=digest([cwd,row.projectId])
+      if(!choices.has(key))choices.set(key,{...row,key})
     }
     await authorize()
     return choices
   }
   async function projects(){
     const choices=await catalog()
-    return {projects:[...choices.values()].map(({key,name,parent,source})=>({key,name,parent,source}))}
+    const {key,name}=manager.temporary
+    return {projects:[...choices.values()].map(({key,name,parent,source})=>({key,name,parent,source})),temporary:{key,name,parent:'',source:'',temporary:true},manage:true}
+  }
+  async function manageProject(data){
+    valid(!managing,'上一个项目操作仍在进行。')
+    managing=true
+    try{
+      const result=await manager.manage(data)
+      if(result.folders)return result
+      const key=digest([pathKey(result.cwd),result.projectId])
+      const choice=(await catalog()).get(key)
+      valid(choice,'未能确认项目，请刷新后再试。')
+      return {project:{key,name:choice.name,parent:choice.parent,source:choice.source}}
+    }finally{managing=false}
   }
   async function write(key,step,value){
     await writeFile(join(root,key+'.'+step),value,{flag:'wx',mode:0o600,flush:true})
@@ -84,8 +107,9 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       await mkdir(root,{recursive:true,mode:0o700})
       try{await write(key,'start','1')}catch(e){if(e.code==='EEXIST')return await creation(key);throw e}
       started=true
-      const choice=(await catalog()).get(projectKey)
+      const choice=projectKey===manager.temporary.key?manager.temporary:(await catalog()).get(projectKey)
       valid(choice,'项目列表已变化，请重新选择。')
+      if(choice.temporary)await manager.prepareScratch()
       const {cwd,projectId}=choice
       const canonical=await realpath(cwd).catch(()=>null)
       valid(canonical&&pathKey(canonical)===pathKey(cwd)&&(await stat(canonical)).isDirectory(),'项目目录不可用，请更换项目。')
@@ -96,7 +120,7 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
         ...(model?{model,config:{model_reasoning_effort:effort}}:{})})
       valid(uuid.test(thread?.id)&&thread.ephemeral===false&&!thread.parentThreadId&&thread.status?.type==='idle'&&
         !thread.attachedToThreadId&&!thread.turns?.length&&pathKey(thread.cwd)===pathKey(cwd)&&
-        (!projectId||projectId===thread.projectId)&&!loaded.has(thread.id),'未能确认新会话或项目，尚未发送。')
+        (!projectId||projectId===thread.projectId)&&(!choice.temporary||!thread.projectId)&&!loaded.has(thread.id),'未能确认新会话或项目，尚未发送。')
       id=thread.id
       creating.add(id)
       loaded.add(id)
@@ -136,5 +160,5 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       if(id)creating.delete(id)
     }
   }
-  return {create,creation,projects,creating}
+  return {create,creation,projects,creating,manageProject,isScratch:manager.isScratch}
 }

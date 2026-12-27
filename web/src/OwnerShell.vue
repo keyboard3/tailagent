@@ -1,11 +1,15 @@
 <script setup lang="ts">
-import {computed, onMounted, onBeforeUnmount, provide, reactive, ref} from 'vue'
+import PlatformMenu from './PlatformMenu.vue'
+import { activate, aim, navigate, receive, splitCodex } from './recent'
+import PlatformWorkspace from './PlatformWorkspace.vue'
+import { platformKey, localGet, localSet, type Platform, type External } from './platform'
+import {watch, computed, onMounted, onBeforeUnmount, provide, reactive, ref} from 'vue'
 import { ArrowLeftRight, Check, CircleAlert, Monitor, ShieldCheck, Smartphone, X, LoaderCircle } from 'lucide-vue-next'
 import WindowsSession from './WindowsSession.vue'
 import App from './App.vue'
 import PhoneWorkspace from './PhoneWorkspace.vue'
 type Status = {
-  host:string; mode:'desktop'|'waiting'|'phone'|'blocked'; generation:string
+  platforms?:boolean; host:string; mode:'desktop'|'waiting'|'phone'|'blocked'; generation:string
   local:boolean; paired:boolean; trusted:boolean; changing:boolean; scope?:string; activeCount?:number
   phase?:'checking'|'busy'|'quitting'|'starting'|'failed'
   message?:string; automatic?:boolean; cancellable?:boolean
@@ -28,6 +32,66 @@ const phoneSelected=ref<string>()
 const desktopReturn=ref<{ threadId?:string; scope?:string }>()
 const releasing=ref(false)
 let interval:number|undefined, read=0, checking=false, destroyed=false
+const platform = ref<Platform>('codex')
+const installed = ref<External[]>([])
+const platformScope = ref('')
+const discoveryError = ref('')
+const discovered = ref(false)
+let scanId = 0
+let restored = false
+function choose(name: Platform, alias = '') {
+  if (name !== 'codex' && !installed.value.includes(name)) return
+  if (name !== 'codex' && splitCodex) { void navigate(name, alias); return }
+  aim(alias)
+  if (name !== 'codex' && platform.value === 'codex') {
+    // Handoff targets are one-shot. Let PhoneWorkspace restore its latest selection.
+    initialId.value = undefined
+    initialNew.value = false
+  }
+  platform.value = name
+  if (platformScope.value) localSet('mobidesk:active:' + platformScope.value, name)
+}
+async function scan() {
+  const id = ++scanId
+  const current = state.value
+  discovered.value = false
+  discoveryError.value = ''
+  if (splitCodex && current && (current.mode === 'desktop' || current.mode === 'phone' && current.paired)) {
+    installed.value = ['hermes', 'deepseek']
+    discovered.value = true
+    return
+  }
+  if (!current?.platforms) {
+    platform.value = 'codex'
+    installed.value = []
+    platformScope.value = ''
+    discoveryError.value = current?.platforms === undefined
+      ? '当前执行端尚未加载多平台服务，重启新版 Relay 后可检测。'
+      : '请使用本机或已验证的主控设备。'
+    return
+  }
+  try {
+    const result = await api('/platforms')
+    if (id !== scanId || destroyed) return
+    platformScope.value = result.scope
+    activate('hermes', result.scope, false)
+    activate('deepseek', result.scope, false)
+    installed.value = result.installed.filter((p: string) => p === 'hermes' || p === 'deepseek')
+    discovered.value = true
+    if (!restored && !location.hash && !desktopReturn.value && !dialogOpen.value) {
+      const last = localGet('mobidesk:active:' + result.scope) as External
+      if (installed.value.includes(last)) platform.value = last
+    }
+    restored = true
+    if (platform.value !== 'codex' && !installed.value.includes(platform.value)) choose('codex')
+  } catch {
+    if (id === scanId) discoveryError.value = '暂时无法读取本机平台，请重新检测。'
+  }
+}
+watch(() => [state.value?.generation, state.value?.platforms, state.value?.paired, state.value?.mode].join(':'), () => { void scan() })
+const companion = splitCodex ? () => { void navigate('platforms') } : undefined
+provide(platformKey, { current: platform, installed, ready: discovered, error: discoveryError, choose, rescan: companion || scan, companion })
+
 const waiting=computed(()=>state.value?.mode==='waiting')
 const automaticWaiting=computed(()=>waiting.value&&!!state.value?.automatic)
 const failed=computed(()=>state.value?.phase==='failed')
@@ -193,7 +257,9 @@ async function change(action:Action){
   }finally{busy.value=false;releasing.value=false}
 }
 function visibility(){if(!document.hidden)void refresh()}
-onMounted(()=>{
+onMounted(async()=>{
+  await receive()
+  if(destroyed)return
   void refresh()
   let ticks=0
   interval=window.setInterval(()=>{
@@ -205,7 +271,9 @@ onMounted(()=>{
 onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEventListener('visibilitychange',visibility)})
 </script>
 <template>
-  <PhoneWorkspace v-if="isPhone && state?.paired && state.scope" :key="state.generation" :generation="state.generation" :host="label" :scope="state.scope"
+  <PlatformWorkspace v-if="platform !== 'codex' && platformScope && state?.platforms" :key="platform + platformScope"
+    :name="platform" :scope="platformScope" :api="api" />
+  <PhoneWorkspace v-else-if="isPhone && state?.paired && state.scope" :key="state.generation" :generation="state.generation" :host="label" :scope="state.scope"
     :initial-id="initialNew ? undefined : initialId" :initial-new="initialNew" :busy="busy||disconnected||state.changing" :api="api"
     @refresh="refresh()" @selected="id => phoneSelected = id || undefined" @release="openRelease" />
   <main v-else-if="automaticWaiting" class="control-landing automatic-landing">
@@ -240,6 +308,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEvent
     <Smartphone v-if="isPhone" :size="29"/><ArrowLeftRight v-else :size="29"/>
     <h1>{{waiting?'等待电脑释放':isPhone?'手机独占中':'控制连接已断开'}}</h1>
     <p>{{waiting?'请等当前任务结束，正常退出电脑上的 Codex，然后继续交接。':isPhone?'只有已配对的手机能操作会话。':'请核对后台状态，确认释放后再由电脑接手。'}}</p>
+    <PlatformMenu />
     <button v-if="canRelease" class="mode-action" @click="openDialog">{{waiting?'继续交接':'交还电脑'}}</button>
   </main>
   <WindowsSession v-else-if="windows" :handoff="desktopReturn" @handoff-complete="finishDesktopReturn" />

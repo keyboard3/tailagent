@@ -32,7 +32,8 @@ export type Activity = {
   total: number; running: number; failed: number; thinking: boolean; waiting: boolean
   groups: { kind: string; total: number; running: number; failed: number }[]
 }
-export type Turn = { id: string; status: string; items: Item[]; activity?: Activity }
+export type Edits = { limited:boolean; files:{ path:string; to?:string; kind:'add'|'delete'|'update'; text:string; truncated:boolean }[] }
+export type Turn = { id: string; status: string; items: Item[]; activity?: Activity; edits?: Edits }
 export type ThreadSettings = { model: string | null; reasoningEffort: string | null }
 export type SettingsChange = {
   key: string; model: string; effort: string; deadline: number

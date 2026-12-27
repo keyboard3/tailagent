@@ -8,6 +8,7 @@ import {createOwnerClient} from './owner-client.mjs'
 import {createOwnerHost} from './owner-host.mjs'
 import {identity} from './windows-browser.mjs'
 import {accountKey,createOwnerSession,problem,uuid} from './owner-session.mjs'
+import {createPlatforms} from './platforms.mjs'
 import {startHandoff} from './owner-handoff.mjs'
 
 const eq=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length>0&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b))
@@ -37,7 +38,7 @@ const userEnv=()=>Object.fromEntries(Object.entries(process.env).filter(([k])=>
 
 export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=createOwnerClient,
     verify=identity,makeSession=createOwnerSession,now=Date.now,env=userEnv(),cwd=homedir(),handoff={},
-    receipts=checkReceipts,releaseReadiness={}}={}){
+    receipts=checkReceipts,releaseReadiness={},platforms=createPlatforms()}={}){
   let mode='desktop',generation=randomUUID(),session,client,scope='',ticket,pin,bound
   let principalKey,job
   let transitioning=false,activeCalls=0,legacyWrites=0,closing=false,creating=false
@@ -49,7 +50,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
     const mine=paired(ctx),trusted=!!principal?.key
     const visible=mine||local||trusted
     const auto=mode==='waiting'&&!!job
-    return {mode,generation,local,paired:mine,trusted,host:host.platform==='darwin'?'Mac':'Windows',
+    return {mode,generation,local,paired:mine,trusted,platforms:!!(local||trusted)&&(mode==='desktop'||mode==='phone'&&mine),host:host.platform==='darwin'?'Mac':'Windows',
       automatic:auto,phase:auto&&visible?job.phase:undefined,message:auto&&visible?job.message:undefined,
       cancellable:mode==='waiting'&&visible&&(!job||job.cancellable),
       scope:mine&&mode==='phone'?scope:undefined,changing:transitioning,
@@ -262,6 +263,15 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
   }
   async function request(path,data,ctx){
     if(path==='/status'&&data===undefined)return status(ctx)
+    if(path==='/platforms'||path.startsWith('/platforms/')){
+      check(!closing&&!transitioning&&!job&&['desktop','phone'].includes(mode),'请等待设备交接完成。')
+      check(ctx.local||ctx.principal?.key,'仅限本机或已验证的 Tailscale 账号。',403)
+      check(mode==='desktop'||paired(ctx),'请使用已接管的设备。',403)
+      check(data===undefined||ctx.generation===generation,'设备控制状态已变更，请刷新。')
+      activeCalls++
+      try{return await platforms.request(path,data,ctx.local?'local':ctx.principal.key)}
+      finally{activeCalls--}
+    }
     if(['/claim','/pair','/code','/unpair','/take','/cancel','/release'].includes(path)){
       check(data&&typeof data==='object','请求缺少交接信息。',400)
       return transition(path,data,ctx)
@@ -288,6 +298,8 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
           })
         }
         if(id)return await session.detail(id)
+      }else if(path==='/projects'){
+        return await session.manageProject(data)
       }else if(path==='/threads'){
         check(!creating,'上一项新建会话操作仍在确认，请勿重复提交。')
         creating=true
@@ -302,6 +314,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
   }
   async function close({maintenance=false}={}){
     check(!closing&&!activeCalls&&!legacyWrites&&!transitioning&&!writing.size&&!creating,'仍有操作待完成。')
+    check(!platforms.busy(),'其他平台仍在执行任务。')
     check(!job||(!maintenance&&job.cancellable),'交接尚未结束。')
     if(maintenance){
       check(mode==='phone'||mode==='desktop','正在交接或控制状态异常。')
@@ -314,7 +327,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
       if(job){job.cancel();await job.done;job=undefined}
       if(session&&mode==='phone')await session.canRelease()
     }catch(error){closing=false;throw error}
-    try{await stopOwner()}catch(error){
+    try{await platforms.close();await stopOwner()}catch(error){
       change('blocked')
       closing=false
       throw Object.assign(error,{cleanupFailed:true})

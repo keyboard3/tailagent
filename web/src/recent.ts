@@ -1,0 +1,97 @@
+import { names, type Platform } from './platform'
+
+type Visit = { platform: Platform; alias: string; title: string; at: number; id?: string }
+type Local = Visit & { id: string }
+const sources = new Map<Platform, string>()
+const isPrivateHost = location.protocol === 'https:' && /^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(location.hostname)
+export const splitCodex = isPrivateHost && location.port === '10443' && document.documentElement.hasAttribute('data-companion')
+const maxAge = 30 * 60 * 1000
+const valid = (v: Visit) => v && Object.hasOwn(names, v.platform) && typeof v.title === 'string' &&
+  typeof v.alias === 'string' && /^[a-f0-9-]{36}$/.test(v.alias) && v.title.length <= 80 &&
+  Number.isFinite(v.at) && v.at <= Date.now() && v.at > Date.now() - maxAge
+function read(name: string): Local[] {
+  try {
+    const list = JSON.parse(sessionStorage.getItem(name) || '[]')
+    return list.filter(valid).slice(0, 8)
+  } catch { return [] }
+}
+function save(name: string, list: Visit[]) {
+  try { sessionStorage.setItem(name, JSON.stringify(list.slice(0, 8))) } catch { /* session-only enhancement */ }
+}
+let remote: Visit[] = []
+let target = ''
+let imported = false
+export function activate(platform: Platform, scope: string, consume = true) {
+  if (!scope) return ''
+  const key = 'mobidesk:visits:' + platform + ':' + scope
+  const old = sources.get(platform)
+  if (old && old !== key) { remote = []; target = '' }
+  sources.set(platform, key)
+  const cache = 'mobidesk:across:' + scope
+  if (imported) { save(cache, remote); imported = false }
+  else if (!remote.length) remote = read(cache)
+  const id = consume && read(key).find(row => row.alias === target)?.id
+  if (id) target = ''
+  return id || ''
+}
+export function visit(platform: Platform, id: string, title: string) {
+  const key = sources.get(platform)
+  if (!key || !id) return
+  const rows = read(key)
+  const alias = rows.find(row => row.id === id)?.alias || crypto.randomUUID()
+  save(key, [{ platform, alias, title: title.slice(0, 72), at: Date.now(), id } as Local, ...rows.filter(row => row.id !== id)])
+}
+export function recent(): Visit[] {
+  return [...Array.from(sources.values()).flatMap(read), ...remote.filter(v => !sources.has(v.platform))]
+    .filter(valid).sort((a,b) => b.at - a.at)
+}
+export function aim(alias = '') { target = alias }
+
+// Same private host, separate origins. Pass a one-use encrypted envelope on top-level
+// navigation. The fragment contains only fresh random key material, never thread data.
+// No cross-origin API, shared login, raw IDs, draft text or message body is transferred.
+const bytes = (s: string) => Uint8Array.from(atob(s), c => c.charCodeAt(0))
+const encode = (b: Uint8Array) => btoa(String.fromCharCode(...b))
+const cookie = (nonce: string, value: string, seconds: number) => {
+  document.cookie = '__Host-md-' + nonce + '=' + value + '; Max-Age=' + seconds + '; Path=/; Secure; SameSite=Strict'
+}
+export async function navigate(name: Platform | 'platforms', alias = '') {
+  const url = new URL('/', location.origin)
+  url.port = name === 'codex' ? '10443' : '10444'
+  url.hash = name === 'codex' ? '' : name
+  if (isPrivateHost && url.port !== location.port && recent().length) {
+    try {
+      const nonce = crypto.randomUUID()
+      const raw = crypto.getRandomValues(new Uint8Array(32))
+      const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt'])
+      const iv = crypto.getRandomValues(new Uint8Array(12))
+      const rows = recent().filter(v => name === 'codex' ? v.platform !== 'codex' : v.platform === 'codex')
+        .slice(0, 5).map(({platform,alias,title,at}) => ({platform,alias,title,at}))
+      const data = new TextEncoder().encode(JSON.stringify({ rows, alias, at: Date.now(), name }))
+      const box = await crypto.subtle.encrypt({ name:'AES-GCM', iv }, key, data)
+      cookie(nonce, encode(iv) + encode(new Uint8Array(box)), 45)
+      url.hash = name + '~' + nonce + '~' + encode(raw)
+    } catch { /* Still navigate when storage is disabled. */ }
+  }
+  location.assign(url.href)
+}
+export async function receive() {
+  if (!isPrivateHost) return
+  const parts = /^#(hermes|deepseek|codex|platforms)~([a-f0-9-]{36})~([a-zA-Z0-9+/=]{44})$/.exec(location.hash)
+  if (!parts) return
+  const [,name,nonce,secret] = parts
+  history.replaceState(history.state, '', location.pathname + (name === 'codex' ? '' : '#' + name))
+  try {
+    const prefix = '__Host-md-' + nonce + '='
+    const value = document.cookie.split('; ').find(s => s.startsWith(prefix))?.slice(prefix.length)
+    if (!value) return
+    cookie(nonce, '', 0)
+    const key = await crypto.subtle.importKey('raw', bytes(secret), 'AES-GCM', false, ['decrypt'])
+    const data = await crypto.subtle.decrypt({name:'AES-GCM', iv:bytes(value.slice(0,16))}, key, bytes(value.slice(16)))
+    const payload = JSON.parse(new TextDecoder().decode(data))
+    if (payload.name !== name || Math.abs(Date.now() - payload.at) > 45000 || !Array.isArray(payload.rows)) return
+    remote = payload.rows.filter(valid).slice(0,5)
+    imported = true
+    target = typeof payload.alias === 'string' ? payload.alias : ''
+  } catch { /* Expired handoff: load the authenticated platform normally. */ }
+}

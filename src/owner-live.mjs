@@ -11,7 +11,11 @@ export function createOwnerLive(){
   function event(method,p){
     const id=p.threadId
     const update=activity.event(method,p)
-    if(update){emit(id,update);return}
+    if(update){
+      emit(id,update)
+      if(method==='item/completed' && p.item?.type==='fileChange' && p.item.status==='completed')refresh(id)
+      return
+    }
     if(method==='item/started'){
       const item=p.item
       if(item?.type!=='agentMessage'||typeof item.id!=='string'||item.delivery==='async'||

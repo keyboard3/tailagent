@@ -1,0 +1,298 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { Menu, ArrowUp, ArrowDown, Square, SquarePen, RefreshCw, ChevronLeft, X, LoaderCircle, Unplug } from 'lucide-vue-next'
+import PlatformMenu from './PlatformMenu.vue'
+import QuickSwitch from './QuickSwitch.vue'
+import { activate } from './recent'
+import { type External, names, localGet, localSet } from './platform'
+import MessageBody from './MessageBody.vue'
+import { useImmersiveConversation } from './immersive'
+
+type Row = {id:string; title:string; project:string; running:boolean}
+type Detail = Row & {revision:number; messages:{role:'user'|'answer';text:string}[]; partial:boolean
+  tools:number; phase:string; notice:string; stop?:string; runId?:string}
+const props = defineProps<{name:External;scope:string;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
+const base = '/platforms/' + props.name
+let requested = activate(props.name, props.scope)
+const prefix = 'mobidesk:external:' + props.scope + ':' + props.name + ':'
+const drawer = ref(true)
+const list = ref<Row[]>([])
+const query = ref('')
+const more = ref(false)
+const visible = computed(() => list.value.filter(row => (row.title+' '+row.project).toLowerCase().includes(query.value.trim().toLowerCase())))
+const current = ref<Detail>()
+const connecting = ref(false)
+const acting = ref(false)
+const stopped = ref(false)
+const error = ref('')
+const epoch = ref('')
+const draft = ref('')
+const latest = ref(true)
+const narrow = matchMedia('(max-width: 700px)')
+const small = ref(narrow.matches)
+const timeline = ref<HTMLElement>()
+const header = ref<HTMLElement>()
+const footer = ref<HTMLElement>()
+const chrome = useImmersiveConversation({active:computed(()=>small.value && !drawer.value && !!current.value),
+  blocked:computed(()=>drawer.value),timeline,header,footer})
+const { immersive } = chrome
+const unavailable = computed(()=>acting.value || connecting.value || !epoch.value)
+let gone = false, serial = 0, timer = 0
+const height = ref<number>()
+function fitViewport(){height.value=window.visualViewport?.height}
+function resize(){small.value=narrow.matches}
+function showError(e:unknown){error.value=e instanceof Error?e.message:'暂时无法连接，请重试。'}
+function updateDraft(value:string){
+  draft.value=value
+  if(current.value)localSet(prefix+'draft:'+current.value.id,value)
+}
+function remember(){
+  const el=timeline.value
+  if(!el?.clientHeight||!current.value||drawer.value&&small.value)return
+  const top=el.getBoundingClientRect().top+(small.value&&!immersive.value?(header.value?.offsetHeight||0):0)
+  const nodes=Array.from(el.querySelectorAll<HTMLElement>('[data-index]'))
+  const first=nodes.find(n=>n.getBoundingClientRect().bottom>top)
+  if(first)localSet(prefix+'pos:'+current.value.id,latest.value?'':JSON.stringify([first.dataset.index,first.getBoundingClientRect().top-top]))
+}
+function onScroll(){
+  const el=timeline.value
+  if(el)latest.value=el.scrollHeight-el.scrollTop-el.clientHeight<6
+}
+function follow(){
+  const el=timeline.value
+  if(el)el.scrollTop=el.scrollHeight
+  latest.value=true
+}
+async function restore(){
+  const id=current.value?.id
+  await nextTick()
+  if(gone||!timeline.value||current.value?.id!==id)return
+  const el=timeline.value
+  try{
+    const [index,dy]=JSON.parse(localGet(prefix+'pos:'+id))
+    const node=el.querySelector<HTMLElement>('[data-index="'+Number(index)+'"]')
+    if(node&&Number.isFinite(dy)){
+      el.scrollTop+=node.getBoundingClientRect().top-el.getBoundingClientRect().top-(small.value?(header.value?.offsetHeight||0):0)-dy
+      onScroll()
+      return
+    }
+  }catch{ /* New thread or stale bookmark. */ }
+  follow()
+}
+function accept(view:Detail){
+  current.value=view
+  const {id,title,project,running}=view
+  const i=list.value.findIndex(row=>row.id===id)
+  if(i<0)list.value.unshift({id,title,project,running})
+  else list.value[i]={id,title,project,running}
+}
+function schedule(){
+  clearTimeout(timer)
+  if(!gone&&current.value?.running&&!error.value)timer=window.setTimeout(refresh,200)
+}
+async function refresh(){
+  if(!current.value||gone||document.hidden||unavailable.value)return
+  const n=++serial
+  const {id,revision}=current.value
+  try{
+    const view=await props.api(base+'/'+id+'/'+revision)
+    if(gone||n!==serial)return
+    error.value=''
+    if(!view.unchanged){
+      const end=latest.value
+      accept(view)
+      if(end)await nextTick(follow)
+    }
+  }catch(e){if(!gone&&n===serial)showError(e)}
+  finally{if(n===serial)schedule()}
+}
+async function enter(id?:string){
+  if(unavailable.value)return
+  remember()
+  const n=++serial
+  acting.value=true;error.value=''
+  try{
+    const view=await props.api(id?base+'/'+id:base,{action:id?'open':'new',epoch:epoch.value})
+    if(gone||n!==serial)return
+    accept(view)
+    localSet(prefix+'last',view.id)
+    draft.value=localGet(prefix+'draft:'+view.id)
+    drawer.value=false
+    chrome.reset()
+    await restore()
+  }catch(e){if(!gone)showError(e)}
+  finally{acting.value=false;schedule()}
+}
+async function connect(next=false){
+  if(acting.value||connecting.value)return
+  remember()
+  connecting.value=true;error.value='';stopped.value=false
+  const n=++serial
+  let restoreId=''
+  try{
+    const result=await props.api(base,{action:next?'more':'connect',epoch:epoch.value})
+    if(gone||n!==serial)return
+    list.value=result.rows;more.value=result.more
+    if(!next&&(!current.value||result.epoch!==epoch.value)){
+      current.value=undefined
+      const last=requested || localGet(prefix+'last')
+      if(list.value.some(row=>row.id===last))restoreId=last
+      else if(requested){ drawer.value=true;error.value='该会话不在当前列表，请刷新或加载更多。' }
+      requested=''
+    }
+    epoch.value=result.epoch
+  }catch(e){if(!gone)showError(e)}
+  finally{connecting.value=false;schedule()}
+  if(restoreId&&!gone)await enter(restoreId)
+}
+async function act(action:'send'|'cancel'){
+  const view=current.value
+  if(!view||unavailable.value||error.value)return
+  if(action==='send'&&(!draft.value.trim()||view.running||view.stop==='unknown'))return
+  acting.value=true
+  const n=++serial
+  try{
+    const result=await props.api(base+'/'+view.id,{epoch:epoch.value,action,revision:view.revision,
+      runId:view.runId,text:action==='send'?draft.value:undefined})
+    if(gone||n!==serial)return
+    accept(result)
+    if(action==='send'){updateDraft('');await nextTick(follow)}
+  }catch(e){if(!gone)showError(e)}
+  finally{acting.value=false;schedule()}
+}
+async function disconnect(){
+  if(unavailable.value)return
+  remember();++serial;acting.value=true
+  try{
+    await props.api(base,{action:'disconnect',epoch:epoch.value})
+    list.value=[];epoch.value='';current.value=undefined;error.value='';stopped.value=true
+    localSet('mobidesk:active:'+props.scope,'codex')
+  }catch(e){showError(e)}
+  finally{acting.value=false;schedule()}
+}
+function openList(){remember();chrome.reveal();drawer.value=true}
+function back(){drawer.value=false;void restore()}
+function visibleAgain(){if(!document.hidden)void refresh();else remember()}
+onMounted(()=>{
+  fitViewport()
+  window.visualViewport?.addEventListener('resize',fitViewport)
+  narrow.addEventListener('change',resize)
+  window.addEventListener('pagehide',remember)
+  document.addEventListener('visibilitychange',visibleAgain)
+  void connect()
+})
+onBeforeUnmount(()=>{
+  remember();gone=true;serial++;clearTimeout(timer)
+  window.visualViewport?.removeEventListener('resize',fitViewport)
+  narrow.removeEventListener('change',resize)
+  window.removeEventListener('pagehide',remember)
+  document.removeEventListener('visibilitychange',visibleAgain)
+})
+</script>
+
+<template>
+  <div class="external" :style="height ? {height:height+'px'} : undefined" :class="{ reading: immersive }" @pointerdown.capture="chrome.onPointerDown"
+    @focusin="chrome.onFocus" @focusout="chrome.onBlur" @compositionstart="chrome.onCompositionStart"
+    @compositionend="chrome.onCompositionEnd">
+    <aside v-show="!small || drawer" class="external-side">
+      <div class="external-bar"><PlatformMenu :disabled="acting" />
+        <button v-if="small && current" type="button" aria-label="返回会话" @click="back"><X :size="19"/></button>
+      </div>
+      <button class="ext-new" :disabled="unavailable" @click="enter()"><SquarePen :size="17"/>新建会话</button>
+      <input v-model="query" aria-label="搜索会话" placeholder="搜索会话或项目" type="search" />
+      <div class="external-bar"><strong>会话</strong>
+        <button aria-label="刷新会话" :disabled="connecting||acting" @click="connect()"><RefreshCw :size="16"/></button>
+      </div>
+      <p class="ext-help">{{ name==='deepseek'?'仅列出可恢复的会话。继续后保留上下文，原平台不回放此前正文。':'这里显示当前配置下的 ACP 会话。' }}</p>
+      <nav aria-label="平台会话">
+        <p v-if="connecting" role="status"><LoaderCircle class="spinning" :size="16"/> 正在连接 {{ names[name] }}</p>
+        <p v-else-if="error" role="alert">{{ error }}</p>
+        <p v-else-if="stopped">已断开，刷新列表可重新连接。</p>
+        <p v-else-if="!visible.length">{{ query ? '未找到会话' : '暂无可恢复会话，可新建会话。' }}</p>
+        <button v-for="row in visible" :key="row.id" :aria-current="current?.id===row.id?'true':undefined"
+          :disabled="unavailable" class="ext-row" @click="enter(row.id)">
+          <strong>{{ row.title }}</strong><small>{{ row.project }}{{ row.running?' · 执行中':'' }}</small>
+        </button>
+        <button v-if="more && epoch" :disabled="unavailable" @click="connect(true)">更多会话</button>
+      </nav>
+      <button v-if="epoch" class="ext-disconnect" :disabled="unavailable || list.some(row=>row.running)" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
+    </aside>
+    <main v-show="!small || !drawer" class="external-main" :aria-label="names[name]">
+      <header ref="header" :inert="immersive" class="external-bar">
+        <button v-if="small" aria-label="会话列表" @click="openList"><Menu :size="20"/></button>
+        <strong>{{ names[name] }}</strong>
+        <button v-if="!latest" aria-label="最新消息" @click="follow"><ArrowDown :size="17"/></button>
+        <button aria-label="刷新正文" :disabled="unavailable" @click="refresh"><RefreshCw :size="16"/></button>
+      </header>
+      <div ref="timeline" class="ext-timeline" @scroll.passive="onScroll"
+        @touchstart.passive="chrome.onTouchStart" @touchmove.passive="chrome.onTouchMove"
+        @touchend.passive="chrome.onTouchEnd" @touchcancel.passive="chrome.onTouchCancel"
+        @wheel.passive="chrome.onWheel" @click="chrome.onTimelineClick">
+        <div class="ext-transcript">
+          <p v-if="!current">请选择或新建会话。</p>
+          <template v-else>
+            <p v-if="current.partial" class="ext-help">仅显示当前连接可见的内容，之前的记录请在原平台查看。</p>
+            <p v-if="!current.messages.length && !current.partial">可以发送第一条消息了。</p>
+            <article v-for="(m,i) in current.messages" :key="i" class="phone-message" :data-index="i"
+              :class="'phone-message--'+m.role" :aria-label="m.role==='user'?'你':names[name]">
+              <MessageBody :text="m.text" :compact="m.role==='user'" :class="{'phone-user-bubble':m.role==='user'}" />
+            </article>
+            <p v-if="current.running" role="status">{{ current.phase }}{{ current.tools?' · 已调用 '+current.tools+' 个工具':'' }}</p>
+            <p v-else-if="current.stop==='cancelled'">已停止</p>
+            <p v-if="current.notice" role="status">{{ current.notice }}</p>
+          </template>
+        </div>
+      </div>
+      <footer ref="footer" :inert="immersive">
+        <p v-if="error" role="alert">{{ error }}<button @click="openList"><ChevronLeft :size="16"/>返回列表</button></p>
+        <form v-if="current" @submit.prevent="act('send')">
+          <QuickSwitch v-if="small" :items="list" :current="current.id" :storage="prefix+'quick'"
+            :ready="!!epoch" :disabled="unavailable" @select="enter" />
+          <textarea :value="draft" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
+            :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="2" maxlength="60000"></textarea>
+          <button v-if="current.running" type="button" :disabled="unavailable" aria-label="停止当前轮次" @click="act('cancel')"><Square :size="16"/></button>
+          <button v-else type="submit" :disabled="unavailable||!!error||!draft.trim()||current.stop==='unknown'" aria-label="发送"><ArrowUp :size="21"/></button>
+        </form>
+      </footer>
+    </main>
+  </div>
+</template>
+
+<style scoped>
+.external { height: 100dvh; display: grid; grid-template-columns: clamp(260px,26vw,330px) minmax(0,1fr); color: var(--ink); background: var(--base); }
+.external-side, .external-main { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.external-side { padding: max(10px,env(safe-area-inset-top)) 12px max(12px,env(safe-area-inset-bottom)); background: var(--surface); border-right: 1px solid var(--line); }
+.external-bar { display: flex; align-items: center; gap: 8px; min-height: 48px; font-size: 14px; }
+.external-bar strong,.external-bar :deep(.platform-menu) { flex: 1; min-width: 0; margin-inline: 0; }
+.external button { border: 0; background: transparent; min-height: 42px; padding: 7px 11px; border-radius: 12px; color: inherit; display: inline-flex; align-items: center; justify-content: center; gap: 7px; font-size: 14px; }
+.external button:disabled { opacity: .5; }
+.external .ext-new, .external input { border: 1px solid var(--line); background: var(--raised); }
+.external input { margin-top: 10px; border-radius: 12px; padding: 10px 12px; color: inherit; font-size: 16px; }
+.external nav, .ext-timeline { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.external .ext-row { width: 100%; align-items: flex-start; gap: 4px; flex-direction: column; text-align: left; padding-block: 11px; }
+.ext-row > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.ext-row[aria-current] { background: var(--control-active); }
+.external p, .external small, .external .ext-disconnect { color: var(--muted); font-size: 13px; line-height: 1.6; }
+.external .ext-help { font-size: 12px; margin: 0 4px 14px; }
+.external-main { position: relative; }
+.external-main header,.external-main footer { padding: 5px 12px; background: var(--base); z-index: 1; }
+.external-main header { border-bottom: 1px solid var(--line); padding-top: calc(5px + env(safe-area-inset-top)); }
+.external-main footer { padding-bottom: max(12px,env(safe-area-inset-bottom)); }
+.ext-transcript { max-width: 780px; margin: auto; padding: 20px 17px; }
+.ext-timeline { overflow-anchor: none; }
+.external form { max-width: 760px; margin: 0 auto; display: flex; align-items: end; gap: 6px; border: 1px solid var(--edge); border-radius: 24px; padding: 7px; }
+.external textarea { min-width: 0; flex: 1; color: inherit; resize: none; background: transparent; border: none; outline: none; padding: 6px 9px; font: inherit; font-size: 16px; line-height: 1.45; }
+.external form button:not(.quick-trigger) { border-radius: 50%; background: var(--green); color: var(--base); width: 42px; }
+.external form :deep(.quick-trigger) { flex: 0 0 40px; padding: 0; color: var(--green); }
+@media(max-width:700px){
+  .external { grid-template-columns: minmax(0,1fr); }
+  .external-side,.external-main { grid-area: 1 / 1; }
+  .external-main header,.external-main footer { position: absolute; inset-inline: 0; transition: opacity 150ms, transform 170ms; }
+  .external-main header { top: 0; }
+  .external-main footer { bottom: 0; }
+  .ext-transcript { padding-block: calc(18px + var(--conversation-top-inset,0px)) calc(18px + var(--conversation-bottom-inset,0px)); }
+  .reading header, .reading footer { opacity: 0; pointer-events: none; }
+  .reading header { transform: translateY(-100%); }
+  .reading footer { transform: translateY(100%); }
+}
+</style>

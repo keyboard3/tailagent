@@ -1,0 +1,67 @@
+import {fileURLToPath} from 'node:url'
+import {createServer} from 'node:http'
+import {createWebAssets,isWebAsset} from './web-assets.mjs'
+import {createServeIdentity} from './owner-identity.mjs'
+import {createPlatforms} from './platforms.mjs'
+
+const limit=400000
+const route=/^\/api\/platforms(?:\/(hermes|deepseek)(?:\/([\w-]{43})(?:\/(\d{1,12}))?)?)?$/
+const actions=new Set(['connect','more','new','disconnect'])
+const sessionActions=new Set(['open','send','cancel'])
+
+export function createCompanion({host,identify=createServeIdentity(host),platforms=createPlatforms(),assets=createWebAssets({dist:fileURLToPath(new URL('../dist/',import.meta.url)),windows:true})}){
+  if(!/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:10444$/.test(host))throw Error('Invalid private host')
+  const origin='https://'+host
+  const server=createServer({requestTimeout:15000,headersTimeout:10000},async (req,res)=>{
+    res.setHeader('Cache-Control','no-store')
+    res.setHeader('X-Content-Type-Options','nosniff')
+    res.setHeader('Referrer-Policy','no-referrer')
+    res.setHeader('Cross-Origin-Resource-Policy','same-origin')
+    res.setHeader('Content-Security-Policy',"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'")
+    function json(status,body){
+      if(res.destroyed||res.headersSent)return
+      res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'})
+      res.end(JSON.stringify(body))
+    }
+    const deny=()=>json(403,{message:'请用这台电脑所属的 Tailscale 账号打开私网入口。'})
+    try{
+      const {headers:h,url:path,method}=req
+      if(h.host!==host||req.headersDistinct.host?.length!==1||!['GET','POST'].includes(method))return deny()
+      const write=method==='POST'
+      const launch=!write&&path==='/'&&h['sec-fetch-mode']==='navigate'&&h['sec-fetch-dest']==='document'
+      if(!launch&&((h.origin&&h.origin!==origin)||(h['sec-fetch-site']&&!['same-origin','none'].includes(h['sec-fetch-site']))))return deny()
+      if(write&&(h.origin!==origin||h['content-type']?.split(';')[0]!=='application/json'))return deny()
+      const match=route.exec(path)
+      const asset=!write&&isWebAsset(path)&&path!=='/sw.js'
+      if(!match&&!asset)return json(404,{message:'没有这个入口。'})
+      if(match&&h['x-mobile-request']!=='1')return deny()
+      const who=await identify(req,write)
+      if(!who?.key)return deny()
+      if(asset){
+        const {status,headers,body}=await assets(path,h['accept-encoding'])
+        if(status!==200)return json(404,{message:'请重新打开页面。'})
+        res.writeHead(status,{'Content-Type':headers['Content-Type'],...(headers['Content-Encoding']?{'Content-Encoding':headers['Content-Encoding']}: {})})
+        res.end(body)
+        return
+      }
+      let data
+      if(write){
+        if(!match[1]||match[3])return deny()
+        const chunks=[]
+        let size=0
+        for await(const chunk of req.iterator({destroyOnReturn:false})){
+          size+=chunk.length
+          if(size>limit)return json(413,{message:'消息过长。'})
+          chunks.push(chunk)
+        }
+        try{data=JSON.parse(Buffer.concat(chunks).toString('utf8'))}catch{return json(400,{message:'请求格式错误。'})}
+        if(!data||typeof data!=='object'||Array.isArray(data)||!(match[2]?sessionActions:actions).has(data.action))return deny()
+      }else if(match[1]&&!match[2])return deny()
+      json(200,await platforms.request(path.slice(4),data,who.key))
+    }catch(e){
+      if(e.publicMessage)return json(e.statusCode,{message:e.publicMessage})
+      json(503,{message:'平台未能确认操作，请重新核对会话。'})
+    }
+  })
+  return {server,platforms}
+}

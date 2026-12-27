@@ -85,6 +85,28 @@ test('request cards check ownership, current turn, answers and allowed free text
   session.dispose()
   assert.ok(res.writableEnded)
 })
+test('completed edits refresh only the matching live thread and expose a bounded history preview', async()=>{
+  const id=randomUUID(),turnId=randomUUID(),account={userId:'u',accountId:'a',sessionId:'s'}
+  const item={id:'edit',type:'fileChange',status:'completed',changes:[{path:'app.js',kind:{type:'update'},diff:'-before\n+after'}]}
+  const client={alive:true,request:async method=>{
+    if(method==='thread/read')return {thread:{id,status:{type:'active'}}}
+    if(method==='thread/turns/list')return {data:[{id:turnId,status:'inProgress',items:[item]}]}
+    if(method==='thread/queue/list')return {data:[]}
+    assert.fail(method)
+  }}
+  const session=createOwnerSession({client,account,verify:async()=>account,lookup:async()=>[{id}],host:{}})
+  const res=new Response()
+  session.loaded.add(id)
+  session.active.set(id,turnId)
+  await session.listen(id,res,async()=>{})
+  session.event('item/completed',{threadId:id,turnId:'other',item})
+  assert.equal(res.frames.length,1)
+  session.event('item/completed',{threadId:id,turnId,item})
+  assert.equal(res.frames.at(-1).type,'sync')
+  assert.ok(!JSON.stringify(res.frames).includes('before'))
+  assert.equal((await session.detail(id)).turns[0].edits.files[0].text,'-before\n+after')
+  session.dispose()
+})
 test('partial answers stay visible in snapshots',async()=>{
   const turn=await publicTurn({id:'t',status:'inProgress',items:[{...start.item,phase:'partial_answer',text:'部分'}]})
   assert.equal(turn.items[0].kind,'answer')

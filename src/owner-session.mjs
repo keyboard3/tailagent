@@ -11,6 +11,7 @@ import {orderedRows,setOwnerPin} from './owner-pins.mjs'
 import {completedActivity} from './owner-activity.mjs'
 import {createOwnerLive} from './owner-live.mjs'
 import {ownerCreation} from './owner-create.mjs'
+import {changePreview} from './change-preview.mjs'
 import {ownerAccount} from './owner-account.mjs'
 
 export const uuid=/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
@@ -43,7 +44,7 @@ export async function ownedRows(client,account,id,home=homedir()) {
   return accepted
 }
 
-export function createOwnerSession({client,account,host,lookup=ownedRows,verify=identity,
+export function createOwnerSession({client,account,host,lookup=ownedRows,verify=identity,projectOptions,
   directory=fileURLToPath(new URL('../.local/owner-submissions/',import.meta.url)),legacy=fileURLToPath(new URL('../.local/submissions/',import.meta.url))}){
   const active=new Map(), requests=new Map(), loaded=new Set(), ambiguous=new Set()
   const ended=new Set()
@@ -65,6 +66,7 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
     await authorize()
     return {threads:orderedRows(rows).map(row=>{
       const summary=threadSummary({...row,name:row.name||row.preview?.split('\n')[0]})
+      if(isScratch(row.cwd)){summary.project='';delete summary.projectKey}
       if(loaded.has(row.id)&&row.status?.type==='idle')
         summary.canPin=threadSummary({...row,status:{type:'notLoaded'}}).canPin
       if(active.has(row.id))summary.canPin=false
@@ -154,6 +156,8 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
     const turns=await Promise.all([...s.turns].reverse().map(async t=>{
       const view=await publicTurn(t,undefined,id)
       const activity=completedActivity(t)
+      const edits=changePreview(t)
+      if(edits)view.edits=edits
       if(activity)view.activity=activity
       return view
     }))
@@ -307,11 +311,11 @@ export function createOwnerSession({client,account,host,lookup=ownedRows,verify=
     requests.clear()
   }
   const accountInfo=()=>ownerAccount({client,account,authorize})
-  const {create,creation,projects,creating}=ownerCreation({client,host,authorize,lookup,account,directory,models,
+  const {create,creation,projects,creating,manageProject,isScratch}=ownerCreation({client,host,authorize,lookup,account,directory,models,projectOptions,
     loaded,active,ended,ambiguous,rowFor,reserveFirst:reserve,
     async clearFirst(id,key){
       const value=await readFile(pendingFile(id),'utf8').catch(()=>null)
       if(value===key)await unlink(pendingFile(id)).catch(()=>{})
     }})
-  return {create,creation,projects,list,detail,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active}
+  return {create,creation,projects,manageProject,list,detail,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active}
 }

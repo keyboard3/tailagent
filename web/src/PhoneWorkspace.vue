@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PlatformMenu from './PlatformMenu.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, History, LoaderCircle, Menu,
@@ -12,6 +13,9 @@ import PhoneActivity from './PhoneActivity.vue'
 import PhoneNew from './PhoneNew.vue'
 import PhoneAccount from './PhoneAccount.vue'
 import PhonePicker from './PhonePicker.vue'
+import QuickSwitch from './QuickSwitch.vue'
+import ChangePreview from './ChangePreview.vue'
+import { activate } from './recent'
 import PinButton from './PinButton.vue'
 import { useImmersiveConversation } from './immersive'
 import { mergeLive, usePhoneLive } from './phoneLive'
@@ -79,8 +83,9 @@ function resumePending(id: string): Pending | null {
 
 const threads = ref<Thread[]>([])
 const models = ref<Model[]>([])
-const creating = ref(!!props.initialNew || (!props.initialId && restore('writing') === 'new'))
-const selectedId = ref(creating.value ? '' : props.initialId || restore('selected'))
+const quickTarget = activate('codex', props.scope)
+const creating = ref(!quickTarget && (!!props.initialNew || (!props.initialId && restore('writing') === 'new')))
+const selectedId = ref(creating.value ? '' : quickTarget || props.initialId || restore('selected'))
 const previousId = ref(restore('previous'))
 const query = ref('')
 const drawerOpen = ref(!selectedId.value && !creating.value)
@@ -406,7 +411,8 @@ function created(id: string) {
 }
 function select(id: string) {
   if (!id || action.value || checking.value) return
-  closeDrawer()
+  if (id !== selectedId.value && !drawerOpen.value) saveReading()
+  if (drawerOpen.value) closeDrawer()
   if (id === selectedId.value) return
   if (selectedId.value) {
     previousId.value = selectedId.value
@@ -545,7 +551,17 @@ function hasAnswers(request: PhoneRequest) {
   return Boolean(request.questions?.length && request.questions.every(question =>
     answers.value[answerKey(request, question)]?.trim()))
 }
+function manualAnswer(request: PhoneRequest) {
+  return request.questions?.some(q => !q.options?.length ||
+    (answers.value[answerKey(request, q)] && !q.options.some(o => o.label === answers.value[answerKey(request, q)])))
+}
+function chooseAnswer(request: PhoneRequest, question: Question, option: string) {
+  if (!writeAllowed.value) return
+  answers.value[answerKey(request, question)] = option
+  if (hasAnswers(request) && !manualAnswer(request)) respond(request, true)
+}
 function respond(request: PhoneRequest, accept: boolean) {
+  if (!writeAllowed.value) return
   const payload: Record<string, unknown> = { requestId: request.id, accept, turnId: activeId.value }
   if (request.kind === 'question') {
     if (!hasAnswers(request)) return
@@ -620,26 +636,25 @@ onBeforeUnmount(() => {
           <X v-if="drawerOpen" :size="21" /><Menu v-else :size="21" />
         </button>
         <div class="phone-heading">
-          <div class="phone-owner"><Smartphone :size="15" aria-hidden="true" /> 手机独占<span>·</span>{{ host }}</div>
-          <h1>{{ creating ? '新建会话' : selected ? titleOf(selected) : selectedId ? '会话' : '会话工作区' }}</h1>
+          <div class="phone-owner"><Smartphone :size="15" aria-hidden="true" />手机独占<span class="phone-host">· {{ host }}</span></div>
+          <h1 v-if="!selectedId">{{ creating ? '新建会话' : '会话工作区' }}</h1>
         </div>
+        <template v-if="selectedId && (!isNarrow || !drawerOpen)">
+          <button v-if="liveRequests.length" class="phone-request-link" type="button" @click="showRequests">
+            {{ liveRequests.length }} 项待处理
+          </button>
+          <button v-else-if="!followLatest" class="phone-latest" type="button" aria-label="最新消息" @click="follow">
+            <ArrowDown :size="16" aria-hidden="true" /><span>最新消息</span>
+          </button>
+          <button class="phone-sync" type="button" :disabled="checking || !!action"
+            :class="{ 'has-error': syncError || uncertain }" aria-label="重新同步会话" :title="syncLabel" @click="checkSync">
+            <span class="phone-sync-dot" aria-hidden="true"></span><span class="phone-sync-label">{{ syncLabel }}</span><RefreshCw :size="14" aria-hidden="true" />
+          </button>
+        </template>
         <button class="phone-release" type="button" :disabled="busy || !!action" @click="emit('release', selectedId || undefined)">
           <Monitor :size="16" aria-hidden="true" />交还电脑
         </button>
       </header>
-      <div v-if="selectedId && (!isNarrow || !drawerOpen)" class="phone-context">
-        <span v-if="selected?.project" class="phone-project">{{ projectLabel(selected.project) }}</span>
-        <button v-if="liveRequests.length" class="phone-request-link" type="button" @click="showRequests">
-          {{ liveRequests.length }} 项待处理
-        </button>
-        <button v-if="!followLatest && !liveRequests.length" class="phone-latest" type="button" @click="follow">
-          <ArrowDown :size="14" aria-hidden="true" />最新消息
-        </button>
-        <button class="phone-sync" type="button" :disabled="checking || !!action"
-          :class="{ 'has-error': syncError || uncertain }" aria-label="重新同步会话" @click="checkSync">
-          <span class="phone-sync-dot" aria-hidden="true"></span>{{ syncLabel }}<RefreshCw :size="13" aria-hidden="true" />
-        </button>
-      </div>
     </div>
 
     <button v-if="drawerOpen" type="button" class="phone-scrim" aria-label="关闭会话列表" @click="closeDrawer"></button>
@@ -650,6 +665,7 @@ onBeforeUnmount(() => {
           <button class="phone-icon" type="button" aria-label="刷新会话" title="刷新会话"
             :disabled="checking || !!action" @click="checkSync"><RefreshCw :size="17" /></button>
         </div>
+        <PlatformMenu :disabled="busy || !!action" />
         <button type="button" class="phone-new-action" :disabled="busy || !!action || checking" @click="projectTarget = []; composeNew()">
           <SquarePen :size="17" />新建会话
         </button>
@@ -712,7 +728,7 @@ onBeforeUnmount(() => {
       <PhoneAccount :last-send="lastSend" :api="api" :visible="!isNarrow || drawerOpen" />
     </aside>
 
-    <main class="phone-main" :inert="isNarrow && drawerOpen">
+    <main class="phone-main" :aria-label="selected ? titleOf(selected) : undefined" :inert="isNarrow && drawerOpen">
       <PhoneNew v-if="creating" :key="projectTarget.join(',')" :sources="projectTarget" :api="api" :models="models" :previous="previousId" :busy="busy"
         :store="store" :restore="restore" :new-id="requestClientId"
         @lock="action = $event ? 'send' : undefined" @open="created" />
@@ -739,10 +755,9 @@ onBeforeUnmount(() => {
             </div>
             <section v-for="turn in renderedTurns" :key="turn.id" class="phone-turn">
               <article v-for="item in turn.items" :key="item.id" class="phone-message" :data-message="item.id" :class="['phone-message--' + item.kind, { 'phone-streaming': activeMessage?.id === item.id }]">
-                <p v-if="item.kind !== 'progress' || !item.text || item.questions?.length" class="phone-byline">
-                  <img v-if="item.kind === 'answer'" src="/mark.svg" width="19" height="19" alt="" />
-                  {{ item.kind === 'user' ? '你' : item.kind === 'progress' ? '进度' : item.automation ? '自动化提醒' : 'Codex' }}
-                </p>
+                <p v-if="item.automation" class="phone-byline">自动化提醒</p>
+                <p v-else-if="item.kind === 'progress' && (!item.text || item.questions?.length)" class="phone-byline">进度</p>
+                <span v-else-if="item.kind === 'user' || item.kind === 'answer'" class="sr-only">{{ item.kind === 'user' ? '你' : 'Codex' }}</span>
                 <dl v-if="item.replies?.length" class="phone-user-bubble question-replies">
                   <template v-for="(reply, index) in item.replies" :key="index">
                     <dt>{{ reply.question }}</dt><dd>{{ reply.answer }}</dd>
@@ -764,6 +779,7 @@ onBeforeUnmount(() => {
                   <li v-for="(file, index) in item.files" :key="index" class="sent-file"><FileText :size="15" />{{ file }}</li>
                 </ul>
               </article>
+              <ChangePreview v-if="turn.edits" :edits="turn.edits" />
               <ToolActivity v-if="turn.activity?.total" :activity="turn.activity" />
               <p v-if="turn.status === 'completed' && turn.id === detail?.turns.at(-1)?.id && !pending && !activeId && !turn.items.some(i => i.questions?.length)" class="phone-finished">
                 <Check :size="14" /> 已完成
@@ -771,8 +787,8 @@ onBeforeUnmount(() => {
               <p v-else-if="statusLabels[turn.status.toLowerCase()]" class="phone-turn-status">{{ statusLabels[turn.status.toLowerCase()] }}</p>
             </section>
 
-            <article v-if="pending" class="phone-message phone-message--user phone-local">
-              <p class="phone-byline" role="status">你 · {{ pending.accepted ? '已接收，正在同步' : action ? '发送中' : '待核对' }}</p>
+            <article v-if="pending" class="phone-message phone-message--user phone-local" aria-label="你的消息">
+              <p class="phone-byline" role="status">{{ pending.accepted ? '已接收，正在同步' : action ? '发送中' : '待核对' }}</p>
               <div class="phone-user-bubble phone-echo">{{ pending.draft }}</div>
             </article>
             <PhoneActivity v-if="activeId" :key="activeId" :activity="activity?.turn === activeId ? activity : undefined" :started="observedAt" :updates="progressCount"
@@ -794,7 +810,9 @@ onBeforeUnmount(() => {
                     <legend>{{ question.question }}</legend>
                     <template v-if="question.options?.length">
                       <label v-for="option in question.options" :key="option.label" class="phone-answer-option">
-                        <input v-model="answers[answerKey(request, question)]" type="radio" :name="answerKey(request, question)" :value="option.label" />
+                        <input type="radio" :name="answerKey(request, question)" :value="option.label"
+                          :checked="answers[answerKey(request, question)] === option.label"
+                          @click="chooseAnswer(request, question, option.label)" />
                         <span>{{ option.label }}<small v-if="option.description">{{ option.description }}</small></span>
                       </label>
                     </template>
@@ -805,7 +823,7 @@ onBeforeUnmount(() => {
                     <textarea v-else-if="!question.options?.length" v-model="answers[answerKey(request, question)]" rows="2" placeholder="填写你的回答"
                       :aria-label="question.question"></textarea>
                   </fieldset>
-                  <div class="phone-request-actions">
+                  <div v-if="manualAnswer(request)" class="phone-request-actions">
                     <button class="phone-primary" type="submit" :disabled="!writeAllowed || !hasAnswers(request)">提交回答</button>
                   </div>
                 </form>
@@ -830,6 +848,9 @@ onBeforeUnmount(() => {
               <textarea :value="draft" :placeholder="composerHint" aria-label="会话草稿" rows="2"
                 @input="rememberDraft(($event.target as HTMLTextAreaElement).value)"></textarea>
               <div class="phone-tools">
+                <QuickSwitch v-if="isNarrow" :items="threads" :current="selectedId" :previous="previousId"
+                  :storage="storageKey('quick')" :ready="!!detail" :disabled="busy || !!action || checking || !!listError"
+                  @select="select" />
                 <PhonePicker :models="models" :model="detail?.settings?.model ?? ''"
                   :effort="detail?.settings?.reasoningEffort ?? ''" :disabled="!settingsAllowed"
                   @model="changeModel" @effort="changeEffort" />
