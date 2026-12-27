@@ -1,5 +1,5 @@
 import { createApp } from 'vue'
-import OwnerShell from './OwnerShell.vue'
+import DevicePortal from './DevicePortal.vue'
 import ConnectionStatus from './ConnectionStatus.vue'
 import './style.css'
 import './appearance.css'
@@ -10,6 +10,6 @@ try {
   root.dataset.theme = saved === 'dark' || saved === 'light' ? saved
     : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 } catch { /* Use the default palette until the session opens. */ }
-const view = root.hasAttribute('data-diagnostics') ? ConnectionStatus : OwnerShell
+const view = root.hasAttribute('data-diagnostics') ? ConnectionStatus : DevicePortal
 createApp(view).mount('#app')
 document.getElementById('startup')?.remove()

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PlatformMenu from './PlatformMenu.vue'
-import { activate, aim, navigate, receive, splitCodex } from './recent'
+import { activate, aim, navigate, receive, splitCodex, forgetDevice } from './recent'
 import PlatformWorkspace from './PlatformWorkspace.vue'
 import { platformKey, localGet, localSet, type Platform, type External } from './platform'
 import {watch, computed, onMounted, onBeforeUnmount, provide, reactive, ref} from 'vue'
@@ -8,7 +8,16 @@ import { ArrowLeftRight, Check, CircleAlert, Monitor, ShieldCheck, Smartphone, X
 import WindowsSession from './WindowsSession.vue'
 import App from './App.vue'
 import PhoneWorkspace from './PhoneWorkspace.vue'
+import RemoteLibrary from './RemoteLibrary.vue'
+import type { Device } from './devices'
+const props=defineProps<{device?:Device;initialPlatform?:Platform}>()
+const emit=defineEmits<{devices:[];home:[]}>()
+const device=props.device
+const base=device?'/api/owner/via/'+device.id:'/api/owner'
+const split=splitCodex&&!device
+const namespace=(scope:string)=>device?device.id+':'+scope:scope
 type Status = {
+  delegated?:boolean; role?:'read'|'control'
   platforms?:boolean; host:string; mode:'desktop'|'waiting'|'phone'|'blocked'; generation:string
   local:boolean; paired:boolean; trusted:boolean; changing:boolean; scope?:string; activeCount?:number
   phase?:'checking'|'busy'|'quitting'|'starting'|'failed'
@@ -16,7 +25,7 @@ type Status = {
 }
 type Action = 'take'|'cancel'|'release'|'code'|'pair'|'unpair'
 type ActionResult = {message?:string; code?:string; ready?:boolean; sameAccount?:boolean; desktopScope?:string}
-const windows = document.documentElement.hasAttribute('data-windows')
+const windows = !device&&document.documentElement.hasAttribute('data-windows')
 const state=ref<Status>()
 const dialog=ref<HTMLDialogElement>()
 const dialogOpen=ref(false)
@@ -41,7 +50,7 @@ let scanId = 0
 let restored = false
 function choose(name: Platform, alias = '') {
   if (name !== 'codex' && !installed.value.includes(name)) return
-  if (name !== 'codex' && splitCodex) { void navigate(name, alias); return }
+  if (name !== 'codex' && split) { void navigate(name, alias); return }
   aim(alias)
   if (name !== 'codex' && platform.value === 'codex') {
     // Handoff targets are one-shot. Let PhoneWorkspace restore its latest selection.
@@ -56,7 +65,7 @@ async function scan() {
   const current = state.value
   discovered.value = false
   discoveryError.value = ''
-  if (splitCodex && current && (current.mode === 'desktop' || current.mode === 'phone' && current.paired)) {
+  if (split && current && (current.mode === 'desktop' || current.mode === 'phone' && current.paired)) {
     installed.value = ['hermes', 'deepseek']
     discovered.value = true
     return
@@ -65,7 +74,7 @@ async function scan() {
     platform.value = 'codex'
     installed.value = []
     platformScope.value = ''
-    discoveryError.value = current?.platforms === undefined
+    discoveryError.value = current?.role==='read' ? '这台 Mac 仅授权阅读 Codex 会话。' : current?.platforms === undefined
       ? '当前执行端尚未加载多平台服务，重启新版 Relay 后可检测。'
       : '请使用本机或已验证的主控设备。'
     return
@@ -73,13 +82,13 @@ async function scan() {
   try {
     const result = await api('/platforms')
     if (id !== scanId || destroyed) return
-    platformScope.value = result.scope
-    activate('hermes', result.scope, false)
-    activate('deepseek', result.scope, false)
+    platformScope.value = namespace(result.scope)
+    activate('hermes', platformScope.value, false)
+    activate('deepseek', platformScope.value, false)
     installed.value = result.installed.filter((p: string) => p === 'hermes' || p === 'deepseek')
     discovered.value = true
     if (!restored && !location.hash && !desktopReturn.value && !dialogOpen.value) {
-      const last = localGet('mobidesk:active:' + result.scope) as External
+      const last = (props.initialPlatform || localGet('mobidesk:active:' + platformScope.value)) as External
       if (installed.value.includes(last)) platform.value = last
     }
     restored = true
@@ -89,7 +98,7 @@ async function scan() {
   }
 }
 watch(() => [state.value?.generation, state.value?.platforms, state.value?.paired, state.value?.mode].join(':'), () => { void scan() })
-const companion = splitCodex ? () => { void navigate('platforms') } : undefined
+const companion = split ? () => { void navigate('platforms') } : undefined
 provide(platformKey, { current: platform, installed, ready: discovered, error: discoveryError, choose, rescan: companion || scan, companion })
 
 const waiting=computed(()=>state.value?.mode==='waiting')
@@ -97,9 +106,9 @@ const automaticWaiting=computed(()=>waiting.value&&!!state.value?.automatic)
 const failed=computed(()=>state.value?.phase==='failed')
 const isPhone=computed(()=>state.value?.mode==='phone')
 const held=computed(()=>isPhone.value||state.value?.mode==='blocked')
-const label=computed(()=>state.value?.host ?? (windows?'Windows':'Mac'))
+const label=computed(()=>device?.name ?? state.value?.host ?? (windows?'Windows':'Mac'))
 const canRelease=computed(()=>state.value?.local||state.value?.paired||state.value?.trusted)
-const canRetry=computed(()=>!!(failed.value&&state.value?.trusted&&state.value.paired))
+const canRetry=computed(()=>!!(failed.value&&state.value?.trusted&&(state.value.paired||state.value.delegated)))
 const canCancel=computed(()=>canRelease.value&&state.value?.cancellable===true)
 const progressSteps=['等待当前任务结束','正常退出桌面 Codex','启动手机独占']
 const progressStep=computed(()=>state.value?.phase==='starting'?2:state.value?.phase==='quitting'?1:0)
@@ -158,7 +167,7 @@ async function api(path:string,body?:Record<string,unknown>):Promise<any>{
   const abort=new AbortController()
   const timer=setTimeout(()=>abort.abort(),body?65000:35000)
   try{
-    const res=await fetch('/api/owner'+path,{method:body?'POST':'GET',cache:'no-store',credentials:'same-origin',
+    const res=await fetch(base+path,{method:body?'POST':'GET',cache:'no-store',credentials:'same-origin',
       redirect:'error',headers,body:body?JSON.stringify(body):undefined,signal:abort.signal})
     const data=await res.json()
     if(!res.ok){
@@ -182,12 +191,13 @@ async function refresh(force=false){
   try{
     const fresh=await api('/status') as Status
     if(destroyed||id!==read)return
-    const joined=waiting.value&&fresh.mode==='phone'&&fresh.paired&&!!fresh.scope
+    if(device&&!fresh.delegated)throw Error('无法核对副端授权。')
+    const joined=waiting.value&&fresh.mode==='phone'&&(fresh.paired||fresh.delegated)&&!!fresh.scope
     const beganWaiting=!automaticWaiting.value&&fresh.mode==='waiting'&&fresh.automatic
     disconnected.value=false
     if(state.value&&fresh.generation!==state.value.generation)generated.value=''
     // Preserve a confirmed takeover destination through a reload of the waiting page.
-    const intentKey='mobidesk:owner:handoff'
+    const intentKey='mobidesk:owner:handoff'+(device?':'+device.id:'')
     try{
       if(fresh.mode==='waiting'&&fresh.paired){
         if(!state.value){
@@ -203,7 +213,7 @@ async function refresh(force=false){
     state.value=fresh
     if(joined||beganWaiting)close()
     return fresh
-  }catch{if(id===read)disconnected.value=true}
+  }catch{if(id===read){disconnected.value=true;if(device){state.value=undefined;forgetDevice(device.id)}}}
   finally{if(id===read)checking=false}
 }
 async function change(action:Action){
@@ -215,7 +225,7 @@ async function change(action:Action){
   releasing.value=action==='release'
   try{
     let target=current
-    if(automatic&&!current.paired){
+    if(automatic&&!current.paired&&!current.delegated){
       if(current.mode!=='desktop')throw new Error('请先取消等待，再重新接管。')
       await api('/claim',{generation:current.generation})
       const claimed=await refresh(true)
@@ -258,7 +268,7 @@ async function change(action:Action){
 }
 function visibility(){if(!document.hidden)void refresh()}
 onMounted(async()=>{
-  await receive()
+  if(!device)await receive()
   if(destroyed)return
   void refresh()
   let ticks=0
@@ -271,9 +281,16 @@ onMounted(async()=>{
 onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEventListener('visibilitychange',visibility)})
 </script>
 <template>
-  <PlatformWorkspace v-if="platform !== 'codex' && platformScope && state?.platforms" :key="platform + platformScope"
+  <main v-if="device&&!state" class="control-landing">
+    <Monitor :size="27"/><h1>{{device.name}}</h1>
+    <p>{{disconnected?'副端离线、执行端尚未更新或授权已失效。不会自动重发消息。':'正在核对副端连接…'}}</p>
+    <button class="mode-alt" @click="emit('home')">返回 Windows</button><button class="mode-alt" @click="emit('devices')">设备管理</button>
+  </main>
+  <PlatformWorkspace v-else-if="platform !== 'codex' && platformScope && state?.platforms" :key="platform + platformScope"
     :name="platform" :scope="platformScope" :api="api" />
-  <PhoneWorkspace v-else-if="isPhone && state?.paired && state.scope" :key="state.generation" :generation="state.generation" :host="label" :scope="state.scope"
+  <RemoteLibrary v-else-if="device&&state&&(state.mode==='desktop'||state.role==='read')" :key="state.generation" :name="device.name"
+    :api="api" :control="state.role==='control'" @take="openDialog" @home="emit('home')"/>
+  <PhoneWorkspace v-else-if="isPhone && state?.scope && (state.paired||state.delegated)" :key="state.generation" :generation="state.generation" :host="label" :scope="namespace(state.scope)" :base="base"
     :initial-id="initialNew ? undefined : initialId" :initial-new="initialNew" :busy="busy||disconnected||state.changing" :api="api"
     @refresh="refresh()" @selected="id => phoneSelected = id || undefined" @release="openRelease" />
   <main v-else-if="automaticWaiting" class="control-landing automatic-landing">
@@ -297,11 +314,12 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEvent
         </li>
       </ol>
       <p v-if="!failed" class="progress-detail">电脑任务完成后会自动交接，最多等待 10 分钟。你可以稍后回来查看。</p>
-      <p v-else-if="state?.trusted&&!state.paired" class="progress-detail">此设备的配对已失效。请取消等待，再重新接管。</p>
+      <p v-else-if="state?.trusted&&!state.paired&&!state.delegated" class="progress-detail">此设备的配对已失效。请取消等待，再重新接管。</p>
       <p v-if="busy" class="progress-detail" role="status">正在提交，请稍候…</p>
       <p v-if="error" class="mode-error" role="alert">{{error}}</p>
       <button v-if="canRetry" class="mode-action" :disabled="busy||disconnected||state?.changing" @click="change('take')">重试接管</button>
       <button v-if="canCancel" class="mode-alt" :disabled="busy||disconnected" @click="change('cancel')">取消等待</button>
+      <button v-if="device" class="mode-alt" :disabled="busy" @click="emit('home')">返回 Windows</button>
     </section>
   </main>
   <main v-else-if="held || waiting" class="control-landing">
@@ -333,7 +351,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);document.removeEvent
     <template v-else-if="waiting">
       <p>{{notice||'请先正常退出电脑上的 Codex。关闭窗口后如果仍在托盘运行，请从托盘退出。'}}</p>
       <p>交接期间不会强制停止任务，也不会自动重发消息。</p>
-      <button v-if="state?.paired" class="mode-action" :disabled="busy" @click="change('take')">{{initialNew?'接管并打开新建草稿':state.trusted?'自动完成交接':'已退出，继续接管'}}</button>
+      <button v-if="state?.paired||state?.delegated" class="mode-action" :disabled="busy" @click="change('take')">{{initialNew?'接管并打开新建草稿':state.trusted?'自动完成交接':'已退出，继续接管'}}</button>
       <button v-if="canRelease" class="mode-alt" :disabled="busy" @click="change('cancel')">取消交接，保留电脑主控</button>
     </template>
     <template v-else-if="state?.trusted&&!state.local">

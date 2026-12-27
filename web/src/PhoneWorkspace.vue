@@ -50,6 +50,7 @@ type Pending = { clientId: string; draft: string; card?: boolean; cleared?: bool
 type Action = 'settings' | 'send' | 'steer' | 'interrupt' | 'answer'
 
 const props = defineProps<{
+  base?: string
   generation: string
   host: string
   scope: string
@@ -193,7 +194,7 @@ const { connected, message, activity } = usePhoneLive(streamThread, props.genera
   const previous = detailInFlight
   if (previous?.id === id) await previous.result
   if (!destroyed && !props.busy && id === selectedId.value) await readDetail()
-})
+},props.base)
 const renderedTurns = computed(() => mergeLive(detail.value?.turns ?? [],
   activeId.value === message.value?.turn ? message.value : undefined))
 watch([message, activity], () => { if (followLatest.value) void scrollLatest() })
@@ -772,7 +773,7 @@ onBeforeUnmount(() => {
                 <PhoneQuestions v-if="item.questions?.length" :questions="item.questions" :replies="replies"
                   :current="turn.id === detail?.turns.at(-1)?.id && !liveRequests.length"
                   :disabled="!writeAllowed" @submit="submitChoices(item.id, $event)" />
-                <ChatImages v-if="item.images?.length" :thread-id="selectedId" :scope="scope" :images="item.images" />
+                <ChatImages v-if="(!base || base==='/api/owner') && item.images?.length" :thread-id="selectedId" :scope="scope" :images="item.images" />
                 <AgreeButton v-if="settingsAllowed && turn.id === detail?.turns.at(-1)?.id && suggestion === item.id"
                   @agree="agree(turn.id, item.id)" />
                 <ul v-if="item.files?.length" class="sent-files" aria-label="已发文件">

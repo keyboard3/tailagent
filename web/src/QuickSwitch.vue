@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { platformKey, type Platform } from './platform'
-import { recent, visit } from './recent'
+import { acrossDevices, visit } from './recent'
+import { deviceKey } from './devices'
 import { CornerUpLeft, MessagesSquare, X } from 'lucide-vue-next'
 
 type Row = { id: string; title: string; project: string; updatedAt?: number; pinned?: boolean; running?: boolean; sharedPin?: boolean }
@@ -16,9 +17,10 @@ const dialog = ref<HTMLDialogElement>()
 const opened = ref(false)
 const above = ref(true)
 const hub = inject(platformKey)
+const devices=inject(deviceKey)
 const platform = hub?.current.value || 'codex'
 const labels = { codex: 'Codex', hermes: 'Hermes', deepseek: 'DeepSeek' }
-type Choice = Row & { last: boolean; platform: Platform }
+type Choice = Row & { last: boolean; platform: Platform; device?:string;host?:string }
 const choices = ref<Choice[]>([])
 watch(() => props.ready && props.items.find(row => !row.sharedPin && row.id === props.current),
   (row, old) => { if (row && row.id !== (old && old.id)) visit(platform, row.id, row.title || '未命名会话') }, { immediate: true })
@@ -59,8 +61,10 @@ function shortlist() {
     Number(!!b.pinned)-Number(!!a.pinned) || (b.updatedAt || 0)-(a.updatedAt || 0))
   const ids = new Set([...(last ? [last] : []), ...used, ...others.map(r => r.id)])
   const merged: Choice[] = []
-  for (const v of recent()) {
-    if (v.platform === platform) {
+  for (const v of acrossDevices()) {
+    if (v.device!==undefined && devices) {
+      merged.push({id:v.alias,title:v.title,project:'',platform:v.platform,device:v.device,host:v.host,last:!merged.length})
+    } else if (v.platform === platform) {
       const id = v.id
       if (id && available.has(id)) {
         merged.push({ ...available.get(id)!, platform, last: !merged.length })
@@ -121,9 +125,10 @@ function outside(e: MouseEvent) {
   const b = dialog.value?.getBoundingClientRect()
   if (b && (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom)) close()
 }
-function pick({id, platform: dest}: Choice) {
+function pick({id, platform: dest, device}: Choice) {
   if (!opened.value || props.disabled) return
   close()
+  if(device!==undefined){devices?.jump(device,dest,id);return}
   if (dest !== platform) { hub?.choose(dest, id); return }
   if (id !== props.current && props.items.some(row => row.id === id && !row.sharedPin)) emit('select', id)
 }
@@ -145,7 +150,7 @@ onBeforeUnmount(close)
         class="quick-row" :data-first="row.id === choices[0]?.id" :class="{ previous: row.last }" @click="pick(row)">
         <CornerUpLeft v-if="row.last" :size="13" aria-label="上次" />
         <span class="quick-name">{{ row.title || '未命名会话' }}</span>
-        <span class="quick-tag" :class="row.platform">{{ labels[row.platform] }}</span>
+        <span class="quick-tag" :class="row.platform">{{row.host ? row.host + ' · ' : devices?.current.value ? 'Mac · ' : ''}}{{ labels[row.platform] }}</span>
       </button>
     </dialog>
   </Teleport>
@@ -173,7 +178,7 @@ button.quick-trigger {
 .quick-name,.quick-project { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .quick-name { flex: 1; font-weight: 500; }
 .quick-project { color: var(--muted); font-size: 11px; max-width: 32%; }
-.quick-tag { color: var(--green); font-size: 11px; font-weight: 550; border-radius: 7px; padding: 4px 7px; background: color-mix(in srgb,currentColor 8%,transparent); }
+.quick-tag { max-width:49%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color: var(--green); font-size: 11px; font-weight: 550; border-radius: 7px; padding: 4px 7px; background: color-mix(in srgb,currentColor 8%,transparent); }
 .quick-tag.hermes { color: light-dark(#8a5218,#efbd82); }
 .quick-tag.deepseek { color: light-dark(#385ba9,#9bbafa); }
 .quick-panel .previous { background: var(--control-active); color: var(--green); }

@@ -184,9 +184,10 @@ async function disconnect(){
   remember();++serial;acting.value=true
   try{
     await props.api(base,{action:'disconnect',epoch:epoch.value})
+    if(gone)return
     list.value=[];epoch.value='';current.value=undefined;error.value='';stopped.value=true;drawer.value=true
     localSet('mobidesk:active:'+props.scope,'codex')
-  }catch(e){showError(e)}
+  }catch(e){if(!gone)showError(e)}
   finally{acting.value=false;schedule()}
 }
 function pollList(){

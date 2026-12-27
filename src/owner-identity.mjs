@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto'
 
 const run=promisify(execFile)
 const loopback=new Set(['127.0.0.1','::ffff:127.0.0.1','::1'])
-async function readSelf(){
+export async function readSelf(){
   const candidates=process.platform==='win32'?[join(process.env.ProgramFiles,'Tailscale','tailscale.exe')]:
     process.platform==='darwin'?['/Applications/Tailscale.app/Contents/MacOS/Tailscale','/opt/homebrew/bin/tailscale','/usr/local/bin/tailscale']:[]
   for(const file of candidates){

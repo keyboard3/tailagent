@@ -13,7 +13,7 @@ export function mergeLive(turns: Turn[], message?: PartialMessage): Turn[] {
   })
 }
 
-export function usePhoneLive(id: Ref<string>, generation: string, sync: (initial: boolean) => Promise<void>) {
+export function usePhoneLive(id: Ref<string>, generation: string, sync: (initial: boolean) => Promise<void>, base='/api/owner') {
   const connected = ref(false)
   const activity = ref<Activity & { turn: string }>()
   const message = ref<PartialMessage>()
@@ -85,7 +85,7 @@ export function usePhoneLive(id: Ref<string>, generation: string, sync: (initial
     }
     try {
       arm()
-      const res = await fetch('/api/owner/threads/' + encodeURIComponent(id.value) + '/live', {
+      const res = await fetch(base+'/threads/' + encodeURIComponent(id.value) + '/live', {
         headers: { 'X-Mobile-Request': '1', 'X-Owner-Generation': generation },
         credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal: current.signal,
       })

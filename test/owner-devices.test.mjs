@@ -1,0 +1,96 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {once} from 'node:events'
+import {tailnetDirectory} from '../src/device-link.mjs'
+import {fixture,thread,other} from './device-fixture.mjs'
+
+async function setup(t){
+  const f=await fixture()
+  t.after(f.close)
+  return f
+}
+
+test('directory limits service discovery to the same private owner and DNS suffix',async()=>{
+  const node={ID:'mac',Online:true,UserID:1,DNSName:'mac.demo.ts.net.',TailscaleIPs:['100.65.0.4'],OS:'macOS'}
+  const state={BackendState:'Running',Self:{...node,ID:'win',DNSName:'win.demo.ts.net.'},
+    Peer:[node,{...node,ID:'x',UserID:2},{...node,ID:'y',Tags:['server']},
+      {...node,ID:'z',DNSName:'mac.other.ts.net.'},{...node,ID:'a',TailscaleIPs:['127.0.0.1']}]}
+  const directory=tailnetDirectory('win.demo.ts.net:10443',async()=>state)
+  assert.equal((await directory()).peers.size,1)
+  state.Self.Online=false
+  await assert.rejects(directory(true),{statusCode:403})
+})
+
+test('two relays: short-lived code, browser binding, read-only projection and expiry',async t=>{
+  const {win,mac,via,start,share,advance}=await setup(t)
+  assert.equal((await win.call('/devices/accept',{})).code,403)
+  const expired=await start()
+  advance(300001)
+  assert.equal((await share(expired)).code,403)
+  const code=await start()
+  assert.match(code,/^\d{8}$/)
+  assert.equal((await share(code)).code,200)
+  assert.equal((await share(code)).code,403)
+  assert.equal((await via('/status',undefined,{Cookie:''})).code,403)
+  const info=(await via('/status')).data
+  assert.equal(info.delegated,true)
+  assert.equal(info.role,'read')
+  assert.equal(info.paired,false)
+  assert.equal((await via('/threads')).data.threads.length,1)
+  assert.equal((await via('/threads/'+other)).code,404)
+  const detail=await via('/threads/'+thread)
+  assert.match(JSON.stringify(detail.data),/MacBook 正文/)
+  assert.doesNotMatch(JSON.stringify(detail.data),/private/)
+  for(const path of ['/take','/release','/threads/'+thread,'/claim','/unpair']){
+    assert.equal((await via(path,{action:'send',automatic:true,generation:mac.generation})).code,403)
+  }
+  for(const path of ['/account','/platforms','/models'])assert.equal((await via(path)).code,403)
+  assert.deepEqual(mac.actions,[])
+  advance(12*3600_000)
+  assert.equal((await via('/status')).code,403)
+})
+
+test('two relays: independent control, model, actions, live events and revocation',async t=>{
+  const {win,mac,via,start,share}=await setup(t)
+  await win.take()
+  await mac.take()
+  const ticket=mac.cookie
+  assert.equal((await share(await start(),'control')).code,200)
+  assert.equal((await via('/status')).data.role,'control')
+  assert.equal((await via('/threads')).data.threads[0].title,'MacBook 会话')
+  assert.equal((await win.call('/threads')).data.threads[0].title,'Windows 会话')
+  assert.deepEqual((await via('/platforms')).data.installed,['hermes'])
+  assert.equal((await via('/platforms/hermes',{action:'connect'})).data.rows[0].title,'MacBook Hermes')
+  for(const op of ['claim','unpair','code','pair','devices/start'])assert.equal((await via('/'+op,{})).code,403)
+  const path='/threads/'+thread
+  assert.equal((await via(path,{action:'send'},{'X-Owner-Generation':'old'})).code,409)
+  const actions=['settings','send','steer','interrupt','answer','pin']
+  for(const action of actions)assert.equal((await via(path,{action})).code,200)
+  assert.deepEqual(mac.actions.map(a=>a.action),actions)
+  assert.deepEqual(win.actions,[])
+  mac.hold=true
+  const stream=await via(path+'/live',undefined,{},true)
+  assert.equal(stream.statusCode,200)
+  assert.equal(JSON.parse((await once(stream,'data'))[0]).name,'MacBook')
+  const ended=once(stream,'end')
+  assert.equal((await mac.call('/devices/forget',{id:win.id})).code,200)
+  await ended
+  assert.equal((await via(path,{action:'send'})).code,403)
+  assert.equal(mac.cookie,ticket)
+  assert.equal((await mac.sync()).paired,true)
+  assert.equal((await win.sync()).mode,'phone')
+})
+test('remote takeover and return leave the primary owner running, without claiming a new Mac ticket',async t=>{
+  const {win,mac,via,start,share}=await setup(t)
+  await win.take()
+  assert.equal((await share(await start(),'control')).code,200)
+  assert.equal((await via('/take',{automatic:true,generation:mac.generation})).code,200)
+  assert.equal((await mac.wait('phone')).paired,false)
+  assert.equal((await via('/status')).data.mode,'phone')
+  assert.equal((await via('/release',{generation:mac.generation,reopen:true})).code,200)
+  assert.equal((await mac.sync()).mode,'desktop')
+  assert.equal((await win.sync()).mode,'phone')
+  await mac.claim()
+  assert.equal((await via('/status')).code,403)
+  for(const local of [mac,win])assert.equal((await local.call('/devices')).data.devices[0].role,undefined)
+})
