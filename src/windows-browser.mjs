@@ -545,6 +545,14 @@ export function createWindowsBrowser(connection,{
       if (!Array.isArray(result.threads)) throw unavailable();
       return {ready:true,desktopScope:result.scope};
     },
+    // Web writes depend on the current official Desktop identity, never
+    // on the generation of a particular thread's old Desktop link.
+    async ownerDesktopCompanion(confirmOwnerAccount){
+      const token=paused;
+      if(!token||typeof confirmOwnerAccount!=='function')throw changed();
+      await run(null,'scope',[],{confirmOwnerAccount},token);
+      return true;
+    },
     async ownerThreadDesktop(confirmOwnerAccount,id){
       const token=paused;
       if (!token || typeof confirmOwnerAccount!=='function') throw changed();

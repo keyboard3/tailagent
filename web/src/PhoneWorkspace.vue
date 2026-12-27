@@ -192,7 +192,7 @@ const groups = computed(() => {
   const running: Thread[] = [], unread: Thread[] = [], pinned: Thread[] = [], recent: Thread[] = []
   for (const thread of threads.value) {
     const current = thread.id === selectedId.value ? currentActivity.value : undefined
-    if (current ? current.activeId : thread.running) running.push(thread)
+    if (current ? activeId.value : thread.running) running.push(thread)
     else if (current ? current.unreadReply : thread.unreadReply) unread.push(thread)
     else if (thread.pinned) pinned.push(thread)
     else recent.push(thread)
@@ -226,7 +226,7 @@ const settingsAllowed = computed(() => writeAllowed.value && !activeId.value && 
 const canHandoff = computed(() => desktopSupported.value && settingsAllowed.value && !!latestTurn.value?.id &&
   ['completed', 'failed', 'interrupted'].includes(latestTurn.value.status) && !pinning.value &&
   !attachments.value.state.preparing && !attachments.value.state.items.length)
-const canReclaim = computed(() => desktopSupported.value && ready.value && !!desktop.value && !activeId.value &&
+const canReclaim = computed(() => desktopSupported.value && ready.value && !!desktop.value && !activeId.value && latestTurn.value?.status !== 'unknown' &&
   !liveRequests.value.length && !pending.value?.queued && !!latestTurn.value?.id)
 const canSend = computed(() => {
   if (!canSubmit.value || liveRequests.value.length || !hasContent.value || attachments.value.state.preparing) return false
@@ -836,10 +836,11 @@ onMounted(() => {
   timer = window.setInterval(() => {
     if (document.hidden || props.busy || action.value || checking.value) return
     ++pollCount
-    if (desktop.value || pending.value?.queued || !connected.value || pollCount % 5 === 0) void readDetail()
-    if (pollCount % 5 === 0) void readList()
-    if (modelsError.value && pollCount % 5 === 0) void readModels()
-  }, 3000)
+    const fast = desktop.value && (activeId.value || pending.value?.queued || latestTurn.value?.status === 'unknown')
+    if (fast || (pollCount % 3 === 0 && (desktop.value || pending.value?.queued || !connected.value)) || pollCount % 15 === 0) void readDetail()
+    if (pollCount % 15 === 0) void readList()
+    if (modelsError.value && pollCount % 15 === 0) void readModels()
+  }, 1000)
 })
 onBeforeUnmount(() => {
   saveReading()
@@ -883,7 +884,7 @@ onBeforeUnmount(() => {
           </button>
         </template>
         <button class="phone-release" type="button" :disabled="busy || !!action" @click="emit('release', selectedId || undefined)">
-          <Monitor :size="16" aria-hidden="true" />交还电脑
+          <Monitor :size="16" aria-hidden="true" />全部交还电脑
         </button>
       </header>
     </div>
@@ -1030,7 +1031,7 @@ onBeforeUnmount(() => {
               </article>
               <ChangePreview v-if="editsAt(turn,item.id)" :edits="editsAt(turn,item.id)!" />
               </template>
-              <ToolActivity v-if="turn.activity?.total" :activity="turn.activity" />
+              <ToolActivity v-if="turn.activity?.total && !(desktop && turn.id === activeId)" :activity="turn.activity" />
               <p v-if="turn.status === 'completed' && turn.id === detail?.turns.at(-1)?.id && !desktop && !pending && !activeId && !turn.items.some(i => i.questions?.length)" class="phone-finished">
                 <Check :size="14" /> 已完成
               </p>
@@ -1040,7 +1041,7 @@ onBeforeUnmount(() => {
             <article v-if="pending" class="phone-message phone-message--user phone-local" aria-label="你的消息">
               <div class="phone-user-bubble phone-echo">{{ [pending.draft, ...(pending.attachmentNames ?? [])].filter(Boolean).join('\n') }}</div>
             </article>
-            <PhoneActivity v-if="activeId" :key="activeId" :activity="activity?.turn === activeId ? activity : undefined" :started="observedAt" :updates="progressCount"
+            <PhoneActivity v-if="activeId" :key="activeId" :activity="desktop ? latestTurn?.activity : activity?.turn === activeId ? activity : undefined" :started="observedAt" :updates="progressCount"
               :connected="connected && !syncError" :waiting="!!liveRequests.length" :stopping="action === 'interrupt'"
               :effort="detail?.settings?.reasoningEffort" :latest="activeMessage" />
             <section v-if="liveRequests.length" ref="requestList" class="phone-requests" aria-label="待处理请求">

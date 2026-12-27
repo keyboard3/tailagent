@@ -116,8 +116,9 @@ async function scene(mode) {
       { id: 'progress', kind: 'progress', text: '更新桌面进度' }
     ] })
     detail.requests = [{ id: 'approval', kind: 'approval', title: '需要确认', detail: '示例请求' }]
-    await sync()
-    await page.locator('.phone-progress-note[open]').waitFor()
+    // A queued desktop turn should become visible without tapping refresh.
+    await page.locator('.phone-progress-note[open]').waitFor({timeout:2500})
+    assert.equal(await page.getByText('已停止',{exact:true}).count(),0)
     assert.equal(await queued.count(), 0)
     assert.equal(await page.locator('.phone-stop,.phone-local').count(), 0)
     assert.ok(await page.getByRole('button', { name: '批准' }).isDisabled())

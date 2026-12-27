@@ -52,12 +52,12 @@ export async function checkReceipts(reader,dir=localPath('submissions'),ledger=c
 const userEnv=()=>Object.fromEntries(Object.entries(process.env).filter(([k])=>
   /^(SYSTEMROOT|WINDIR|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|TEMP|TMP|PROGRAMDATA|USERNAME|USERDOMAIN|HOME|PATH|TMPDIR|LANG|LC_ALL|USER|SHELL|COMSPEC|PATHEXT|PROGRAMFILES|PROGRAMFILES\(X86\))$/i.test(k)))
 
-export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=createOwnerClient,
+export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeClient=createOwnerClient,
     verify=identity,makeSession=createOwnerSession,now=Date.now,env=userEnv(),cwd=homedir(),handoff={},
     receipts=checkReceipts,releaseReadiness={},platforms=createPlatforms()}={}){
   let mode='desktop',generation=randomUUID(),session,client,scope='',ticket,bound
   let principalKey,job,localClaim=false
-  let transitioning=false,activeCalls=0,legacyWrites=0,closing=false,creating=false
+  let transitioning=false,restoring=false,activeCalls=0,legacyWrites=0,closing=false,creating=false
   const listeners=new Set(),writing=new Set()
   const change=next=>{mode=next;generation=randomUUID()}
   const paired=ctx=>eq(ctx.token,ticket)&&(!localClaim||ctx.local===true)&&(!principalKey||eq(principalKey,ctx.principal?.key))
@@ -81,7 +81,8 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
     const shared=workspace(ctx)
     return {mode,generation,local,paired:mine,claimed:mine&&(localClaim||!!principalKey),platformOverview:true,
       workspace:shared,trusted,...(shared&&threadDesktop&&{threadDesktop:true}),
-      platforms:!!(local||trusted)&&(mode==='desktop'||shared),host:host.platform==='darwin'?'Mac':'Windows',
+      ...(restoring&&{restoring:true}),
+      platforms:!restoring&&!!(local||trusted)&&(mode==='desktop'||shared),host:host.platform==='darwin'?'Mac':'Windows',
       automatic:auto,phase:auto&&visible?job.phase:undefined,message:auto&&visible?job.message:undefined,
       cancellable:mode==='waiting'&&visible&&(!job||job.cancellable),
       scope:mode==='phone'&&(mine||shared)?scope:undefined,changing:transitioning,
@@ -191,7 +192,10 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
       return await inspect(reader,account)
     }finally{await reader.close()}
   }
-  async function activate(info,expected){
+  function remember(threads){
+    if(recovery&&threadDesktop)recovery.save(scope,principalKey,threads)
+  }
+  async function activate(info,expected,saved){
     gateway?.pauseDesktop?.()
     endStreams()
     try{
@@ -207,16 +211,41 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
       scope=accountKey(account)
       check(!expected||expected===scope,'电脑登录账号已改变，请取消交接并重新申请接管。')
       bound=scope
-      session=makeSession({client,account,host,verify,desktopGateway:threadDesktop?gateway:undefined})
+      session=makeSession({client,account,host,verify,desktopGateway:threadDesktop?gateway:undefined,remember})
+      if(saved)await session.restoreDesktop(saved.threads,info.running)
       await session.list()
       const after=await host.inspect()
-      check(client.alive&&!after.running&&info.executable===after.executable,'电脑端已经重新打开或安装发生变化，未接管。')
+      const together=saved&&info.running&&info.instance&&after.running&&info.instance===after.instance
+      check(client.alive&&(together||!info.running&&!after.running)&&info.executable===after.executable,
+        '电脑端已经重新打开或安装发生变化，未接管。')
+      remember(session.desktopIds?.()??[])
       job=undefined;change('phone')
       return {mode:'phone'}
     }catch(err){
       try{await stopOwner()}catch{job=undefined;change('blocked');throw Object.assign(problem('后台仍在释放，请先核对。'),{hold:true})}
       throw err
     }
+  }
+  let booted=false
+  async function restore(){
+    if(booted||!recovery||!threadDesktop||mode!=='desktop'||ticket||transitioning||closing||legacyWrites||activeCalls)return false
+    booted=true
+    transitioning=restoring=true
+    try{
+      const saved=await recovery.read()
+      if(!saved)return false
+      const info=await host.inspect()
+      check(!info.running||info.instance,'无法唯一确认桌面实例。')
+      principalKey=saved.principal??undefined
+      await activate(info,saved.scope,saved)
+      return true
+    }catch{
+      principalKey=undefined
+      bound=undefined
+      try{recovery.clear()}catch{}
+      console.warn('未能核对上次的设备、账号或桌面状态，未自动接管。')
+      return false
+    }finally{transitioning=restoring=false}
   }
   async function transition(path,body,ctx){
     const {local,principal}=ctx
@@ -280,6 +309,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
         check(['phone','blocked'].includes(mode),'当前没有 Web 主控。')
         if(mode==='phone')await session.canRelease()
         const expected=scope||bound
+        if(threadDesktop)recovery?.clear()
         try{await stopOwner()}catch(err){change('blocked');throw err}
         change('desktop')
         return await waitForDesktop(expected,body.reopen===true)
@@ -425,7 +455,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
     closing=true
     try{
       if(job){job.cancel();await job.done;job=undefined}
-      if(session&&mode==='phone')await session.canRelease()
+      if(session&&mode==='phone')await session.canRelease({preserveDesktop:!!recovery&&threadDesktop})
     }catch(error){closing=false;throw error}
     try{await platforms.close();await stopOwner()}catch(error){
       change('blocked')
@@ -488,5 +518,5 @@ export function createOwnerMode({host=createOwnerHost(),gateway,makeClient=creat
     }
     return Object.assign(handle,{permitted})
   }
-  return {request,legacy,close,grantDevice,get mode(){return mode}}
+  return {request,legacy,close,grantDevice,restore,get mode(){return mode}}
 }

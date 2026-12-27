@@ -248,5 +248,15 @@ export function readWindowsHeader(args) {
 }
 
 export function readWindowsEvent(args) {
-  return readRollout(args, readEvent);
+  if (!args.requireRecentStart) return readRollout(args, readEvent);
+  return readRollout(args, async (file, compressed, size) => {
+    const event = await readEvent(file, compressed, size);
+    // An abandoned log may end with task_started. A stale start proves
+    // neither that the task is running nor that it was interrupted.
+    if (event?.type === 'task_started') {
+      const age = Date.now() - (await file.stat()).mtimeMs;
+      if (age < -5000 || age > 90000) return null;
+    }
+    return event;
+  });
 }

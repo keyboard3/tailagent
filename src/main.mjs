@@ -8,6 +8,8 @@ import {createGuard,wake} from './guard.mjs';
 import {createGateway} from './gateway.mjs';
 import {mobileServer} from './http.mjs';
 import {createOwnerMode} from './owner-mode.mjs';
+import {ownerRecovery} from './owner-recovery.mjs';
+import {createServeIdentity} from './owner-identity.mjs';
 import {createWebProcess} from './web-process.mjs';
 import {managementClient} from './maintenance.mjs';
 
@@ -54,10 +56,12 @@ async function windowsRuntime(web) {
   const tailnet=process.argv.includes('--tailscale') ? await prepareWindowsTailnet() : null;
   const connection=createWindowsConnection();
   const gateway=createWindowsBrowser(connection);
-  const owner=createOwnerMode({gateway});
+  const recovery=ownerRecovery({platformKey:createServeIdentity(tailnet?.host).platformKey});
+  const owner=createOwnerMode({gateway,recovery});
   return {
     owner,server:mobileServer(gateway,{windows:true,tailnetHost:tailnet?.host,owner,web,maintenance}),
     onReady() {
+      void owner.restore();
       connection.warm();
       warmWindowsLock();
       warmDesktopCheck();

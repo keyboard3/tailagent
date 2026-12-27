@@ -5,11 +5,11 @@ import {mkdir,readFile,writeFile,unlink} from 'node:fs/promises'
 import {localPath} from './install-root.mjs'
 import {identity,candidates} from './windows-browser.mjs'
 import {readWindowsIndex} from './windows-index.mjs'
-import {readWindowsHeader} from './windows-rollout.mjs'
+import {readWindowsHeader,readWindowsEvent} from './windows-rollout.mjs'
 import {publicTurn,threadSummary} from './gateway.mjs'
 import {createBrowserTools} from './browser-tools.mjs'
 import {orderedRows,setOwnerPin} from './owner-pins.mjs'
-import {completedActivity} from './owner-activity.mjs'
+import {completedActivity,desktopActivity} from './owner-activity.mjs'
 import {createOwnerLive} from './owner-live.mjs'
 import {OwnerTurns} from './owner-replies.mjs'
 import {ownerCreation} from './owner-create.mjs'
@@ -52,6 +52,7 @@ export async function ownedRows(client,account,id,home=homedir()) {
 }
 
 export function createOwnerSession({client,account,host,desktopGateway,lookup=ownedRows,verify=identity,projectOptions,uploadStore=createUploadStore(),
+  readEvent=readWindowsEvent,remember,
   directory=localPath('owner-submissions'),legacy=localPath('submissions')}){
   const active=new OwnerTurns(), requests=new Map(), loaded=new Set(), ambiguous=new Set()
   const {ended}=active
@@ -60,7 +61,7 @@ export function createOwnerSession({client,account,host,desktopGateway,lookup=ow
   let choices
   const rpc=(method,params)=>client.request(method,params)
   const desktop=createThreadDesktop({client,host,gateway:desktopGateway,confirmAccount:other=>same(other,account),
-    authorize,rowFor,snapshot,loaded,active,requests,problem,uuid,ensureWriter})
+    authorize,rowFor,snapshot,loaded,active,requests,problem,uuid,ensureWriter,remember})
   async function authorize(){
     requireOk(client.alive && same(await verify(client),account),'账号或工作区已变化，请先交还电脑。')
   }
@@ -155,17 +156,30 @@ export function createOwnerSession({client,account,host,desktopGateway,lookup=ow
       throw e
     }
   }
-  async function snapshot(id,light=false){
+  async function snapshot(id,light=false,verifiedRow){
     const info=await meta(id)
     requireOk(info?.id===id&&!info.ephemeral,'无法确认原会话。')
     const page=light?{data:await latest(id)}:await historyPage(id)
-    const turns=page.data
+    let turns=page.data
+    // A second app-server may synthesise "interrupted" for an unfinished
+    // Desktop turn. Never accept that as a release or reclaim signal alone.
+    if(desktop.has(id)&&turns[0]?.status==='interrupted'){
+      const row=verifiedRow??await rowFor(id)
+      const event=await readEvent({home:homedir(),path:row.path,id,requireRecentStart:true})
+      const type=event?.turnId===turns[0].id?event?.type:null
+      if(type!=='turn_aborted'){
+        const status=type==='task_started'?'inProgress':'unknown'
+        turns=[{...turns[0],status},...turns.slice(1)]
+      }
+    }
     const head=turns[0]
     const queued=await rpc('thread/queue/list',{threadId:id,limit:1})
     const unresolved=await pending(id,light?undefined:turns)
     const busy=active.get(id)
     const blocked=unresolved?'上次提交仍待核对，请勿重复发送。':
       queued.data.length||queued.nextCursor?'电脑仍有排队消息，请先在电脑上处理。':
+      desktop.has(id)&&head?.status==='inProgress'?'桌面正在处理本轮，可先写草稿。':
+      desktop.has(id)&&head?.status==='unknown'?'正在核对桌面进度，暂不可发送。':
       !busy && (info.status?.type==='active'||(head&&!done.has(head.status)))?'上一轮状态未确认，暂不可发送。':''
     return {info,turns,nextCursor:page.nextCursor,head,blocked,unresolved}
   }
@@ -247,12 +261,12 @@ export function createOwnerSession({client,account,host,desktopGateway,lookup=ow
   }
   async function detail(id,shared=true,previews=false){
     await authorize()
-    await rowFor(id)
-    const s=await snapshot(id)
+    const row=await rowFor(id)
+    const s=await snapshot(id,false,row)
     const historyTurns=shared?await includeUnread(id,s):s.turns
     const turns=await Promise.all([...historyTurns].reverse().map(async t=>{
       const view=await ownerView(id,t,shared&&previews)
-      const activity=completedActivity(t)
+      const activity=t===s.head&&desktop.has(id)&&t.status==='inProgress'?desktopActivity(t):completedActivity(t)
       const edits=changePreview(t,view.items)
       if(edits)view.edits=edits
       if(activity)view.activity=activity
@@ -453,9 +467,9 @@ export function createOwnerSession({client,account,host,desktopGateway,lookup=ow
       throw Object.assign(problem('未能确认提交结果，请勿重复发送。'),{uncertain:true})
     }
   }
-  async function canRelease(){
+  async function canRelease({preserveDesktop=false}={}){
     requireOk(!active.size&&!requests.size,'任务或请求还未结束。请等待完成，或在原会话中停止。')
-    await desktop.checkRelease()
+    await desktop.checkRelease(preserveDesktop)
     for(const id of loaded){
       const t=await meta(id)
       requireOk(['idle','notLoaded'].includes(t.status?.type),'尚未确认所有任务结束。')
@@ -478,6 +492,6 @@ export function createOwnerSession({client,account,host,desktopGateway,lookup=ow
       if(value===key)await unlink(pendingFile(id)).catch(()=>{})
     }})
   return {create,creation,projects,manageProject,list,detail,image,markRead,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active,
-    browserTools:createBrowserTools(client,loaded,authorize),
+    restoreDesktop:desktop.restore,desktopIds:desktop.ids,browserTools:createBrowserTools(client,loaded,authorize),
     get activityRevision(){return active.revision}}
 }

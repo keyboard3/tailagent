@@ -34,7 +34,7 @@ type Status = {
   platforms?:boolean; threadDesktop?:boolean; host:string; mode:'desktop'|'waiting'|'phone'|'blocked'; generation:string
   local:boolean; paired:boolean; claimed?:boolean; workspace?:boolean; trusted:boolean; changing:boolean; scope?:string; activeCount?:number; activityRevision?:number
   phase?:'checking'|'busy'|'quitting'|'starting'|'failed'
-  message?:string; automatic?:boolean; cancellable?:boolean
+  message?:string; automatic?:boolean; cancellable?:boolean; restoring?:boolean
 }
 type Action = 'take'|'cancel'|'release'
 type ActionResult = {message?:string; ready?:boolean; sameAccount?:boolean; desktopScope?:string}
@@ -261,7 +261,7 @@ async function refresh(force=false){
     const joined=canEnterWorkspace(fresh)&&!canEnterWorkspace(state.value)
     const changed=!!state.value&&(state.value.generation!==fresh.generation||disconnected.value)
     if(state.value&&state.value.generation!==fresh.generation)resume.value=undefined
-    if(!device){
+    if(!device&&!fresh.restoring){
       if(!state.value&&fresh.mode==='desktop'){
         try{reconnect.value=Number(sessionStorage.getItem(reconnectKey))>Date.now()}catch{}
         if(resume.value?.view==='codex')rememberDisconnect(true)
@@ -366,6 +366,11 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
     <Monitor :size="27"/><h1>{{device.name}}</h1>
     <p>{{disconnected?'副端离线、执行端尚未更新或授权已失效。不会自动重发消息。':'正在核对副端连接…'}}</p>
     <button class="mode-alt" @click="emit('home')">返回 Windows</button><button class="mode-alt" @click="emit('devices')">设备管理</button>
+  </main>
+  <main v-else-if="state?.restoring" class="control-landing" role="status">
+    <LoaderCircle class="spinning" :size="24" />
+    <h1>正在恢复 Web 主控</h1>
+    <p>正在核对账号和会话归属，桌面任务会继续运行。</p>
   </main>
   <PlatformWorkspace v-else-if="platform !== 'codex' && platformScope && state?.platforms" :key="platform + platformScope"
     :name="platform" :scope="platformScope" :api="api" :resume="resume" :remote="!!device" />

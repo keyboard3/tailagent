@@ -17,7 +17,8 @@ async function fixture(t){
     const a=p.threadId===id
     f.calls.push([method,p.threadId])
     if(method==='thread/read')return {thread:{id:p.threadId,status:{type:!a||f.writer==='web'?'idle':'notLoaded'}}}
-    if(method==='thread/turns/list')return {data:[{id:a?f.last:head,status:a?f.status:'completed',items:f.items??[]}]}
+    if(method==='thread/turns/list')return {data:[{id:a?f.last:head,status:a?f.status:f.otherStatus??'completed',items:f.items??[]}]}
+    if(method==='turn/steer')return {turnId:p.expectedTurnId}
     if(method==='thread/queue/list')return {data:a?f.queue:[]}
     if(method==='thread/goal/get')return {goal:f.goal}
     if(method==='thread/unsubscribe'){
@@ -36,14 +37,15 @@ async function fixture(t){
   const host={platform:'win32',inspect:async()=>({running:f.running}),running:async()=>f.running,
     async reopen(){f.running=true;f.onLaunch?.()},
     owners:async target=>target===other||f.writer==='web'?[7]:f.writer==='free'?[]:[8]}
-  const desktopGateway={async ownerThreadDesktop(confirm,target){
+  const desktopGateway={async ownerDesktopCompanion(confirm){return confirm(f.login)},async ownerThreadDesktop(confirm,target){
     assert.equal(target,id)
+    const generation=f.generation
     return {
       async check(){
-        if(!confirm(f.login))throw Object.assign(Error('changed'),{scopeChanged:true})
+        if(!confirm(f.login)||generation!==f.generation)throw Object.assign(Error('changed'),{scopeChanged:true})
         return true
       },
-      async writer(){await this.check();return f.writer},
+      async writer(){f.probes=(f.probes??0)+1;await this.check();return f.writer},
       async open(){
         assert.equal(f.writer,'free')
         f.opens++
@@ -59,6 +61,8 @@ async function fixture(t){
     }
   }}
   const session=createOwnerSession({client,host,account,desktopGateway,directory,legacy:join(directory,'legacy'),
+    remember:ids=>{f.saved=ids},
+    readEvent:async args=>{assert.equal(args.id,id);assert.equal(args.requireRecentStart,true);return f.event},
     verify:async()=>account,lookup:async()=>[{id},{id:other}]})
   session.loaded.add(id);session.loaded.add(other)
   t.after(async()=>{session.dispose();await rm(directory,{force:true,recursive:true})})
@@ -73,6 +77,7 @@ test('handoff opens exactly the selected idle thread, Web can send to a sibling 
   assert.equal(f.queues.length,0)
   assert.equal(f.session.loaded.has(f.other),true)
   assert.equal(f.session.loaded.has(f.id),false)
+  assert.deepEqual(f.saved,[f.id])
   assert.equal((await f.detail()).desktop.canSend,true)
   assert.equal((await f.action('send',{text:'ok',clientId:randomUUID()},f.other)).state,'accepted')
   for(const name of ['settings','interrupt','answer','steer','desktop'])await assert.rejects(f.action(name))
@@ -81,6 +86,7 @@ test('handoff opens exactly the selected idle thread, Web can send to a sibling 
   assert.deepEqual(f.calls.filter(([m])=>m==='turn/start'),[['turn/start',f.other]])
   f.writer='free'
   assert.equal((await f.action('reclaim')).state,'confirmed')
+  assert.deepEqual(f.saved,[])
   assert.equal(f.session.loaded.has(f.id),true)
   assert.equal((await f.detail()).desktop,undefined)
   assert.equal((await f.send()).state,'rejected')
@@ -122,6 +128,70 @@ test('no launch or unsubscribe on a busy, stale, queued, uncertain or goal-contr
     assert.equal(f.running,false)
     assert.equal(f.calls.some(([m])=>m==='thread/unsubscribe'),false)
   }
+})
+
+test('Desktop progress uses the native turn, skips writer discovery and leaves sibling steer intact',async t=>{
+  const f=await fixture(t)
+  f.otherStatus='inProgress'
+  f.session.active.set(f.other,f.head)
+  await f.action('desktop')
+  const probes=f.probes
+  f.generation='new Desktop, same account'
+  f.last=randomUUID()
+  f.status='interrupted'
+  f.event={type:'task_started',turnId:f.last}
+  f.items=[{id:'tool',type:'mcpToolCall',status:'inProgress',arguments:'private'}]
+  const d=await f.detail()
+  assert.equal(d.turns.at(-1).status,'inProgress')
+  assert.equal(d.turns.at(-1).activity.running,1)
+  assert.equal(JSON.stringify(d).includes('private'),false)
+  assert.equal(d.activeId,null)
+  assert.equal(d.desktop.canSend,false)
+  assert.equal(f.probes,probes)
+  assert.equal((await f.session.detail(f.other)).desktop,undefined)
+  assert.equal((await f.action('steer',{text:'continue',clientId:randomUUID(),turnId:f.head},f.other)).state,'accepted')
+  assert.deepEqual(f.calls.filter(([m])=>m==='turn/steer'),[['turn/steer',f.other]])
+  f.session.active.delete(f.other)
+  await assert.rejects(f.session.canRelease(),/桌面仍有未完成/)
+  await f.session.canRelease({preserveDesktop:true})
+  f.writer='free'
+  await assert.rejects(f.action('reclaim',{expectedTurnId:f.last}))
+  assert.equal(f.calls.some(([m])=>m==='thread/resume'),false)
+})
+
+test('restart restores only desktop markers, no automatic open, resume or send',async t=>{
+  const f=await fixture(t)
+  f.session.loaded.delete(f.id)
+  f.running=true
+  f.writer='desktop'
+  await f.session.restoreDesktop([f.id],true)
+  assert.deepEqual(f.session.desktopIds(),[f.id])
+  assert.equal(f.calls.length,0)
+  assert.equal(f.opens,0)
+  assert.equal((await f.detail()).desktop.canSend,true)
+  f.generation='new instance'
+  assert.equal((await f.detail()).desktop.canSend,true)
+  assert.equal((await f.session.detail(f.other)).desktop,undefined)
+  assert.equal((await f.action('reclaim')).state,'waiting')
+  assert.equal(f.calls.some(([m])=>m==='thread/resume'||m.startsWith('turn/')),false)
+  assert.equal(f.queues.length,0)
+})
+
+test('only a confirmed abort on the current Desktop turn is shown as stopped',async t=>{
+  const f=await fixture(t)
+  await f.action('desktop')
+  f.status='interrupted'
+  for(const event of [null,{type:'turn_aborted',turnId:randomUUID()},{type:'task_complete',turnId:f.head}]){
+    f.event=event
+    const d=await f.detail()
+    assert.equal(d.turns.at(-1).status,'unknown')
+    assert.equal(d.desktop.canSend,false)
+    await assert.rejects(f.session.canRelease())
+  }
+  f.event={type:'turn_aborted',turnId:f.head}
+  assert.equal((await f.detail()).turns.at(-1).status,'interrupted')
+  f.status='completed'
+  assert.equal((await f.detail()).desktop.canSend,true)
 })
 
 test('identity or turn changes during startup never release the Web writer',async t=>{

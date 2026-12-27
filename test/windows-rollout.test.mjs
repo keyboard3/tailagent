@@ -25,6 +25,19 @@ async function fixture(t) {
   return { home, path, id };
 }
 
+test('old task starts are not proof of ongoing activity, confirmed aborts remain valid', async t => {
+  const args = { ...await fixture(t), requireRecentStart: true };
+  for (const type of ['task_started', 'turn_aborted']) {
+    const row = JSON.stringify({type:'event_msg',payload:{type,turn_id:'turn-1'}});
+    await fs.writeFile(args.path, meta() + row + '\n');
+    const expected = { type, turnId:'turn-1' };
+    assert.deepEqual(await readWindowsEvent(args), expected);
+    await fs.utimes(args.path, 1000, 1000);
+    assert.deepEqual(await readWindowsEvent(args), type === 'task_started' ? null : expected);
+    assert.deepEqual(await readWindowsEvent({...args,requireRecentStart:false}), expected);
+  }
+});
+
 test('reads only the first line and accepts either UUID in the filename', async t => {
   const args = await fixture(t);
   for (const ids of [id, id + '_' + other, other + '_' + id]) {

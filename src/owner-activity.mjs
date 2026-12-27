@@ -30,6 +30,12 @@ function project(entries){
   }
   return {total,running,failed,thinking,waiting,groups:[...groups.values()]}
 }
+export function desktopActivity(turn){
+  const entries=new Map()
+  for(const item of turn.items??[])track(entries,item,item?.status!=='inProgress')
+  const view=project(entries)
+  if(view.total||view.thinking||view.waiting)return view
+}
 export function completedActivity(turn){
   if(!['completed','failed','interrupted'].includes(turn.status))return
   const entries=new Map()

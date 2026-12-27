@@ -110,12 +110,14 @@ test('account and generation checks require no writer or thread, but every threa
   s.ok=false;
   assert.equal(await api.writer(),'unknown');
   s.work='other';
+  await assert.rejects(s.browser.ownerDesktopCompanion(s.same),changed);
   assert.deepEqual(await s.browser.ownerDesktopReady(s.same),{accountChanged:true});
   await assert.rejects(s.bind(),changed);
   await assert.rejects(api.check(),changed);
   await assert.rejects(api.open(),changed);
   s.work='work';
   s.generation='restarted';
+  assert.equal(await s.browser.ownerDesktopCompanion(s.same),true);
   for (const run of [api.check,api.writer,api.history,api.open,()=>api.send(s.input)]) {
     await assert.rejects(run(),changed);
   }
