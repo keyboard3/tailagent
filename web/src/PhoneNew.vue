@@ -25,7 +25,8 @@ const props = defineProps<{
 const emit = defineEmits<{ open: [thread: string] }>()
 const text = ref(props.restore('new-text'))
 const pending = ref(props.restore('new-pending'))
-const fullAccess = ref(false)
+const useDefaultPermissions = ref(false)
+const fullAccess = computed(() => props.direct && props.canChooseAccess && !!current.value && !useDefaultPermissions.value)
 const reviewSupported = ref(false)
 const needsReview = ref(false)
 const sendKeys = composerKeys()
@@ -92,7 +93,6 @@ const current = computed(() => temporary.value?.key === project.value ? temporar
 const filtered = computed(() => choices.value.filter(p => (p.name + ' ' + p.parent).toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())))
 let gone = false
 let timer = 0, attempts = 0
-watch(project, () => { fullAccess.value = false })
 watch(text, value => props.store('new-text', value), { flush: 'sync' })
 watch(project, value => props.store('new-project', value), { flush: 'sync' })
 watch(model, value => props.store('new-model', value), { flush: 'sync' })
@@ -191,7 +191,7 @@ async function submit() {
 }
 onMounted(() => { void load(); if (pending.value) void check() })
 onBeforeUnmount(() => { gone = true; window.clearTimeout(timer) })
-defineExpose({canReload:()=>!fullAccess.value&&!working.value&&!loading.value&&!locked.value&&!sheet.value?.open&&
+defineExpose({canReload:()=>!useDefaultPermissions.value&&!working.value&&!loading.value&&!locked.value&&!sheet.value?.open&&
   props.restore('new-text')===text.value&&props.restore('new-project')===project.value&&
   props.restore('new-model')===model.value&&props.restore('new-effort')===effort.value})
 </script>
@@ -219,7 +219,7 @@ defineExpose({canReload:()=>!fullAccess.value&&!working.value&&!loading.value&&!
       <div class="session-settings">
         <PhonePicker settings-rows :models="models" :model="model" :effort="effort" :disabled="locked"
           :show-access="direct && canChooseAccess && !!current" :full-access="fullAccess"
-          @model="chooseModel" @effort="effort = $event" @access="fullAccess = $event" />
+          @model="chooseModel" @effort="effort = $event" @access="useDefaultPermissions = !$event" />
       </div>
       <p v-if="modelsLoading" role="status">正在读取可用模型…</p>
       <p v-if="fullAccess" class="access-risk" role="status">本次会话可访问电脑上的文件和网络，执行命令无需逐次确认。仅对可信任务开启。</p>
