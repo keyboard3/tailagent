@@ -35,8 +35,14 @@ type Status = {
   local:boolean; paired:boolean; claimed?:boolean; workspace?:boolean; trusted:boolean; changing:boolean; scope?:string; activeCount?:number; activityRevision?:number
   phase?:'checking'|'busy'|'starting'|'failed'
   message?:string; automatic?:boolean; cancellable?:boolean; restoring?:boolean
+  blockers?:Blocker[]
 }
-type Action = 'take'|'cancel'|'release'
+type Blocker = {
+  kind:'task'|'automation'|'app'|'unknown'
+  title?:string; elapsedSeconds?:number; pid?:number; app?:string; locks?:number
+  completed?:number; running?:number; unknown?:number; lastCompletedAt?:number
+}
+type Action = 'take'|'cancel'|'release'|'recheck'
 type ActionResult = {message?:string; ready?:boolean; sameAccount?:boolean; desktopScope?:string}
 const windows = !device&&document.documentElement.hasAttribute('data-windows')
 const state=ref<Status>()
@@ -165,23 +171,62 @@ const label=computed(()=>device?.name ?? state.value?.host ?? (windows?'Windows'
 const canRelease=computed(()=>state.value?.local||state.value?.paired||state.value?.trusted)
 const canRetry=computed(()=>!!(failed.value&&(direct.value||state.value?.trusted)&&(state.value?.paired||state.value?.delegated)))
 const canCancel=computed(()=>canRelease.value&&state.value?.cancellable===true)
+const promptedGeneration=ref<string>()
+const blockedHandoff=computed(()=>automaticWaiting.value&&(state.value?.phase==='busy'||
+  state.value?.phase==='checking'&&promptedGeneration.value===state.value.generation))
+const canRecheck=computed(()=>blockedHandoff.value&&state.value?.cancellable&&
+  (state.value.paired||state.value.delegated&&state.value.role==='control'))
+const blockers=computed(()=>state.value?.phase==='busy'&&Array.isArray(state.value.blockers)?state.value.blockers:[])
+function elapsed(seconds?:number){
+  if(seconds===undefined||!Number.isFinite(seconds)||seconds<0)return ''
+  const hours=Math.floor(seconds/3600)
+  const minutes=Math.floor(seconds/60)%60
+  return '已运行 '+(hours?hours+' 小时 ':'')+(minutes?minutes+' 分钟 ':'')+Math.floor(seconds%60)+' 秒'
+}
+function lockDetails(item:Blocker){
+  const details=[]
+  if(item.pid)details.push('PID '+item.pid)
+  if(item.locks!==undefined)details.push(item.locks+' 个锁')
+  if(item.running)details.push(item.running+' 个运行中')
+  if(item.completed!==undefined)details.push(item.completed+' 个已完成')
+  if(item.unknown!==undefined)details.push(item.unknown+' 个状态未知')
+  if(item.lastCompletedAt){
+    const date=new Date(item.lastCompletedAt)
+    if(Number.isFinite(date.getTime()))details.push('最近完成于 '+date.toLocaleString())
+  }
+  return details.join(' · ')
+}
+watch([blockedHandoff,()=>state.value?.generation],([blocked,generation],[wasBlocked])=>{
+  if(!blocked){
+    if(wasBlocked)close()
+    if(!automaticWaiting.value)promptedGeneration.value=undefined
+    return
+  }
+  if(generation!==promptedGeneration.value){
+    promptedGeneration.value=generation
+    showDialog()
+  }
+},{flush:'post'})
 const progressSteps=['等待当前任务结束','启动 Web 工作区']
 const progressStep=computed(()=>state.value?.phase==='starting'?1:0)
 const progressMessage=computed(()=>{
   if(state.value?.message)return state.value.message
   switch(state.value?.phase){
-    case 'busy': return state.value.activeCount? `电脑上还有 ${state.value.activeCount} 个任务在运行，完成后会自动继续。` : '正在等电脑任务完成。'
+    case 'busy': return '尚未确认电脑空闲，正在等待。'
     case 'starting': return '正在启动 Web 工作区。'
     case 'failed': return '这次接管未完成，请重试或取消等待。'
     default: return '正在检查电脑上是否有任务运行。'
   }
 })
-function openDialog(){
-  error.value=''
+function showDialog(){
   if(dialog.value&&!dialog.value.open){
     dialog.value.showModal()
     dialogOpen.value=true
   }
+}
+function openDialog(){
+  error.value=''
+  showDialog()
   void refresh()
 }
 function startTakeover(){
@@ -335,7 +380,7 @@ async function change(action:Action){
     }
     await refresh(true)
     if(result.message)notice.value=result.message
-    if(['release','cancel'].includes(action)||(action==='take'&&(isPhone.value||automaticWaiting.value))){
+    if(['release','cancel'].includes(action)||(action==='take'&&isPhone.value)){
       close()
       if(action!=='take'){
         initialId.value=undefined
@@ -413,11 +458,12 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
           {{step}}
         </li>
       </ol>
-      <p v-if="!failed" class="progress-detail">电脑任务完成并确认会话空闲后会启动 Web 工作区，最多等待 10 分钟。桌面占用的会话不会自动转移。你可以稍后回来查看。</p>
+      <p v-if="!failed" class="progress-detail">确认电脑空闲后会启动 Web 工作区，最多等待 10 分钟。桌面占用的会话不会自动转移。你可以稍后回来查看。</p>
       <p v-else-if="direct&&!state?.paired" class="progress-detail">这次交接已失效。请取消等待，再重新接管。</p>
       <p v-if="busy" class="progress-detail" role="status">正在提交，请稍候…</p>
       <p v-if="error" class="mode-error" role="alert">{{error}}</p>
       <button v-if="canRetry" class="mode-action" :disabled="busy||disconnected||state?.changing" @click="change('take')">重试接管</button>
+      <button v-if="blockedHandoff" class="mode-action" @click="showDialog">查看等待原因</button>
       <button v-if="canCancel" class="mode-alt" :disabled="busy||disconnected" @click="change('cancel')">取消等待</button>
       <button v-if="device" class="mode-alt" :disabled="busy" @click="emit('home')">返回本机</button>
     </section>
@@ -445,13 +491,37 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
   </div>
   <dialog ref="dialog" class="mode-panel" aria-labelledby="mode-title" @cancel="busy && $event.preventDefault()" @close="dialogOpen=false">
     <div class="mode-top">
-      <h2 id="mode-title">{{releasing?'正在交还电脑':initialNew&&!held?'接管后新建会话':'设备控制'}}</h2>
-      <button class="icon-button" aria-label="关闭设备控制" :disabled="busy" @click="close()"><X :size="19"/></button>
+      <h2 id="mode-title">{{blockedHandoff?(state?.phase==='checking'?'正在重新检测':'接管暂时受阻'):releasing?'正在交还电脑':initialNew&&!held?'接管后新建会话':'设备控制'}}</h2>
+      <button class="icon-button" :aria-label="blockedHandoff?'关闭等待原因':'关闭设备控制'" :disabled="busy" @click="close()"><X :size="19"/></button>
     </div>
     <div class="mode-host"><component :is="isPhone?Globe:Monitor" :size="20"/>
       <strong>{{label}}</strong><span>{{waiting?'等待交接':isPhone?'Web 主控':held?'待核对':'电脑主控'}}</span>
     </div>
-    <template v-if="held">
+    <template v-if="blockedHandoff">
+      <p role="status">{{progressMessage}}</p>
+      <ul v-if="blockers.length" class="handoff-blockers" aria-label="等待原因">
+        <li v-for="(item,index) in blockers" :key="index">
+          <template v-if="item.kind==='task'">
+            <strong>运行中的会话 · {{item.title || '未提供标题'}}</strong>
+            <span v-if="elapsed(item.elapsedSeconds)">{{elapsed(item.elapsedSeconds)}}</span>
+          </template>
+          <template v-else-if="item.kind==='automation'">
+            <strong>定时任务 · {{item.title || '未提供名称'}}</strong>
+          </template>
+          <template v-else-if="item.kind==='app'||item.kind==='unknown'">
+            <strong>{{item.kind==='app'?(item.app||'持锁应用'):'未知进程'}}</strong>
+            <span v-if="lockDetails(item)">{{lockDetails(item)}}</span>
+            <span v-if="item.kind==='app'">请先确认任务已结束、工作已保存。若仍被占用，可手动退出该应用。</span>
+            <span v-else>请在电脑上的活动监视器或任务管理器中核对进程及其用途。</span>
+          </template>
+        </li>
+      </ul>
+      <p v-if="disconnected" class="mode-error" role="alert">暂时无法核对电脑状态，正在重试。</p>
+      <button v-if="canRecheck" class="mode-action" :disabled="pendingControl||state?.phase==='checking'" @click="change('recheck')">重新检测</button>
+      <button class="mode-alt" :disabled="busy" @click="close()">继续等待</button>
+      <button v-if="canCancel" class="mode-alt" :disabled="busy||disconnected" @click="change('cancel')">取消接管</button>
+    </template>
+    <template v-else-if="held">
       <p v-if="state?.activeCount">还有 {{state.activeCount}} 个任务在运行。请等待完成，或先在会话中停止任务。</p>
       <p v-else>交还后，所有浏览器都会退出 Web 工作区。桌面 Codex 会保持当前运行状态，草稿不会自动发送。</p>
       <button v-if="canRelease" class="mode-action" :disabled="busy||!!state?.activeCount" @click="change('release')">确认交还电脑</button>
@@ -475,7 +545,10 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
 <style scoped>
 .control-landing {display:grid;place-items:center;align-content:center;min-height:90dvh;padding:24px;max-width:440px;margin:auto;text-align:center;color:var(--ink)}
 .control-landing h1 {font-size:21px;margin:20px 0 0}
-.mode-panel {width:min(400px,calc(100% - 24px));max-height:88dvh;overflow:auto;background:var(--base);color:var(--ink);border:1px solid var(--line);border-radius:22px;padding:18px 20px 22px;box-shadow:0 12px 60px #0b26222b}
+.mode-panel {width:min(400px,calc(100% - 24px));max-height:88dvh;overflow:auto;background:var(--base);color:var(--ink);border:1px solid var(--line);border-radius:22px;padding:18px 20px 22px;box-shadow:0 12px 60px #0b26222b;overflow-wrap:anywhere}
+.handoff-blockers {display:grid;gap:8px;list-style:none;padding:0;margin:0 0 8px;font-size:14px;line-height:1.55}
+.handoff-blockers li {display:grid;gap:4px;min-width:0;background:var(--control);border-radius:12px;padding:12px}
+.handoff-blockers span {color:var(--muted);font-size:13px}
 .mode-panel::backdrop {background:#071e1e62}
 .mode-top,.mode-host,.owner-toast {display:flex;align-items:center;gap:10px}
 .mode-top {justify-content:space-between;margin-bottom:12px}

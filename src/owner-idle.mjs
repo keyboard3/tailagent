@@ -7,6 +7,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { identity } from './windows-browser.mjs';
 import { classifyMacWriters, checkGuardianInit, stamp, MacBusy, UnknownWriter } from './mac-idle-evidence.mjs';
 import { readWindowsHeader } from './windows-rollout.mjs';
+import { writerDiagnostics } from './writer-diagnostics.mjs';
+import { taskDiagnostics } from './task-diagnostics.mjs';
 
 const lockName = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.lock$/;
 // A blocked goal waits for a new user action. Its current turn must still
@@ -204,8 +206,20 @@ function queueRevision(db) {
   return db.prepare('PRAGMA data_version').get().data_version;
 }
 
-export async function checkDesktopIdle({ client, account, host, instance, home = homedir(), observe }) {
+// Only enrich a negative decision. Never send internal lock ids or process metadata.
+async function explainBlocked(context) {
+  const writers = await writerDiagnostics(context).catch(() => []);
+  const tasks = await taskDiagnostics({...context, writers}).catch(() => []);
+  return [
+    ...tasks.map(({kind,title,elapsedSeconds}) => ({kind,title,elapsedSeconds})),
+    ...writers.map(({kind,pid,app,locks,completed,running,unknown,lastCompletedAt}) =>
+      ({kind,pid,app,locks,completed,running,unknown,lastCompletedAt})),
+  ];
+}
+
+export async function checkDesktopIdle({ client, account, host, instance, home = homedir(), observe, diagnose = false }) {
   const opened = [];
+  let context;
   try {
     requireEvidence(await sameLogin(client, account), 'account');
     const mac = host.platform === 'darwin' && !!instance;
@@ -226,12 +240,14 @@ export async function checkDesktopIdle({ client, account, host, instance, home =
     const queueVersion = queueRevision(queue);
     const first = await lockEntries(root);
     const held = await lockHolders(host, first, deadline);
+    if (diagnose && held.size) context = {root, platform:host.platform, held, account, instance};
     const state = held.size ? await attach('state') : null;
     const goals = held.size ? await attach('goals') : null;
     const history = mac && held.size ? await attach('thread_history') : null;
     const sample = async locks => {
       if (!mac) return {rows:metadata(state,goals,locks,account,host.platform)};
       const scope = await host.writerScope({home,instance});
+      if (context) context.scope = scope;
       if (!locks.size) return {rows:[],scope,files:[]};
       let snapshot;
       try {
@@ -291,8 +307,20 @@ export async function checkDesktopIdle({ client, account, host, instance, home =
     return { idle: true, reason: reasons.idle, witnesses };
   } catch (error) {
     if (!(error instanceof Pending)) observe?.({stage:'unavailable',error});
-    // No paths, ids, history or raw diagnostics are sent to the phone.
-    return { idle: false, reason: error instanceof Pending ? reasons[error.message] : reasons.unknown };
+    const code = error instanceof Pending ? error.message : 'unknown';
+    const result = { idle: false, reason: reasons[code] };
+    if (context && code !== 'changing') {
+      try {
+        const blockers = await explainBlocked(context);
+        if (blockers.length) {
+          const ids = [...context.held.keys()];
+          const current = await lockHolders(host, {ids}, performance.now() + scanMs);
+          if (JSON.stringify([...current]) === JSON.stringify([...context.held]) &&
+              await sameLogin(client, account)) result.blockers = blockers;
+        }
+      } catch { /* Keep the original refusal if evidence is unavailable. */ }
+    }
+    return result;
   } finally {
     for (const db of opened) {
       try { db.close(); } catch { /* The adapter never writes to these connections. */ }

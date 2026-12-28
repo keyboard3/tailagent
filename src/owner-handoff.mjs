@@ -7,10 +7,15 @@ const ensure=(ok,msg)=>{if(!ok)throw problem(msg)}
 export function startHandoff({host,probe,activate,bound,principal,local=false,checkReady,now=Date.now,
   home=homedir(),idle=checkDesktopIdle,wait=delay,limit=600000,retry=6000}){
   const stop=new AbortController()
+  let retryWait
   const job={phase:'checking',message:'正在核对电脑上的任务和账号。',cancellable:true,
+    recheck(){
+      progress('checking','正在重新核对电脑状态。')
+      retryWait?.abort()
+    },
     cancel(){stop.abort()}}
   const deadline=now()+limit
-  function progress(phase,message){Object.assign(job,{phase,message})}
+  function progress(phase,message,blockers){Object.assign(job,{phase,message,blockers})}
   function valid(){
     stop.signal.throwIfAborted()
     ensure(now()<deadline,'等待已满 10 分钟，未接管。请重试或取消交接。')
@@ -38,12 +43,18 @@ export function startHandoff({host,probe,activate,bound,principal,local=false,ch
           const key=accountKey(account)
           ensure(!expected||expected===key,'登录账号已变化，请取消交接并重新验证。')
           expected=key
-          return idle({home,client,account,host,instance:info.instance})
+          return idle({home,client,account,host,instance:info.instance,diagnose:true})
         })
         valid()
         if(result?.idle!==true){
-          progress('busy',result?.reason||'尚未确认电脑空闲，正在等待。')
-          await wait(Math.min(retry,deadline-now()),undefined,{signal:stop.signal})
+          progress('busy',result?.reason||'尚未确认电脑空闲，正在等待。',result?.blockers)
+          retryWait=new AbortController()
+          try{
+            await wait(Math.min(retry,deadline-now()),undefined,{signal:AbortSignal.any([stop.signal,retryWait.signal])})
+          }catch(error){
+            if(!retryWait.signal.aborted)throw error
+          }finally{retryWait=undefined}
+          progress('checking','正在重新核对电脑状态。')
           continue
         }
         if(!local)ensure(await principal.recheck(),'无法确认 Tailscale 身份，请重新连接。')

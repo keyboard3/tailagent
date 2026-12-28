@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {setTimeout as delay} from 'node:timers/promises'
 import {createServeIdentity} from '../src/owner-identity.mjs'
 import {createOwnerMode} from '../src/owner-mode.mjs'
+import {startHandoff} from '../src/owner-handoff.mjs'
 import {mobileServer} from '../src/http.mjs'
 import {request} from 'node:http'
 import {once} from 'node:events'
@@ -138,7 +139,8 @@ function create(t,platform='win32'){
     async reopen(){f.opened++;f.running=true},owners:async()=>f.holder?[f.holder]:[],writerScope:async()=>({serverPid:42})}
   const owner=createOwnerMode({host,gateway,now:()=>f.clock,receipts:async()=>f.receipts,
     verify:async()=>({userId:f.user,accountId:'account',sessionId:'session'}),
-    handoff:{idle:async()=>({idle:f.ready,reason:'busy'}),retry:10,wait:async(ms,_,opts)=>delay(8,undefined,opts)},
+    handoff:{idle:async({diagnose})=>({idle:f.ready,reason:'busy',blockers:diagnose?f.blockers:undefined}),
+      retry:10,wait:async(ms,_,opts)=>delay(f.waitMs??8,undefined,opts)},
     makeClient:()=>({start:async()=>{},alive:true,async close(){this.alive=false}}),
     makeSession:()=>({active:new Map(),loaded:new Set(f.loaded),async list(){f.launches++;if(f.newTask)f.ready=false;if(f.restart)f.instance='replacement';if(f.broken)throw Error('private detail')},
       dispose(){},canRelease:async()=>{}})})
@@ -169,6 +171,54 @@ for(const platform of ['win32','darwin'])test(platform+' waits and takes over wi
   await assert.rejects(f.owner.request('/threads',undefined,{...foreign,generation:s.generation}),{statusCode:403})
   await f.post('/release',{reopen:true},other)
   assert.equal(f.opened,0);assert.equal(f.owner.mode,'desktop')
+})
+test('scheduled recheck clears old advice while the new probe is pending and respects cancellation',async()=>{
+  let probes=0, activated=false
+  let resume,started
+  const pending=new Promise(resolve=>{resume=resolve})
+  const checking=new Promise(resolve=>{started=resolve})
+  const job=startHandoff({
+    host:{inspect:async()=>({running:true,instance:'one'})},
+    probe:async()=>{
+      if(++probes===1)return {idle:false,blockers:[{kind:'app',app:'Alma'}]}
+      started()
+      return pending
+    },
+    wait:async()=>{},local:true,checkReady(){},activate(){activated=true}
+  })
+  await checking
+  assert.equal(job.phase,'checking')
+  assert.equal(job.blockers,undefined)
+  job.cancel()
+  resume({idle:true})
+  await job.done
+  assert.equal(activated,false)
+})
+for(const platform of ['win32','darwin'])test(platform+' limits blocker details to local and paired browsers and wakes only the current handoff',async t=>{
+  const f=create(t,platform)
+  f.ready=false
+  f.waitMs=30000
+  f.blockers=[{kind:'app',app:'Alma',pid:42,locks:1},{kind:'task',title:'private'}]
+  const peer={principal:f.ctx.principal}
+  await f.post('/claim')
+  const before=await f.status()
+  const proxy=f.owner.grantDevice({...f.ctx,generation:before.generation},'control',()=>true)
+  await f.take()
+  const busy=await f.until('busy')
+  assert.deepEqual(busy.blockers,f.blockers)
+  assert.deepEqual((await f.status({local:true})).blockers,f.blockers)
+  for(const viewer of [{},peer,{...f.ctx,principal:{key:'other'}}]){
+    assert.equal((await f.status(viewer)).blockers,undefined)
+    await assert.rejects(f.post('/recheck',{},viewer),{statusCode:403})
+  }
+  assert.equal((await proxy('/status',undefined,peer)).blockers,undefined)
+  await assert.rejects(f.post('/recheck',{generation:before.generation}),{statusCode:409})
+  f.ready=true
+  await f.post('/recheck')
+  assert.equal((await f.until('phone')).blockers,undefined)
+  assert.equal(f.launches,1)
+  assert.equal(f.quits,0)
+  await assert.rejects(f.post('/recheck'),{statusCode:409})
 })
 test('cancellation and outstanding receipts cannot result in delayed quit',async t=>{
   const f=create(t)

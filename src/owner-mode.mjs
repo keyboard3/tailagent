@@ -112,6 +112,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,current
       ...(restoring&&{restoring:true}),
       platforms:!restoring&&!!(local||trusted)&&(mode==='desktop'||shared),host:host.platform==='darwin'?'Mac':'Windows',
       automatic:auto,phase:auto&&visible?job.phase:undefined,message:auto&&visible?job.message:undefined,
+      ...(auto&&job.blockers&&!delegates.has(ctx)&&(mine||local)&&{blockers:job.blockers}),
       cancellable:mode==='waiting'&&visible&&(!job||job.cancellable),
       scope:mode==='phone'&&(mine||shared)?scope:undefined,changing:transitioning,
       activityRevision:shared?session?.activityRevision:undefined,
@@ -316,6 +317,11 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,current
       return {paired:false}
     }
     check(authorized(ctx)||((local||principal?.key)&&['/release','/cancel'].includes(path)),'请先通过本机或已验证的 Tailscale 账号申请接管。',403)
+    if(path==='/recheck'){
+      check(mode==='waiting'&&job?.phase==='busy','当前没有等待复查的交接。')
+      job.recheck()
+      return {waiting:true}
+    }
     if(path==='/cancel'){
       check(mode==='waiting','没有等待中的交接。')
       check(!job||job.cancellable,'正在启动 Web 工作区，请等待交接结果。')
@@ -406,7 +412,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,current
       }
       finally{activeCalls--}
     }
-    if(['/claim','/unpair','/take','/cancel','/release'].includes(path)){
+    if(['/claim','/unpair','/take','/recheck','/cancel','/release'].includes(path)){
       check(data&&typeof data==='object','请求缺少交接信息。',400)
       return transition(path,data,ctx)
     }
@@ -619,7 +625,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,current
         ? /^\/(?:verification\/[\w-]{43}|threads(?:\/[a-f0-9-]{36}(?:\/live)?)?|models|projects|account|(?:creations|verification-result)\/[a-f0-9-]{36})$/.test(path)||browserToolsRoute.test(path)
         : path==='/threads'||path==='/projects'||readReceipt.test(path)||
           thread&&['send','steer','interrupt','answer','pin','rename','settings','review'].includes(data.action)||
-          path==='/take'&&data.automatic===true||path==='/release'||path==='/cancel')
+          path==='/take'&&data.automatic===true||path==='/release'||path==='/cancel'||path==='/recheck')
       const platformPoll=data===undefined&&/^[/]platforms[/](hermes|deepseek)[/]activity$/.test(path)
       const external=control&&!Object.hasOwn(data??{},'files')&&(platformPoll||/^\/platforms(?:\/(?:hermes|deepseek)(?:\/[\w-]{43}(?:\/\d{1,12})?)?)?$/.test(path))
       check(allowed||external,'此操作超出副端授权范围。',403)

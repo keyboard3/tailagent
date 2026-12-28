@@ -73,9 +73,28 @@ async function fixture(t, { events = [opened, finished], owner = 11, goal, index
   };
   return {
     home, path, lock, locks, queuePath, queueWriter, stateStub, calls,
-    check: () => checkDesktopIdle({ client, account, host, home }),
+    check: (diagnose = false) => checkDesktopIdle({ client, account, host, home, diagnose }),
   };
 }
+
+test('diagnostics preserve refusal, redact internal ids, and discard stale holders or changed logins', async t => {
+  const f = await fixture(t, { events: [opened] });
+  const denied = await f.check();
+  assert.equal(denied.idle, false);
+  assert.equal(denied.blockers, undefined);
+  const explained = await f.check(true);
+  assert.equal(explained.reason, denied.reason);
+  assert.equal(explained.blockers[0].kind, 'unknown');
+  assert.equal(JSON.stringify(explained).includes(threadId), false);
+  assert.equal(JSON.stringify(explained).includes(f.home), false);
+  let probes = 0;
+  f.stateStub.probe = async () => ++probes === 1 ? [11] : [12];
+  assert.deepEqual(await f.check(true), denied);
+  f.stateStub.probe = async () => [11];
+  f.calls.length = 0;
+  f.stateStub.beforeLogin = n => { if (n > 1) f.stateStub.login = {...account, userId:'other'}; };
+  assert.deepEqual(await f.check(true), denied);
+});
 
 test('accepts a retained idle writer with recognized settings and usage records after a complete turn', async t => {
   const f = await fixture(t, { goal: 'complete', events: [opened, finished, event('thread_settings_applied'), event('token_count')] });
