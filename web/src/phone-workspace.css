@@ -384,6 +384,17 @@
 .phone-progress-note[open] summary span { display: none; }
 @media (width <= 700px) {
   .phone-turn > .phone-message--progress:has(+ .phone-message--progress) { margin-bottom: 6px; }
+  .phone-turn > .phone-message:has(+ .phone-turn-tools),
+  .phone-turn:has(+ .tool-activity) > .phone-message:last-child {
+    margin-bottom: 2px;
+    & > .markdown > :last-child { margin-bottom: 0; }
+  }
+  .phone-turn-tools {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 6px;
+  }
+  .phone-turn-tools > .tool-activity[open] { flex-basis: 100%; }
+  .phone-turn-tools > .phone-finished { flex: 1 0 auto; margin: 0; white-space: nowrap; }
+  .phone-turn-tools > .copy-answer { min-height: 44px; min-width: 66px; margin: 0 0 0 auto; padding: 0; justify-content: flex-end; }
 }
 @media (width > 700px) {
   .phone-progress-note summary { font-size: 14px; line-height: 1.6; }

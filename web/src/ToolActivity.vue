@@ -57,6 +57,12 @@ li span { white-space: nowrap; }
 .kind { margin-right: 4px; }
 .running, .working { color: var(--green); }
 .failed { color: var(--phone-alert); }
+@media (width <= 700px) {
+  .tool-activity { margin-block: 0; min-width: 0; }
+  summary { min-height: 44px; gap: 3px 6px; }
+  ul { margin-block: 0 4px; }
+  li { min-height: 24px; }
+}
 @media (width > 700px) {
   .tool-activity { font-size: 14px; line-height: 1.55; }
   .tool-label { font-size: 15px; }

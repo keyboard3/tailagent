@@ -321,6 +321,12 @@ const pendingReviewId = computed(() => detail.value?.review?.state === 'pending'
 // Desktop progress arrives through history even if the Web client owns no active turn.
 const activeId = computed(() => detail.value?.activeId ??
   (desktop.value && latestTurn.value?.status === 'inProgress' ? latestTurn.value.id : null))
+const finishedTurnId = computed(() => {
+  const turn = latestTurn.value
+  if (!turn || turn.status !== 'completed' || desktop.value || pending.value || activeId.value ||
+      detail.value?.review?.turnId === turn.id || turn.items.some(item => item.questions?.length)) return
+  return turn.id
+})
 const liveRequests = computed(() => detail.value?.requests ?? [])
 const blocked = computed(() => detail.value?.blocked?.trim() ?? '')
 const uncertain = computed(() => Boolean(detail.value?.uncertain))
@@ -387,6 +393,13 @@ const { connected, message, activity } = usePhoneLive(streamThread, props.genera
 },props.base)
 const renderedTurns = computed(() => mergeLive(detail.value?.turns ?? cachedTurns.value,
   activeId.value === message.value?.turn ? message.value : undefined))
+const transcriptRows = computed(() => renderedTurns.value.map(turn => {
+  const compactTools = isNarrow.value && turn.id !== activeId.value && turn.activity?.total ? turn.activity : undefined
+  // Keep earlier answers' copy buttons beside their own text.
+  const last = turn.items.at(-1)
+  const footerAnswer = compactTools && last?.kind === 'answer' && last.text ? last : undefined
+  return { turn, compactTools, footerAnswer, finished: turn.id === finishedTurnId.value }
+}))
 watch([message, activity], () => { if (followLatest.value) void scrollLatest() })
 function checkOutput() {
   const sample = firstOutput
@@ -1398,7 +1411,7 @@ onBeforeUnmount(() => {
             <div v-else-if="detail && !detail.turns.length && !pending && !liveRequests.length" class="phone-empty">
               <MessageSquare :size="25" aria-hidden="true" /><p>这段会话还没有可见消息。</p>
             </div>
-            <section v-for="turn in renderedTurns" :key="turn.id" class="phone-turn">
+            <section v-for="{ turn, compactTools, footerAnswer, finished } in transcriptRows" :key="turn.id" class="phone-turn">
               <ChangePreview v-if="turn.id !== pendingReviewId && editsAt(turn,null)" :edits="editsAt(turn,null)!" />
               <template v-for="item in turn.items" :key="item.id">
               <article class="phone-message" :data-message="item.id"
@@ -1427,7 +1440,7 @@ onBeforeUnmount(() => {
                   :current="turn.id === detail?.turns.at(-1)?.id && turn.items.at(-1)?.id === item.id && !liveRequests.length"
                   :disabled="!writeAllowed" @submit="submitChoices(turn.id, item.id, $event)" />
                 <ChatImages v-if="direct && item.images?.length" :thread-id="selectedId" :scope="scope" :images="item.images" />
-                <CopyAnswer v-if="item.kind === 'answer' && item.text" :text="item.text" />
+                <CopyAnswer v-if="item.kind === 'answer' && item.text && item !== footerAnswer" :text="item.text" />
                 <ul v-if="item.files?.length" class="sent-files" aria-label="已发文件"
                   :class="{ 'sent-files--pictures': direct && item.files.some((_, index) => item.uploadPreviews?.[index]) }">
                   <template v-for="(file, index) in item.files" :key="index">
@@ -1440,12 +1453,17 @@ onBeforeUnmount(() => {
               </article>
               <ChangePreview v-if="turn.id !== pendingReviewId && editsAt(turn,item.id)" :edits="editsAt(turn,item.id)!" />
               </template>
-              <ToolActivity v-if="turn.activity?.total && !(desktop && turn.id === activeId)" :activity="turn.activity" />
+              <div v-if="compactTools" class="phone-turn-tools">
+                <ToolActivity :activity="compactTools" />
+                <p v-if="finished" class="phone-finished"><Check :size="14" /> 已完成</p>
+                <CopyAnswer v-if="footerAnswer" :text="footerAnswer.text" compact />
+              </div>
+              <ToolActivity v-else-if="turn.activity?.total && !(desktop && turn.id === activeId)" :activity="turn.activity" />
               <TaskReview v-if="!desktop && detail?.review?.turnId===turn.id && latestTurn?.id===turn.id" :key="turn.id"
                 :review="detail.review" :turn="turn" :disabled="!settingsAllowed"
                 :unconfirmed="pending?.reviewOf===turn.id" :model-value="reviewDraft" @update:model-value="saveReviewDraft"
                 @accept="decideReview" @return="decideReview" />
-              <p v-else-if="turn.status === 'completed' && turn.id === detail?.turns.at(-1)?.id && !desktop && !pending && !activeId && !turn.items.some(i => i.questions?.length)" class="phone-finished">
+              <p v-else-if="finished && !compactTools" class="phone-finished">
                 <Check :size="14" /> 已完成
               </p>
               <p v-else-if="statusLabels[turn.status.toLowerCase()]" class="phone-turn-status">{{ statusLabels[turn.status.toLowerCase()] }}</p>

@@ -38,7 +38,7 @@ async function scene(mode) {
       localStorage.setItem(prefix+'new-text:','待核对旧消息')
     },{prefix,token:thread.id})
   }
-  if(mode==='actions'){
+  if(mode==='actions' || mode==='tools'){
     thread.running=true
     detail.turns[0].items.push(
       {id:'question',kind:'user',text:'用户原文'},
@@ -51,9 +51,15 @@ async function scene(mode) {
         window.copiedAnswer=text
       }}})
     })
-    thread.canPin=false
-    detail.activeId='before'
-    detail.turns[0].status='inProgress'
+    if(mode==='tools'){
+      detail.turns[0].activity={total:5,running:0,failed:0,groups:[
+        {kind:'command',total:4,running:0,failed:0},{kind:'edit',total:1,running:0,failed:0}
+      ]}
+    }else{
+      thread.canPin=false
+      detail.activeId='before'
+      detail.turns[0].status='inProgress'
+    }
   }
   const otherPath = '/api/owner/threads/' + other.id
   const webAck = Promise.withResolvers()
@@ -165,6 +171,38 @@ async function scene(mode) {
     const handoff = page.locator('.phone-handoff')
     const draft = page.getByLabel('会话草稿')
     const sync = () => page.getByLabel('重新同步会话').click()
+    if(mode==='tools'){
+      const tools=page.locator('.phone-turn-tools')
+      const summary=tools.locator('summary')
+      const copy=tools.getByRole('button',{name:'复制这条回答为 Markdown'})
+      await summary.getByText('工具调用 · 5 次').waitFor()
+      assert.equal(await page.locator('.copy-answer').count(),2)
+      for(const width of [390,320]){
+        await page.setViewportSize({width,height:820})
+        const [answer,tool,finished,button]=await Promise.all([
+          page.locator('[data-message="answer2"]').boundingBox(),summary.boundingBox(),
+          page.locator('.phone-finished').boundingBox(),copy.boundingBox()
+        ])
+        assert.ok(Math.abs(tool.y-answer.y-answer.height)<=4)
+        assert.ok(tool.height>=44 && button.height>=44)
+        assert.ok(tool.x+tool.width<=finished.x && finished.x+finished.width<=button.x && button.x+button.width<=width)
+        const center=rect=>rect.y+rect.height/2
+        assert.ok(Math.abs(center(tool)-center(button))<=1 && Math.abs(center(tool)-center(finished))<=1)
+      }
+      await copy.tap()
+      await copy.getByText('已复制').waitFor()
+      assert.equal(await page.evaluate(()=>window.copiedAnswer),detail.turns[0].items.at(-1).text)
+      assert.equal(await tools.locator('ul').isVisible(),false)
+      await summary.tap()
+      await tools.locator('ul').getByText('已结束 4').waitFor()
+      await summary.tap()
+      await page.setViewportSize({width:1100,height:820})
+      await tools.waitFor({state:'detached'})
+      await page.locator('[data-message="answer2"] .copy-answer').getByText('复制 Markdown').waitFor()
+      assert.equal(await page.locator('.phone-turn > .tool-activity').count(),1)
+      assert.deepEqual(posts,[])
+      return
+    }
     if(mode==='actions'){
       await page.getByText('上一轮回复').first().waitFor()
       const buttons=page.getByRole('button',{name:'复制这条回答为 Markdown'})
@@ -389,6 +427,6 @@ async function scene(mode) {
   }
 }
 try {
-  for (const mode of ['project-plus','actions','cache','preview','handoff-delay','existing','web','steer','windows', 'mac', 'off']) await scene(mode)
+  for (const mode of ['tools','project-plus','actions','cache','preview','handoff-delay','existing','web','steer','windows', 'mac', 'off']) await scene(mode)
   console.log('PASS single-thread desktop handoff, queue, progress, reclaim and capability gates')
 } finally { await browser.close() }
