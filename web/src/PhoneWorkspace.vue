@@ -1058,6 +1058,7 @@ onBeforeUnmount(() => {
         <div class="phone-heading">
           <div class="phone-owner"><Globe :size="15" aria-hidden="true" />{{ detail?.fullAccess ? '完整访问' : 'Web 主控' }}<span class="phone-host">· {{ host }}</span></div>
           <h1 v-if="!selectedId">{{ creating ? '新建会话' : '会话工作区' }}</h1>
+          <h1 v-else-if="selected && !isNarrow" :title="titleOf(selected)">{{ titleOf(selected) }}</h1>
         </div>
         <template v-if="selectedId && (!isNarrow || !drawerOpen)">
           <button v-if="liveRequests.length" class="phone-request-link" type="button" @click="showRequests">
@@ -1074,8 +1075,8 @@ onBeforeUnmount(() => {
             <span class="phone-sync-dot" aria-hidden="true"></span><span class="phone-sync-label">{{ syncLabel }}</span><RefreshCw :size="14" aria-hidden="true" />
           </button>
         </template>
-        <button class="phone-release" type="button" :disabled="busy || !!action" @click="emit('release', selectedId || undefined)">
-          <Monitor :size="16" aria-hidden="true" />全部交还电脑
+        <button class="phone-release" type="button" aria-label="全部交还电脑" title="全部交还电脑" :disabled="busy || !!action" @click="emit('release', selectedId || undefined)">
+          <Monitor :size="16" aria-hidden="true" /><span>全部交还电脑</span>
         </button>
       </header>
     </div>
@@ -1232,6 +1233,7 @@ onBeforeUnmount(() => {
 
             <article v-if="pending" class="phone-message phone-message--user phone-local" aria-label="你的消息">
               <div class="phone-user-bubble phone-echo">{{ [pending.draft, ...(pending.attachmentNames ?? [])].filter(Boolean).join('\n') }}</div>
+              <span class="phone-byline" role="status">{{ pending.queued ? '已入队' : pending.accepted ? '已受理，等待同步' : desktopSending ? '正在发送…' : '尚未确认送达' }}</span>
             </article>
             <PhoneActivity v-if="activeId" :key="activeId" :activity="desktop ? latestTurn?.activity : activity?.turn === activeId ? activity : undefined" :started="observedAt" :updates="progressCount"
               :connected="connected && !syncError" :waiting="!!liveRequests.length" :stopping="action === 'interrupt'"

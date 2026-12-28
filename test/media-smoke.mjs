@@ -18,7 +18,9 @@ const body = [
   fence('sequenceDiagram\nAlice->>Bob: hello'),
   fence('flowchart TD\nA --> ['),
   fence('flowchart LR\nA[安全]\nclick A "https://outside.invalid/bad"'),
-  '```js\nconst untouched = true\n```'
+  '```js\nconst untouched = true\nif (a < b && b > 0) {\n  run()\n}\n```',
+  '行内 `code`',
+  '    echo hello'
 ].join('\n\n')
 const items = [
   { id:'1', kind:'user', text:userText, images:[{url,alt:'截图'}] },
@@ -69,6 +71,20 @@ try {
   assert.equal(await page.getByRole('link',{name:'官网'}).getAttribute('href'),'https://example.org/path?q=1&x=2')
   assert.equal(await page.getByRole('link',{name:'用户链接'}).count(),1)
   assert.equal(await page.locator('.markdown code').filter({hasText:'untouched'}).count(),1)
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{
+    writeText:async text=>{if(window.denyCopy)throw Error('denied');window.copied=text}
+  }}))
+  assert.equal(await page.locator('.copy-code').count(),6)
+  const js=page.locator('.code-block:has(code.language-js)')
+  await js.screenshot({path:'.tmp/copy-code.png'})
+  await js.getByRole('button',{name:'复制代码'}).tap()
+  assert.equal(await page.evaluate(()=>window.copied),'const untouched = true\nif (a < b && b > 0) {\n  run()\n}\n')
+  await js.getByText('已复制').waitFor()
+  await page.locator('.mermaid-source[open] .copy-code').first().tap()
+  assert.equal(await page.evaluate(()=>window.copied),'flowchart TD\nA --> [\n')
+  await page.evaluate(()=>{window.denyCopy=true})
+  await page.locator('.copy-code').last().tap()
+  assert.equal(await page.evaluate(()=>window.getSelection().getRangeAt(0).toString()),'echo hello\n')
   await page.locator('.markdown-local-toggle').click()
   await page.getByText('/Users/sample/src/App.vue#L12',{exact:true}).first().waitFor()
   const pictures=page.locator('.chat-thumbnail')

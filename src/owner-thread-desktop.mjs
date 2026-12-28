@@ -32,7 +32,7 @@ export function createThreadDesktop({client,host,desktopInstance,gateway,confirm
     inactive(id)
     return s
   }
-  async function desktopAllowed(info){
+  async function desktopAllowed(info,retryProbe=false){
     if(info.running===false)return true
     if(info.running!==true||!desktopInstance||info.instance!==desktopInstance)return false
     if(host.platform==='darwin')return true
@@ -40,11 +40,17 @@ export function createThreadDesktop({client,host,desktopInstance,gateway,confirm
       if(host.platform!=='win32'||await gateway?.ownerDesktopCompanion?.(confirmAccount)!==true)return false
       const after=await host.inspect()
       return after.running===true&&after.instance===desktopInstance
-    }catch{return false}
+    }catch(error){
+      // Retry only the read-only probe, never a write or an identity mismatch.
+      if(!retryProbe||error?.scopeChanged||error?.statusCode && error.statusCode!==503)return false
+      await waitFor(250)
+      const fresh=await host.inspect()
+      return fresh.running===true&&fresh.instance===desktopInstance&&desktopAllowed(fresh)
+    }
   }
-  async function webAllowed(){
+  async function webAllowed({retryProbe=false}={}){
     if(desktopInstance!==undefined){
-      try{return await desktopAllowed(await host.inspect())}catch{return false}
+      try{return await desktopAllowed(await host.inspect(),retryProbe)}catch{return false}
     }
     if(!await running())return true
     if(!enabled||!coexisting)return false

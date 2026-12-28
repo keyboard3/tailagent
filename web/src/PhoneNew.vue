@@ -197,6 +197,7 @@ defineExpose({canReload:()=>!fullAccess.value&&!working.value&&!loading.value&&!
     <div v-if="pending" class="new-sending phone-transcript">
       <article class="phone-message phone-message--user phone-local" aria-label="你的消息">
         <div v-if="preview" class="phone-user-bubble phone-echo">{{ preview }}</div>
+        <span class="phone-byline" role="status">{{ saving ? '正在发送…' : '尚未确认送达' }}</span>
       </article>
     </div>
     <div v-else class="new-intro">

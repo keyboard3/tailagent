@@ -251,6 +251,31 @@ for(const platform of ['darwin','win32']){
   })
 }
 
+test('a transient companion failure rechecks identity before dispatching exactly once',async t=>{
+  const f=await fixture(t,'win32')
+  let checks=0
+  f.onCompanion=()=>{if(++checks===1)throw Object.assign(Error('busy'),{statusCode:503})}
+  const result=await f.action('send',{text:'next',clientId:randomUUID()})
+  assert.equal(result.state,'accepted')
+  assert.equal(checks,2)
+  assert.equal(f.calls.filter(([method])=>method==='turn/start').length,1)
+})
+
+test('identity rejection or a replacement during recovery never dispatches',async t=>{
+  for(const statusCode of [403,409,503]){
+    const f=await fixture(t,'win32')
+    let checks=0
+    f.onCompanion=()=>{
+      checks++
+      if(statusCode===503)f.instance='replacement'
+      throw Object.assign(Error('blocked'),{statusCode})
+    }
+    await assert.rejects(f.action('send',{text:'next',clientId:randomUUID()}),/消息未发送/)
+    assert.equal(checks,1)
+    assert.ok(!f.calls.some(([method])=>method==='turn/start'))
+  }
+})
+
 test('handoff opens exactly the selected idle thread, Web can send to a sibling and cannot commandeer desktop',async t=>{
   const f=await fixture(t)
   assert.equal((await f.action('desktop')).state,'requested')

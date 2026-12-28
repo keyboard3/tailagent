@@ -77,20 +77,25 @@ function diagramKey(index: number, token: Token) {
   return `${index}:${token.content}`
 }
 
+function codeBlock(html: string, language = '') {
+  return `<div class="code-block"><div class="code-toolbar"><span>${escape(language)}</span><button type="button" class="copy-code" aria-label="复制代码"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg><span role="status">复制代码</span></button></div>${html}</div>\n`
+}
+
+const originalCodeRenderer = markdown.renderer.rules.code_block!
+markdown.renderer.rules.code_block = (...args) => codeBlock(originalCodeRenderer(...args))
 const originalFenceRenderer = markdown.renderer.rules.fence!
 markdown.renderer.rules.fence = (tokens, index, options, env, renderer) => {
   const token = tokens[index]
   const diagrams = env?.diagrams as ReadonlyMap<string, DiagramResult> | undefined
-  if (!token.meta?.diagram || !diagrams) {
-    return originalFenceRenderer(tokens, index, options, env, renderer)
-  }
+  const source = codeBlock(originalFenceRenderer(tokens, index, options, env, renderer), token.info.trim().split(/\s+/)[0])
+  if (!token.meta?.diagram || !diagrams) return source
   const result = diagrams.get(diagramKey(index, token))
   const preview = result && 'svg' in result
     ? `<div class="mermaid-preview" tabindex="0" role="region" aria-label="Mermaid 图">${result.svg}</div>`
     : result
       ? `<p class="mermaid-error" role="status">${escape(result.error)}</p>`
       : '<p class="mermaid-loading" role="status">正在绘制 Mermaid 图…</p>'
-  return `<div class="mermaid-diagram">${preview}<details class="mermaid-source"${result && 'error' in result ? ' open' : ''}><summary>查看 Mermaid 源码</summary><pre><code class="language-mermaid">${escape(token.content)}</code></pre></details></div>\n`
+  return `<div class="mermaid-diagram">${preview}<details class="mermaid-source"${result && 'error' in result ? ' open' : ''}><summary>查看 Mermaid 源码</summary>${source}</details></div>\n`
 }
 
 export function parseMessage(text: string, compact = false) {

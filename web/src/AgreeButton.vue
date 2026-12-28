@@ -11,7 +11,7 @@ const emit = defineEmits<{ agree: [text: string] }>()
     <button v-for="action in actions" :key="action.id" type="button" class="quick-agree"
       :class="{ 'choice-card': action.id }" title="发送选择并保留草稿" @click.stop="emit('agree', action.text)">
       <template v-if="action.id"><strong>{{ action.id }}</strong><span>{{ action.label }}</span></template>
-      <template v-else>同意</template>
+      <template v-else>{{ action.label }}</template>
       <ArrowUp :size="15" aria-hidden="true" />
     </button>
   </div>

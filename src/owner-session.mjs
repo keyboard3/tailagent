@@ -492,7 +492,10 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
         return {state:'requested',turnId:current}
       }
     }else requireOk(['send','settings'].includes(kind)&&!current,'正在执行，请使用追加或停止。')
-    requireOk(await desktop.webAllowed(),'无法确认桌面身份，请先核对电脑主控状态。')
+    const verifyMessage=async()=>requireOk(await desktop.webAllowed({retryProbe:true}),
+      '消息未发送。无法确认桌面身份，请核对电脑端账号和主控状态后重试。')
+    if(kind==='settings')requireOk(await desktop.webAllowed(),'无法确认桌面身份，请先核对电脑主控状态。')
+    else await verifyMessage()
     stage?.('desktop')
     if(kind!=='settings')requireOk(typeof data.text==='string'&&(data.text.trim()||data.files?.length)&&data.text.length<=100000,'消息为空或过长。')
     if(kind==='settings'){
@@ -533,7 +536,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       await rowFor(id)
       const pids=await host.owners(id)
       requireOk(pids.length===1&&pids[0]===client.pid,'当前会话的控制权已变化。')
-      requireOk(await desktop.webAllowed(),'无法确认桌面身份，请先核对电脑主控状态。')
+      await verifyMessage()
       const now=await snapshot(id,true)
       if(kind==='steer'){
         requireOk(!now.unresolved&&now.head?.id===current&&now.head.status==='inProgress','执行轮次已变化，请核对后重试。')

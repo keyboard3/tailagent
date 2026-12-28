@@ -51,6 +51,6 @@ h1 { margin: 36px 0 12px; font-size: 24px; }
 p { color: var(--muted); line-height: 1.65; }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 14px; font-size: 14px; padding: 18px 0; border-block: 1px solid var(--line); }
 dd { text-align: right; margin: 0; overflow-wrap: anywhere; }
-button { margin-top: 8px; padding: 12px 20px; border: none; border-radius: 10px; background: var(--green); color: white; }
+button { margin-top: 8px; padding: 12px 20px; border: none; border-radius: 10px; background: var(--accent); color: var(--on-accent); }
 button:disabled { opacity: .55; }
 </style>

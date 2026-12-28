@@ -176,7 +176,7 @@ async function scene(action, width, outcome) {
     assert.equal(calls[0].turnId, activeId)
   }
   const visibleHint = async () => (await hint.and(page.locator(':visible')).allTextContents()).join(' ')
-  assert.equal(await visibleHint(), '')
+  assert.equal(await visibleHint(), '正在发送…')
   if (outcome === 'slow' || outcome === 'sync') {
     if (outcome === 'sync') {
       const refreshed = page.waitForResponse(res => res.url().endsWith(path) && res.request().method() === 'GET')
@@ -184,7 +184,7 @@ async function scene(action, width, outcome) {
       await refreshed
     }
     await page.clock.runFor(2999)
-    assert.equal(await visibleHint(), '')
+    assert.equal(await visibleHint(), outcome === 'sync' ? '已受理，等待同步' : '正在发送…')
     await page.clock.runFor(101)
     assert.equal(await page.locator('.phone-composer-wrap .phone-notice:visible').count(), 0)
     assert.equal(await send.isDisabled(), true)
@@ -196,6 +196,11 @@ async function scene(action, width, outcome) {
       await new Promise(resolve => setTimeout(resolve, 20))
     }
     assert.equal(await hint.filter({ hasText: expected }).first().isVisible(), true, [action, outcome, await visibleHint()].join(' / '))
+    if (outcome === 'rejected') {
+      assert.equal(await bubble.count(), 0)
+      assert.equal(await draft.inputValue(), message)
+      await page.locator('.phone-send:enabled').waitFor()
+    }
   }
   assert.equal(calls.length, 1)
   await page.close()

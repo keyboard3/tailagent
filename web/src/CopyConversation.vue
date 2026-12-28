@@ -82,5 +82,5 @@ p { font-size:14px; white-space:normal; color:var(--muted); }
 textarea { width:100%; height:40dvh; padding:12px; border:1px solid var(--line); border-radius:8px; color:inherit; background:transparent; font:14px/1.5 monospace; }
 footer { display:flex; justify-content:flex-end; gap:10px; margin-top:12px }
 footer button { padding:10px 14px; border:0; border-radius:9px; background:transparent; color:inherit }
-footer button:last-child { background:var(--green); color:white }
+footer button:last-child { background:var(--accent); color:var(--on-accent) }
 </style>

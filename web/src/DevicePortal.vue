@@ -185,6 +185,6 @@ p{margin:12px 4px}
 .authorization{background:var(--raised);border:1px solid var(--line);border-radius:15px;padding:12px;margin:8px 0 14px}
 .authorization h3{font-size:14px;margin:0;overflow-wrap:anywhere}
 .authorization ul{font-size:13px;line-height:1.5;margin:8px 0;padding-inline-start:20px}
-.confirm{background:var(--green);color:white;width:100%;border-radius:14px}
+.confirm{background:var(--accent);color:var(--on-accent);width:100%;border-radius:14px}
 button:disabled{opacity:.6}
 </style>

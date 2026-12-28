@@ -52,8 +52,36 @@ function comparablePath(path: string) {
   return /^[a-z]:[\\/]/i.test(path) ? path.replaceAll('\\', '/') : path
 }
 
-async function handleLocalLink(event: MouseEvent) {
+const copyTimers = new Map<HTMLButtonElement, number>()
+onScopeDispose(() => copyTimers.forEach(timer => window.clearTimeout(timer)))
+
+async function copyCode(button: HTMLButtonElement) {
+  const code = button.closest('.code-block')?.querySelector('pre > code')
+  const label = button.querySelector('span')
+  if (!code || !label) return
+  window.clearTimeout(copyTimers.get(button))
+  try {
+    await navigator.clipboard.writeText(code.textContent ?? '')
+    label.textContent = '已复制'
+  } catch {
+    if (!button.isConnected) return
+    window.getSelection()?.selectAllChildren(code)
+    label.textContent = '已选中，请手动复制'
+  }
+  if (!button.isConnected) return
+  copyTimers.set(button, window.setTimeout(() => {
+    label.textContent = '复制代码'
+    copyTimers.delete(button)
+  }, 2200))
+}
+
+async function handleMarkdownClick(event: MouseEvent) {
   if (!(event.target instanceof Element)) return
+  const copy = event.target.closest<HTMLButtonElement>('button.copy-code')
+  if (copy) {
+    event.stopPropagation()
+    return copyCode(copy)
+  }
   const button = event.target.closest<HTMLButtonElement>('.markdown-local-toggle, .markdown-local-copy')
   const path = button?.closest('.markdown-local-link')?.querySelector<HTMLElement>('.markdown-local-path')
   if (!button || !path) return
@@ -88,7 +116,7 @@ async function handleLocalLink(event: MouseEvent) {
 </script>
 
 <template>
-  <div v-bind="$attrs" class="markdown" v-html="html" @click="handleLocalLink"></div>
+  <div v-bind="$attrs" class="markdown" v-html="html" @click="handleMarkdownClick"></div>
   <ul v-if="pictures?.length && threadId && generation" ref="thumbnails"
     class="sent-files sent-files--pictures assistant-pictures" aria-label="助手图片">
     <SentPicture v-for="picture in pictures" :key="threadId + ':' + generation + ':' + picture.token"
@@ -98,6 +126,26 @@ async function handleLocalLink(event: MouseEvent) {
 </template>
 
 <style scoped>
+.markdown :deep(.code-block) {
+  min-width: 0; margin: .7em 0; border-radius: 13px; background: var(--surface);
+  border: 1px solid var(--line); overflow: hidden;
+}
+.markdown :deep(.code-toolbar) {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  padding: 2px 6px 2px 14px; font-size: 12px; color: var(--muted); user-select: none;
+}
+.markdown :deep(.code-toolbar > span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.markdown :deep(.copy-code) {
+  display: inline-flex; align-items: center; gap: 5px; flex: none; padding: 0 8px;
+  min-height: 34px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit;
+}
+.markdown :deep(.copy-code:hover), .markdown :deep(.copy-code:focus-visible) {
+  color: var(--ink); background: var(--control-hover);
+}
+.markdown :deep(.code-block > pre) {
+  margin: 0; padding: 6px 14px 14px; border-radius: 0; background: transparent; color: var(--ink);
+}
+@media (pointer: coarse) { .markdown :deep(.copy-code) { min-height: 42px; } }
 .sent-files.sent-files--pictures.assistant-pictures { justify-content: flex-start; }
 .markdown :deep(.markdown-local-toggle),
 .markdown :deep(.markdown-local-copy) {

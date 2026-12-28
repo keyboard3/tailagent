@@ -92,6 +92,32 @@ async function scene(answer, desktop = false, live = false) {
   return { page, calls, check }
 }
 try {
+  for (const desktop of [false, true]) {
+    const { page, check } = await scene({ text: '本轮验证完成。\n\n**下一轮建议进入 R5「首次连接」**，重点完善环境检查、手机扫码连接和故障诊断。' }, desktop)
+    assert.deepEqual(await page.locator('.quick-agree').allTextContents(), ['确定'])
+    await page.locator('.quick-agree').click()
+    await check('同意')
+  }
+  for (const [text, index, expected] of [
+    ['下一阶段建议补充测试。接下来建议完善文档。', 0, '全部同意'],
+    ['建议如下：\n\n- 补充测试\n- 完善文档', 2, '只同意这一项：完善文档'],
+    ['下一步建议：\n\n1. 补充测试\n2. 完善文档', 0, '全部同意'],
+  ]) {
+    const { page, check } = await scene({ text })
+    const buttons = page.locator('.quick-agree')
+    assert.equal(await buttons.count(), 3)
+    assert.equal(await buttons.first().textContent(), '全部同意')
+    assert.deepEqual(await buttons.locator('strong').allTextContents(), ['建议1', '建议2'])
+    await buttons.nth(index).evaluate(el => { el.click(); el.click() })
+    await check(expected)
+  }
+  {
+    const { page, check } = await scene({ text: '建议二选一：\n\n- 使用本地服务\n- 使用云服务' })
+    assert.equal(await page.locator('.quick-agree').count(), 2)
+    assert.deepEqual(await page.locator('.quick-agree strong').allTextContents(), ['方案1', '方案2'])
+    await page.locator('.quick-agree').last().click()
+    await check('选择：使用云服务')
+  }
   for (const [text, expected] of [
     ['我建议先检查记录。检查通过后推送主分支。', '同意'],
     ['是否删除旧备份？\n请选择\nA1：检查后执行\nA2：检查记录', 'A1 检查后执行'],
@@ -111,8 +137,14 @@ try {
     await buttons.nth(desktop ? 1 : 0).evaluate(el => { el.click(); el.click() })
     await check(desktop ? 'D1-C 只快进更新 main 并推送' : 'A1 检查现有会话')
   }
-  {
-    const { page } = await scene({ text: '> 我建议提交代码。\n\n~~~\nA1 推送\n~~~' })
+  for (const text of [
+    '> 我建议提交代码。\n\n~~~\nA1 推送\n~~~',
+    '本轮已完成环境检查、手机扫码连接和故障诊断。',
+    '下一轮不建议部署。此前建议已处理。',
+    '下一轮建议使用本地服务或者云服务。',
+    '建议如下：\n\n- 补充测试\n- [检查文档](https://example.com)',
+  ]) {
+    const { page } = await scene({ text })
     assert.equal(await page.locator('.quick-agree').count(), 0)
     await page.close()
   }

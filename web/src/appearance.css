@@ -1,43 +1,43 @@
 :root {
-  --ink: #172322;
-  --muted: #647271;
-  --subtle: #697674;
-  --green: #116b59;
-  --line: #e5eae9;
+  --ink: #202020;
+  --muted: #696969;
+  --subtle: #727272;
+  --green: #252525;
+  --line: #e9e9e9;
   --base: #fff;
-  --surface: #f7f9f9;
+  --surface: #f8f8f8;
   --raised: #fff;
-  --control: #f0f3f3;
-  --control-hover: #eaf0ef;
-  --control-active: #e1f2ec;
-  --edge: #d7dedd;
-  --link: #086b5a;
-  --bubble: #e7f5ef;
-  --accent: #106c57;
+  --control: #f1f1f1;
+  --control-hover: #ededed;
+  --control-active: #e8e8e8;
+  --edge: #dedede;
+  --link: #245da8;
+  --bubble: #f2f2f2;
+  --accent: #202020;
   --on-accent: #fff;
-  --lift: 0 3px 12px #182f2a08, 0 1px 3px #182f2a07;
+  --lift: 0 3px 12px #00000008, 0 1px 3px #00000006;
   color: var(--ink);
   background: var(--base);
   font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   text-rendering: optimizeLegibility;
 }
 :root[data-theme="dark"] {
-  --ink: #edf1f1;
-  --muted: #a3b0ae;
-  --subtle: #93a2a0;
-  --green: #84dbbc;
-  --base: #141719;
-  --line: #2b3133;
-  --surface: #191d1f;
-  --raised: #22282a;
-  --control: #252b2d;
-  --control-hover: #2b3335;
-  --control-active: #203e36;
-  --edge: #394344;
-  --link: #93e5c4;
-  --bubble: #1e3932;
-  --accent: #8ce0be;
-  --on-accent: #0c2921;
+  --ink: #efefef;
+  --muted: #aeaeae;
+  --subtle: #a0a0a0;
+  --green: #e5e5e5;
+  --base: #212121;
+  --line: #353535;
+  --surface: #181818;
+  --raised: #2b2b2b;
+  --control: #303030;
+  --control-hover: #363636;
+  --control-active: #383838;
+  --edge: #454545;
+  --link: #96bfff;
+  --bubble: #333333;
+  --accent: #f0f0f0;
+  --on-accent: #191919;
   --lift: 0 3px 14px #0002;
   color: var(--ink);
   background: var(--base);
@@ -57,8 +57,8 @@
 .brand img { width: 37px; height: 37px; border-radius: 12px; }
 .sidebar-mode { margin: 0 16px 14px; padding: 4px; border-radius: 14px; background: var(--control); gap: 3px; }
 .sidebar-mode button { min-height: 37px; border-radius: 11px; color: var(--muted); font-weight: 500; font-size: 14px; }
-:root .sidebar-mode button[aria-pressed="true"] { background: var(--raised); color: var(--ink); box-shadow: 0 1px 4px #122e2521; font-weight: 640; }
-:root[data-theme="dark"] .sidebar-mode button[aria-pressed="true"] { background: #394344; }
+:root .sidebar-mode button[aria-pressed="true"] { background: var(--raised); color: var(--ink); box-shadow: 0 1px 4px #00000012; font-weight: 640; }
+:root[data-theme="dark"] .sidebar-mode button[aria-pressed="true"] { background: #454545; }
 :root .composer textarea::placeholder { color: var(--subtle); }
 .thread-list { padding-inline: 10px; }
 .navigation-heading { padding: 13px 11px 6px; font-size: 12px; letter-spacing: .5px; font-weight: 560; }
@@ -66,7 +66,7 @@
 .navigation-section + .navigation-section > :is(.thread-row,.project) { margin-inline: -5px; }
 .navigation-section + .navigation-section .navigation-heading { padding-inline: 6px; }
 .thread-button { min-height: 60px; gap: 11px; padding: 8px 4px 8px 11px; }
-.thread-row { border-radius: 14px; margin-block: 1px; gap: 0; padding-right: 0; }
+.thread-row { border-radius: 9px; margin-block: 1px; gap: 0; padding-right: 0; }
 .thread-copy { gap: 4px; }
 .thread-copy strong, .project-copy strong { font-size: 14px; line-height: 20px; font-weight: 540; }
 .thread-copy span { font-size: 12px; line-height: 17px; }
@@ -113,9 +113,9 @@
 
 :root .phone-message--user .phone-user-bubble,
 :root .user-message .user-bubble {
-  background: var(--control-active);
+  background: var(--bubble);
   color: var(--ink);
-  border-radius: 16px 16px 5px 16px;
+  border-radius: 18px;
   padding: 7px 12px;
   font-size: 15px;
   line-height: 1.55;
@@ -147,8 +147,8 @@
 .turn-status { color: var(--muted); font-size: 12px; margin: -4px 0 12px; }
 :root .composer-region { background: var(--base); border: 0; }
 .composer-wrap { padding-block: 10px max(17px, calc(env(safe-area-inset-bottom) + 6px)); }
-:root .composer { border: 1px solid var(--edge); border-radius: 18px; padding: 5px 7px; background: var(--raised); box-shadow: var(--lift); }
-:root .composer:focus-within { border-color: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 9%, transparent); }
+:root .composer { border: 1px solid var(--edge); border-radius: 22px; padding: 6px 9px; background: var(--raised); box-shadow: var(--lift); }
+:root .composer:focus-within { border-color: var(--subtle); box-shadow: var(--lift); }
 .composer-row { gap: 5px; }
 :root .composer textarea { padding: 11px 6px; min-height: 44px; line-height: 22px; color: var(--ink); }
 :root .attachment-toggle { position: relative; width: 32px; height: 32px; padding: 0; border-radius: 8px; color: var(--muted); }
@@ -160,7 +160,7 @@
 :root :is(.send-button, .phone-send) svg { width: 17px; height: 17px; }
 :root .composer-row .send-button { flex: 0 0 32px; width: 32px; height: 32px; padding: 0; }
 :root .attachment-toggle[aria-expanded="true"] { background: var(--control-active); }
-:root .send-button { position: relative; color: var(--on-accent); background: var(--accent); border-radius: 9px; }
+:root .send-button { position: relative; color: var(--on-accent); background: var(--accent); border-radius: 50%; }
 :root .send-button:hover:not([disabled]) { background: var(--accent); filter: brightness(.91); }
 :root .send-button[disabled] { background: var(--control); color: var(--muted); }
 .composer-caption { margin-top: 14px; padding-inline: 9px; font-size: 12px; gap: 8px 12px; line-height: 18px; }
