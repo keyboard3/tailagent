@@ -83,7 +83,7 @@ test('unverified or unloaded threads never disclose inventory',async()=>{
 test('only direct or control-granted current owner sessions can read browser tool status',async t=>{
   const seen=[]
   const owner=createOwnerMode({
-    host:{platform:'darwin',owners:async()=>[],inspect:async()=>({running:false,executable:'test'})},
+    host:{platform:'darwin',owners:async()=>[],writersReleased:async()=>true,inspect:async()=>({running:false,executable:'test'})},
     makeClient:()=>({alive:true,start:async()=>{},async close(){this.alive=false}}),
     verify:async()=>({userId:'test',accountId:'test',sessionId:'test'}),
     platforms:{busy:()=>false,close:async()=>{}},

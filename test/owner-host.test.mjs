@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { win32 } from 'node:path';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, win32 } from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { createOwnerHost } from '../src/owner-host.mjs';
+import { writersReleased } from '../src/owner-idle.mjs';
 import { checkWorker } from '../src/windows-check-worker.mjs';
 
 const thread = '12345678-1234-1234-1234-123456789abc';
@@ -16,6 +19,25 @@ const macCodex = macApp + '/Contents/Resources/codex-cli/CodexCLI.app/Contents/M
 const macInstance = '501:444:1700000000.125';
 const macFile = macHome + '/.codex/thread-writer-locks/' + thread + '.lock';
 const result = (stdout = '') => ({ stdout, stderr: '' });
+
+test('post-exit scan requires a stable lock directory and distinguishes unowned files from live writers', async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'handoff-locks-')));
+  t.after(() => rm(home, {recursive:true, force:true}));
+  const locks = join(home, '.codex', 'thread-writer-locks');
+  await mkdir(locks, {recursive:true});
+  await writeFile(join(locks, '.coordination.lock'), '');
+  await writeFile(join(locks, thread+'.lock'), '');
+  assert.equal(await writersReleased(home, async id => {
+    assert.equal(id, thread);
+    return [42];
+  }), false);
+  assert.equal(await writersReleased(home, async () => {
+    await writeFile(join(locks, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.lock'), '');
+    return [];
+  }), false);
+  await assert.rejects(writersReleased(home, async () => { throw Error('unknown'); }));
+  assert.equal(await writersReleased(home, async () => []), true);
+});
 
 function windowsFixture(options = {}) {
   return createOwnerHost({

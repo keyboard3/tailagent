@@ -99,6 +99,19 @@ async function lockHolders(host, entries, deadline) {
   return held;
 }
 
+// Rescan after exit: a helper may outlive the window or acquire a new lock
+// during shutdown. An unowned lock file alone is not a writer.
+export async function writersReleased(home, owners) {
+  const root = join(home, '.codex');
+  const identity = fileId(await directory(root));
+  const first = await lockEntries(root);
+  const held = await lockHolders({owners}, first, performance.now() + scanMs);
+  if (held.size) return false;
+  const last = await lockEntries(root);
+  return identity === fileId(await directory(root)) && first.revision === last.revision &&
+    JSON.stringify(first.ids) === JSON.stringify(last.ids);
+}
+
 async function sameLogin(client, account) {
   let login;
   try {

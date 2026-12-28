@@ -10,7 +10,6 @@ import {identity} from './windows-browser.mjs'
 import {accountKey,createOwnerSession,problem,uuid} from './owner-session.mjs'
 import {createPlatforms} from './platforms.mjs'
 import {peerText} from './attachment-text.mjs'
-import {checkDesktopIdle} from './owner-idle.mjs'
 import {startHandoff} from './owner-handoff.mjs'
 
 const eq=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length>0&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b))
@@ -168,6 +167,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,current
     const macList=host.platform==='darwin'&&typeof gateway?.list==='function'
     const canVerify=typeof gateway?.ownerDesktopReady==='function'||macList
     const sameAccount=account=>typeof expected==='string'&&accountKey(account)===expected
+    let launchRequested=false
     let timer
     const timeout=new Promise(resolve=>{
       timer=setTimeout(()=>{resolve(timedOut);abort.abort()},timeoutMs)
@@ -203,8 +203,14 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,current
         try{
           const info=await host.inspect()
           signal.throwIfAborted()
-          if(!info.running)return unavailable('已交还控制权。桌面 Codex 当前未运行。')
-          if(canVerify&&expected){
+          if(!info.running){
+            if(!launchRequested){
+              launchRequested=true
+              try{await host.reopen()}
+              catch{return unavailable('已交还控制权，未能重新打开桌面端，请在电脑上手动打开。')}
+              signal.throwIfAborted()
+            }
+          }else if(canVerify&&expected){
             const result=gateway.ownerDesktopReady
               ? await gateway.ownerDesktopReady(sameAccount,{signal})
               : await checkMac(info)
@@ -227,6 +233,9 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,current
     try{
       await reader.start()
       const account=await verify(reader)
+      if(host.platform==='win32'&&gateway?.ownerIdentity){
+        check(accountKey(await gateway.ownerIdentity())===accountKey(account),'桌面登录账号已变化，未请求退出。')
+      }
       if(host.platform==='win32'&&!await receipts(reader))return {idle:false,reason:'还有提交未确认，正在等待桌面同步。'}
       return await inspect(reader,account)
     }finally{await reader.close()}
@@ -235,6 +244,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,current
     if(recovery&&threadDesktop)recovery.save(scope,principalKey,threads)
   }
   async function activate(info,expected,saved){
+    check(saved||!info.running,'桌面仍在运行，未接管。')
     gateway?.pauseDesktop?.()
     endStreams()
     try{
@@ -250,26 +260,15 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,current
       scope=accountKey(account)
       check(!expected||expected===scope,'电脑登录账号已改变，请取消交接并重新申请接管。')
       bound=scope
-      if(info.running&&!saved){
-        check(info.instance&&['darwin','win32'].includes(host.platform),'无法核对桌面实例。')
-        if(host.platform==='win32'){
-          check(threadDesktop&&await gateway.ownerDesktopCompanion?.(other=>accountKey(other)===scope)===true,
-            '无法确认桌面账号，未接管。')
-        }
-      }
       session=makeSession({client,account,host,verify,currentAccountOnly,desktopGateway:threadDesktop?gateway:undefined,
         desktopInstance:info.running?info.instance:undefined,remember})
       if(saved)await session.restoreDesktop(saved.threads,info.running)
       await session.list()
-      if(info.running&&!saved&&host.platform==='win32'){
-        const idle=handoff.idle??checkDesktopIdle
-        const result=await idle({client,account,host,instance:info.instance})
-        check(result?.idle===true&&await receipts(client),'桌面任务状态已变化，请重新接管。')
-      }
       const after=await host.inspect()
       const together=info.running&&info.instance&&after.running&&info.instance===after.instance
       check(client.alive&&(together||!info.running&&!after.running)&&info.executable===after.executable,
         '桌面实例或安装发生变化，未接管。')
+      if(!saved)check(await host.writersReleased()===true&&client.alive,'未确认会话写锁已释放或 Web 服务已就绪，未接管。')
       remember(session.desktopIds?.()??[])
       job=undefined;change('phone')
       return {mode:'phone'}
@@ -324,7 +323,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,current
     }
     if(path==='/cancel'){
       check(mode==='waiting','没有等待中的交接。')
-      check(!job||job.cancellable,'正在启动 Web 工作区，请等待交接结果。')
+      check(!job||job.cancellable,'正在退出桌面或启动 Web 工作区，请等待交接结果。')
       job?.cancel();job=undefined
       change('desktop');return {}
     }
@@ -360,6 +359,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,current
           if(mode!=='waiting')change('waiting')
           return {waiting:true,message:'请从本机或已验证的同账号浏览器发起自动接管。'}
         }
+        check(await host.writersReleased()===true,'会话写锁尚未释放，未接管。')
         return await activate(info,bound)
       }
       if(path==='/release'){

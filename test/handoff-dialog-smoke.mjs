@@ -103,6 +103,13 @@ async function check(host){
     status.message='检测后仍在等待'
     await dialog.getByText('检测后仍在等待',{exact:true}).waitFor()
     if(host==='Mac'){
+      status.phase='quitting'
+      status.cancellable=false
+      status.message='正在等待桌面退出并核对会话写锁。'
+      await dialog.waitFor({state:'hidden'})
+      await page.getByText(status.message,{exact:true}).waitFor()
+      assert.match(await page.locator('li[aria-current="step"]').innerText(),/正常退出桌面/)
+      assert.equal(await page.getByRole('button',{name:'取消等待'}).count(),0)
       status.phase='starting'
       status.message='正在启动 Web 工作区'
       await dialog.waitFor({state:'hidden'})

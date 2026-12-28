@@ -230,7 +230,7 @@ test('device lists share scoped activity and only a control grant can clear a re
     {id:second,projectKey:'/private/unsafe',attention:{kind:'waitingAnswer',question:'private'}},
     {id:other,title:'private',sharedPin:true}]
   const owner=createOwnerMode({
-    host:{platform:'darwin',inspect:async()=>({running:false,executable:'test'})},
+    host:{platform:'darwin',writersReleased:async()=>true,inspect:async()=>({running:false,executable:'test'})},
     gateway:{list:async()=>({threads:rows}),async tasks(){
       if(!taskFeedAvailable)throw Error('task source failed')
       return {tasks:[{thread:{id:second,question:'private'},status:taskStatus,request:'private'},

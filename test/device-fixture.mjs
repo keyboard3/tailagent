@@ -34,7 +34,7 @@ export async function fixture({sessionFor,targetOS,sourceOS='Mac'}={}){
     local.actions=[]
     local.running=false
     const owner=createOwnerMode({gateway,host:{platform:windows?'win32':'darwin',owners:async()=>[],
-      inspect:async()=>({running:local.running,instance:'test',executable:'test'}),reopen:async()=>{local.running=true}},
+      writersReleased:async()=>true,inspect:async()=>({running:local.running,instance:'test',executable:'test'}),reopen:async()=>{local.running=true}},
       makeClient:()=>({alive:true,start:async()=>{},async close(){this.alive=false}}),
       verify:async()=>({userId:'test',accountId:'same',sessionId:'test'}),
       platforms:{busy:()=>false,close:async()=>{},async request(path,data){

@@ -7,7 +7,7 @@ test('Web notification scope and pending work follow checked account and control
   let account={userId:'user',accountId:'account',sessionId:'session'}
   let checked=0,allowed=true,pause,requests=[]
   const owner=createOwnerMode({
-    host:{platform:'win32',inspect:async()=>({running:false,executable:'fixture'})},
+    host:{platform:'win32',writersReleased:async()=>true,inspect:async()=>({running:false,executable:'fixture'})},
     makeClient:()=>({alive:true,start:async()=>{},async close(){this.alive=false}}),
     verify:async()=>{checked++;await pause;return account},
     makeSession:()=>({active:new Map(),list:async()=>({threads:[]}),dispose(){},

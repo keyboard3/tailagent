@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, writeFile, appendFile, realpath, rm } from 'node:fs/pro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import { checkDesktopIdle } from '../src/owner-idle.mjs';
+import { checkDesktopIdle, recheckMacIdle } from '../src/owner-idle.mjs';
 import { startHandoff } from '../src/owner-handoff.mjs';
 import { pairLocks, checkGuardianInit } from '../src/mac-idle-evidence.mjs';
 
@@ -88,10 +88,14 @@ async function fixture(t) {
   const f={home,root,archive,path,history,goals,queue,state,missing,scans:0,quits:0,owner:22,running:true};
   const instance='501:888:1780000000';
   const host={platform:'darwin',owners:async key=>f.none?[]:[key===daemon?f.owner:11],
+    writersReleased:async()=>true,
     writerScope:async()=>({serverPid:11,daemonPid:22,serverStart:f.start??'first'}),
     inspect:async()=>({running:f.running,instance}),
-    requestQuit:async()=>{f.quits++;f.running=false},
-  };
+    requestQuit:async info=>{
+      await f.beforeQuit?.();
+      if(!await recheckMacIdle({home,instance,host,...info}))return {requested:false};
+      f.quits++;f.running=false;return {requested:true};
+    }};
   const client={alive:true,request:async method=>{
     assert.equal(method,'accountSession/list');
     if(++f.scans===2)await f.during?.();
@@ -102,27 +106,27 @@ async function fixture(t) {
   f.check=()=>checkDesktopIdle({client,account,host,home,instance});
   f.simulate=async()=>{
     let activated=0;
-    const job=startHandoff({host,probe:async(_,run)=>run(client,account),home,principal:{recheck:async()=>{await f.beforeActivate?.();return true}},
-      checkReady(){},activate(){activated++},wait:async()=>{if(f.running)throw Error('blocked')}});
+    const job=startHandoff({host,probe:async(_,run)=>run(client,account),home,
+      principal:{recheck:async()=>{await f.beforeActivate?.();return true}},
+      checkReady(){},activate(){activated++},idle:args=>checkDesktopIdle({...args,home}),wait:async()=>{if(f.running)throw Error('blocked')}});
     await job.done;
     return {activated,quits:f.quits};
   };
   return f;
 }
 
-test('simulated Mac handoff activates after verified idle without quitting Desktop',async t=>{
+test('simulated Mac handoff reaches only the fake quit after verified completion',async t=>{
   const f=await fixture(t);
-  assert.deepEqual(await f.simulate(),{activated:1,quits:0});
-  assert.equal(f.running,true);
+  assert.deepEqual(await f.simulate(),{activated:1,quits:1});
 });
-test('an admitted turn blocks activation, completion permits it on a new check',async t=>{
+test('an admitted turn blocks Quit, completion permits it on a new check',async t=>{
   const f=await fixture(t);
   f.history.exec("UPDATE thread_turns SET status='inProgress'");
   assert.deepEqual(await f.simulate(),{activated:0,quits:0});
   f.history.exec("UPDATE thread_turns SET status='completed'");
-  assert.deepEqual(await f.simulate(),{activated:1,quits:0});
+  assert.deepEqual(await f.simulate(),{activated:1,quits:1});
 });
-test('new work during observation blocks activation',async t=>{
+test('new work during observation never reaches the quit action',async t=>{
   const f=await fixture(t);
   f.during=()=>appendFile(f.path,line(event('task_started')));
   assert.deepEqual(await f.simulate(),{activated:0,quits:0});
@@ -142,9 +146,9 @@ for(const [label,change] of Object.entries({
   'another terminal turn':f=>appendFile(f.path,line(event('task_complete',{turn_id:'other'}))),
   'activity with no index':f=>f.history.prepare('INSERT INTO thread_items VALUES (?)').run(f.missing),
   'restarted helper':f=>{f.during=()=>{f.start='later'}},
-  'an old lock reopening after the second sample':f=>{f.none=true;f.beforeActivate=()=>{f.none=false}},
-  'daemon lock becoming a desktop lock':f=>{f.beforeActivate=()=>{f.owner=11}},
-  'late queue entry':f=>{f.beforeActivate=()=>f.queue.prepare('INSERT INTO queued_items VALUES (?)').run(child)},
+  'an old lock reopening after the second sample':f=>{f.none=true;f.beforeQuit=()=>{f.none=false}},
+  'daemon lock becoming a desktop lock':f=>{f.beforeQuit=()=>{f.owner=11}},
+  'late queue entry':f=>{f.beforeQuit=()=>f.queue.prepare('INSERT INTO queued_items VALUES (?)').run(child)},
 }))test('keeps the Mac running on '+label,async t=>{
   const f=await fixture(t);await change(f);
   assert.deepEqual(await f.simulate(),{activated:0,quits:0});

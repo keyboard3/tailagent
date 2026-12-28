@@ -10,6 +10,7 @@ async function fixture({platform='win32',hostReopen,gateway={},session={},timeou
   const state={running:false,opened:0}
   const host={
     platform,
+    writersReleased:async()=>true,
     inspect:async()=>({running:state.running,instance:state.running?'desktop':null,executable:'official'}),
     owners:async()=>[],
     async reopen(){
@@ -76,7 +77,7 @@ test('release keeps desktop ownership on timeout or verified account change',asy
   assert.equal(changed.desktopScope,undefined)
 })
 
-test('release leaves a stopped desktop closed even for older browsers',async()=>{
+test('failed reopen preserves desktop ownership and does not report readiness',async()=>{
   const f=await fixture({
     timeoutMs:30,
     async hostReopen(){throw new Error('launch unavailable')},
@@ -86,9 +87,24 @@ test('release leaves a stopped desktop closed even for older browsers',async()=>
   const result=await f.transition('/release',{reopen:true})
   assert.equal(result.mode,'desktop')
   assert.equal(result.ready,false)
-  assert.equal(f.state.opened,0)
+  assert.equal(f.state.opened,1)
   assert.equal(f.owner.mode,'desktop')
   assert.doesNotThrow(()=>f.owner.legacy({method:'GET',url:'/api/scope'}))
+})
+
+test('release reopens a stopped desktop and waits for the matching account and list',async()=>{
+  let reads=0
+  const f=await fixture({gateway:{async ownerDesktopReady(sameAccount){
+    assert.equal(sameAccount(account),true)
+    reads++
+    return {ready:true,desktopScope:'scope'}
+  }}})
+  f.state.running=false
+  const result=await f.transition('/release',{reopen:true})
+  assert.deepEqual(result,{mode:'desktop',ready:true,sameAccount:true,desktopScope:'scope'})
+  assert.equal(f.state.opened,1)
+  assert.equal(f.state.running,true)
+  assert.equal(reads,1)
 })
 
 test('Mac release checks the current installation, account and list without a Windows scope',async()=>{

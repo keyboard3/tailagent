@@ -36,7 +36,7 @@ test('replacing and crashing the Web process preserves owner, pending write and 
   const live=createOwnerLive();
   const active=new Map([[thread,'active-turn']]);
   const owner=createOwnerMode({
-    host:{platform:'win32',inspect:async()=>({running:false,executable:'fake'}),owners:async()=>[]},
+    host:{platform:'win32',writersReleased:async()=>true,inspect:async()=>({running:false,executable:'fake'}),owners:async()=>[]},
     verify:async()=>({userId:'test-user',accountId:'test-account',sessionId:'test-session'}),
     makeClient:()=>{
       clients++;

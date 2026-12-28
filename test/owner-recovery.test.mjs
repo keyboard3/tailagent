@@ -19,7 +19,7 @@ async function fixture(t){
     const owner=createOwnerMode({
       currentAccountOnly,
       recovery:store,
-      host:{platform:'win32',inspect:async()=>({running:f.running,executable:'app',instance:f.instance})},
+      host:{platform:'win32',writersReleased:async()=>true,inspect:async()=>({running:f.running,executable:'app',instance:f.instance})},
       gateway:{ownerThreadDesktop(){throw Error('no automatic open')}},
       verify:async()=>f.account,
       makeClient:()=>({alive:true,async start(){f.launches++},async close(){this.alive=false;f.closed++}}),

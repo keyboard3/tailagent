@@ -16,10 +16,10 @@ Self-host TailAgent on Windows or macOS and connect your phone’s browser over 
 
 ## Follow a task from your phone
 
-1. **Take control.** Select **接管电脑** in the sidebar and wait for active work to finish. Under Web control you can start threads, choose a model, steer a run or interrupt it. Threads still held by the desktop app stay there. [How handoff works](docs/guide.md#codex-handoff)
+1. **Take control.** Select **接管电脑** in the sidebar. TailAgent checks that tasks are idle and requests a normal desktop shutdown. Web control starts only after the app exits and session write locks clear. Under Web control you can start threads, choose a model, steer a run or interrupt it. [How handoff works](docs/guide.md#codex-handoff)
 2. **Respond to requests.** Tap the bottom-left button to open **会话与进度** (inbox). Questions and approvals from authorized hosts come first. Tap a request marked **手机可处理** to open it without submitting a response. [Notifications](docs/guide.md#windows-and-mac-notifications) are optional.
 3. **Review the result.** Select **完成后验收** when sending a task. Once it finishes successfully, open **待验收** to inspect the final reply, recorded edits and available checks. Choose **确认完成** to accept or **退回修改** to send feedback. Reading the reply leaves the decision pending. [Review limits](docs/guide.md#review-results)
-4. **Return to your desk.** When work finishes, select **全部交还电脑** and confirm to end Web control for all browsers. On Windows you can also [hand back a single thread](docs/guide.md#hand-one-thread-back-to-windows).
+4. **Return to your desk.** When work finishes, select **全部交还电脑** and confirm to end Web control for all browsers. If the desktop app is not running, TailAgent tries to reopen it. Start it manually if that fails. On Windows you can also [hand back a single thread](docs/guide.md#hand-one-thread-back-to-windows).
 
 ## Quick start
 

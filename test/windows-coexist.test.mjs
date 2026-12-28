@@ -1,10 +1,14 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 import {createWindowsBrowser} from '../src/windows-browser.mjs';
 import {createOwnerMode} from '../src/owner-mode.mjs';
-import {createOwnerSession} from '../src/owner-session.mjs';
+import {createOwnerSession,accountKey} from '../src/owner-session.mjs';
+import {ownerRecovery} from '../src/owner-recovery.mjs';
 
 function fixture() {
   const id=randomUUID(),other=randomUUID(),clientId=randomUUID();
@@ -81,26 +85,28 @@ test('handoff preflight checks Desktop thread visibility without requiring Web t
   assert.deepEqual(s.writes,[]);
 });
 
-test('Web takeover keeps an existing Desktop writer and queues the first direct text exactly once',async t=>{
+test('Windows maintenance restore preserves a recorded Desktop writer and queues direct text exactly once',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'windows-coexist-recovery-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
   const s=fixture();
   s.loaded=true;
+  const account={userId:'user',accountId:'work',sessionId:'login'};
+  const recovery=ownerRecovery({file:join(root,'state.json'),device:'test-host'});
+  recovery.save(accountKey(account),undefined,[s.id]);
   const ctx={local:true,setTicket(value){this.token=value}};
   const host={platform:'win32',inspect:async()=>({running:true,instance:'original',executable:'mock'}),
     owners:async()=>[42]};
-  const owner=createOwnerMode({host,gateway:s.browser,receipts:async()=>true,
-    handoff:{idle:async()=>({idle:true})},
-    verify:async()=>({userId:'user',accountId:'work',sessionId:'login'}),
+  const owner=createOwnerMode({host,gateway:s.browser,recovery,receipts:async()=>true,
+    verify:async()=>account,
     makeClient:()=>({pid:7,alive:true,async start(){},async close(){this.alive=false},
       async request(method,params){
         if(method==='thread/goal/get')return {goal:null};
         return s.client.request(method,params);
       }}),
     makeSession:options=>createOwnerSession({...options,lookup:async()=>[s.row]})});
-  t.after(async()=>{s.queue=[];await owner.close()});
+  t.after(async()=>{s.queue=[];await owner.close({maintenance:true})});
   const status=()=>owner.request('/status',undefined,ctx);
-  await owner.request('/claim',{generation:(await status()).generation},ctx);
-  await owner.request('/take',{automatic:true,generation:(await status()).generation},ctx);
-  for(let i=0;i<50&&owner.mode==='waiting';i++)await setImmediate();
+  assert.equal(await owner.restore(),true);
   assert.equal(owner.mode,'phone');
   ctx.generation=(await status()).generation;
   const route='/threads/'+s.id;

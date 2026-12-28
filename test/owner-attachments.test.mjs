@@ -227,7 +227,7 @@ test('owner mode rechecks remote principal after saving and rejects a stale gene
   let valid=true
   const ctx={principal:{key:'owner',recheck:async()=>valid},setTicket(token){this.token=token}}
   const owner=createOwnerMode({
-    host:{...options.host,inspect:async()=>({running:false,executable:'mock'})},
+    host:{...options.host,writersReleased:async()=>true,inspect:async()=>({running:false,executable:'mock'})},
     makeClient:()=>({...options.client,start:async()=>{}}),
     makeSession:()=>{
       const session=createOwnerSession(options)

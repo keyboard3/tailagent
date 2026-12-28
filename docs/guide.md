@@ -24,9 +24,9 @@ Windows starts Serve in the foreground. Port 10443 must be free and no other rou
 
 ## Codex handoff
 
-1. In the sidebar, select **接管电脑** from the host's loopback page or a verified Tailscale browser on the same account. TailAgent waits for active tasks to finish and verifies the session is idle before starting Web control. The desktop app stays open, and sessions still owned by Desktop are not transferred automatically. If the handoff stalls, check **查看交接** and leave the write locks intact.
+1. In the sidebar, select **接管电脑** from the host's loopback page or a verified Tailscale browser on the same account. TailAgent verifies that tasks are idle and requests a normal desktop shutdown. Web control starts only after the app exits and session write locks clear. If the handoff stalls, check **查看交接** and leave the write locks intact.
 2. In **Web 主控** (Web control), direct browsers share the workspace and read status. Running threads appear above unread replies, then pinned threads. A reply is marked read when it comes into view. Drafts stay in each browser.
-3. Wait for work to finish, then select **全部交还电脑** and confirm. This ends Web control for all browsers. The desktop app stays open if running and stays closed otherwise. Handback or restart clears shared read status.
+3. Wait for work to finish, then select **全部交还电脑** and confirm. This ends Web control for all browsers. TailAgent reopens the desktop app if needed. If it fails to launch, open it manually. Handback or restart clears shared read status.
 
 ### Hand one thread back to Windows
 

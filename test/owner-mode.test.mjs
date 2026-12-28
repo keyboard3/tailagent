@@ -6,12 +6,12 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 
 function fixture(platform='win32',currentAccountOnly){
-  const f={running:true,reopened:0,account:{userId:'a',accountId:'b',sessionId:'c'}}
+  const f={running:true,reopened:0,quitRequests:0,events:[],account:{userId:'a',accountId:'b',sessionId:'c'}}
   const desktop={local:true},phone={local:false,principal:{key:'owner',recheck:async()=>true},setTicket(v){this.token=v}}
   const owner=createOwnerMode({
     currentAccountOnly,
-    host:{platform,inspect:async()=>({running:f.running,executable:'fake'}),
-      requestQuit:async()=>({reason:'wait'}),owners:async()=>[],reopen:async()=>{f.reopened++}},
+    host:{platform,inspect:async()=>({running:f.running,executable:'fake'}),writersReleased:async()=>true,
+      requestQuit:async()=>{f.events.push('quit');f.quitRequests++;f.running=false;return {requested:true}},owners:async()=>[],reopen:async()=>{f.reopened++}},
     gateway:{checkHandoff(){if(f.pending)throw Error('pending')},ownerIdentity:async()=>f.account},
     verify:async()=>f.account,
     makeClient:opts=>f.client={alive:true,start:async()=>{},async close(){this.alive=false;opts.onExit()}},
@@ -100,7 +100,7 @@ for(const platform of ['win32','darwin'])test(platform+' handoff blocks old writ
   assert.equal(f.client.alive,true)
   f.active=false
   await f.post('/release',{reopen:true})
-  assert.equal(f.reopened,0)
+  assert.equal(f.reopened,1)
   assert.equal(f.client.alive,false)
   assert.equal(f.owner.mode,'desktop')
   f.account={...f.account,userId:'other'}
@@ -110,7 +110,31 @@ for(const platform of ['win32','darwin'])test(platform+' handoff blocks old writ
   await f.post('/take')
   assert.equal(f.owner.mode,'phone')
   await f.post('/release',{},f.desktop)
-  assert.equal(f.reopened,0)
+  assert.equal(f.reopened,2)
+})
+
+test('automatic takeover requests a normal Desktop exit before starting Web ownership',async()=>{
+  const f={running:true,reopened:0,quitRequests:0,events:[],account:{userId:'a',accountId:'b',sessionId:'c'}}
+  f.phone={local:false,principal:{key:'owner',recheck:async()=>{f.events.push('identity');return true}},setTicket(v){this.token=v}}
+  // Stub the idle evidence boundary; this test covers transition ordering only.
+  f.owner = createOwnerMode({
+    host:{platform:'darwin',inspect:async()=>({running:f.running,instance:'desktop',executable:'fake'}),writersReleased:async()=>true,
+      requestQuit:async()=>{f.events.push('quit');f.quitRequests++;f.running=false;return {requested:true}},owners:async()=>[],reopen:async()=>{f.reopened++}},
+    gateway:{checkHandoff(){f.events.push('ready');},ownerIdentity:async()=>f.account},verify:async()=>f.account,
+    handoff:{idle:async()=>{f.events.push('idle');return {idle:true}},wait:async()=>{}},
+    makeClient:opts=>f.client={alive:true,start:async()=>{f.events.push('client-start')},async close(){this.alive=false;opts.onExit?.()}},
+    makeSession:()=>({loaded:new Set(),active:new Map(),list:async()=>['ok'],dispose(){},canRelease:async()=>{}}),
+    platforms:{busy:()=>false,close:async()=>{},request:async()=>({})}
+  })
+  const status=()=>f.owner.request('/status',undefined,f.phone)
+  const post=async(path,body={})=>f.owner.request(path,{generation:(await status()).generation,...body},f.phone)
+  await post('/claim')
+  await post('/take',{automatic:true})
+  for(let n=0;n<100&&(await status()).mode!=='phone';n++)await new Promise(r=>setTimeout(r,5))
+  assert.equal(f.quitRequests,1,JSON.stringify({status:await status(),events:f.events}))
+  assert.equal((await status()).mode,'phone')
+  assert.equal(f.client.alive,true)
+  await f.owner.close()
 })
 
 test('direct browsers share a phone workspace and a single writer, without acquiring a ticket',async()=>{

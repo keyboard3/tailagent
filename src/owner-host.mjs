@@ -5,7 +5,7 @@ import { userInfo } from 'node:os';
 import { posix, win32 } from 'node:path';
 import { promisify } from 'node:util';
 import { macWriterScope } from './mac-writer-scope.mjs';
-import { recheckMacIdle } from './owner-idle.mjs';
+import { recheckMacIdle, writersReleased } from './owner-idle.mjs';
 import { queryWindowsLock } from './windows-lock.mjs';
 import { checkWorker } from './windows-check-worker.mjs';
 import {
@@ -320,5 +320,6 @@ export function createOwnerHost({
     if (platform === 'win32' && process.platform === 'win32' && await desktopPresent({}) === false) return false;
     return (await inspect()).running;
   }
-  return { platform, inspect, running, owners, reopen, requestQuit, writerScope: macWriterScope };
+  return { platform, inspect, running, owners, reopen, requestQuit, writerScope: macWriterScope,
+    writersReleased: () => writersReleased(checkedUser().homedir, owners) };
 }
