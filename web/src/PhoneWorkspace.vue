@@ -2,11 +2,12 @@
 import { editsAt } from './thread'
 import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import PlatformMenu from './PlatformMenu.vue'
+import WorkspaceHeading from './WorkspaceHeading.vue'
 import { useProjectPreview } from './projectPreview'
 import { composerKeys, useSlowSend } from './composer'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
-  Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, Globe, History, LoaderCircle, Menu,
+  Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, History, LoaderCircle, Menu,
   MessageSquare, Monitor, RefreshCw, Square, X,
 } from 'lucide-vue-next'
 import { suggestionFor } from './suggestion'
@@ -1272,11 +1273,8 @@ onBeforeUnmount(() => {
           aria-controls="phone-navigation" :aria-expanded="drawerOpen" @click="toggleDrawer">
           <X v-if="drawerOpen" :size="21" /><Menu v-else :size="21" />
         </button>
-        <div class="phone-heading">
-          <div class="phone-owner"><Globe :size="15" aria-hidden="true" />{{ detail?.fullAccess ? '完整访问' : 'Web 主控' }}<span class="phone-host">· {{ host }}</span></div>
-          <h1 v-if="!selectedId">{{ creating ? '新建会话' : '会话工作区' }}</h1>
-          <h1 v-else-if="selected && !isNarrow" :title="titleOf(selected)">{{ titleOf(selected) }}</h1>
-        </div>
+        <WorkspaceHeading web :full-access="detail?.fullAccess" :context="host"
+          :title="selected ? titleOf(selected) : !selectedId ? (creating ? '新建会话' : '会话工作区') : undefined" />
         <template v-if="selectedId && (!isNarrow || !drawerOpen)">
           <button v-if="liveRequests.length" class="phone-request-link" type="button" @click="showRequests">
             {{ liveRequests.length }} 项待处理
@@ -1301,7 +1299,7 @@ onBeforeUnmount(() => {
     <button v-if="drawerOpen" type="button" class="phone-scrim" aria-label="关闭会话列表" @click="closeDrawer"></button>
     <aside id="phone-navigation" class="phone-navigation" :class="{ 'is-open': drawerOpen }" aria-label="最近会话">
       <div class="phone-navigation-top">
-        <div class="phone-navigation-title">
+        <div class="phone-navigation-title workspace-nav-title">
           <h2 ref="navigationTitle" tabindex="-1">会话</h2>
           <button class="phone-icon" type="button" aria-label="刷新会话" title="刷新会话"
             :disabled="checking || !!action" @click="checkSync"><RefreshCw :size="17" /></button>
@@ -1563,7 +1561,7 @@ onBeforeUnmount(() => {
                 :disabled="hasMacVerificationTemplate" @click="appendMacVerificationTemplate">Mac 验证模板</button>
               <span id="mac-verification-template-help">仅填入草稿，由主模型决定是否调用</span>
             </div>
-            <form class="phone-composer" @submit.prevent="send">
+            <form class="phone-composer workspace-composer" @submit.prevent="send">
               <label v-if="detail?.reviewSupported && !desktop && !activeId && (hasContent || needsReview)" class="phone-review-option">
                 <input v-model="needsReview" type="checkbox" :disabled="!settingsAllowed" />完成后验收
               </label>

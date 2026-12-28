@@ -3,7 +3,7 @@
   --phone-alert: #85540f;
   --phone-alert-bg: #fbf5e9;
   display: grid;
-  grid-template: auto minmax(0, 1fr) / clamp(244px, 22vw, 292px) minmax(0, 1fr);
+  grid-template: auto minmax(0, 1fr) / var(--workspace-sidebar) minmax(0, 1fr);
   height: 100vh;
   height: var(--phone-height, 100dvh);
   overflow: hidden;
@@ -30,10 +30,7 @@
   background: var(--base);
 }
 
-.phone-heading { min-width: 0; flex: 1; overflow: hidden; }
-.phone-owner { white-space: nowrap; display: flex; align-items: center; gap: 6px; color: var(--green); font-size: 12px; }
-.phone-heading h1 { margin: 2px 0 0; font-size: clamp(16px, 3.3vw, 19px); line-height: 1.3; }
-.phone-heading h1, .phone-host, .phone-thread-copy > *, .phone-previous small {
+.phone-thread-copy > *, .phone-previous small {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -78,9 +75,8 @@
   background: var(--surface);
   border-inline-end: 1px solid var(--line);
 }
-.phone-navigation-top { padding: 12px 13px 8px; }
-.phone-navigation-title { display: flex; align-items: center; justify-content: space-between; padding-inline-start: 3px; }
-.phone-navigation-title h2 { margin: 0; font-size: 15px; }
+.phone-navigation-top { padding: 0 12px 8px; }
+.phone-navigation-title { margin-inline: -12px; }
 .phone-search {
   display: flex;
   align-items: center;
@@ -124,7 +120,6 @@
 .phone-unread { width: 8px; height: 8px; margin-inline: 4px; border-radius: 50%; background: currentColor; }
 .phone-thread[aria-current] { border-color: transparent; background: var(--control-active); color: var(--ink); }
 .phone-thread-copy { flex: 1; }
-.phone-thread-copy strong { color: var(--ink); font-size: 14px; font-weight: 520; }
 .phone-thread time { flex: none; }
 .phone-list-note { margin: 8px; color: var(--phone-muted); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 
@@ -141,7 +136,6 @@
 .phone-request-link { padding-inline: 6px; color: var(--phone-alert); font-size: 12px; }
 .phone-timeline { overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
 .phone-timeline:focus-visible { outline-offset: -2px; }
-.phone-transcript, .phone-composer-wrap { width: min(100%, 776px); margin-inline: auto; }
 .phone-transcript { padding: 23px 25px 30px; }
 .phone-empty {
   grid-row: 2;
@@ -233,7 +227,7 @@
 .phone-primary:hover:not(:disabled), .phone-send:hover:not(:disabled) { filter: brightness(.91); }
 
 .phone-composer-region { z-index: 1; background: var(--base); }
-.phone-composer-wrap { position: relative; padding: 8px 16px max(12px, env(safe-area-inset-bottom)); }
+.phone-composer-wrap { position: relative; }
 .phone-latest {
   display: inline-flex; align-items: center; justify-content: center; flex: none; gap: 3px;
   min-height: 36px; background: transparent; border: 0; color: var(--green); font-size: 12px;
@@ -266,14 +260,6 @@
 .phone-thread-desktop { padding: 5px 8px 5px 12px; margin-bottom: 6px; min-height: 42px; font-size: 13px; line-height: 1.45; }
 .phone-thread-desktop span { flex: 1; overflow-wrap: anywhere; }
 .phone-thread-desktop button { flex: none; color: var(--green); }
-.phone-composer {
-  padding: 6px 8px 7px;
-  border: 1px solid var(--edge);
-  border-radius: 22px;
-  background: var(--raised);
-  box-shadow: var(--lift);
-}
-.phone-composer:focus-within { border-color: var(--subtle); }
 .phone-review-option {
   display: flex; align-items: center; gap: 7px; grid-column: 1 / -1; width: fit-content;
   font-size: 13px; color: var(--muted); min-height: 32px; padding: 0 7px; cursor: pointer;
@@ -306,10 +292,8 @@
 
 .phone-top { grid-column: 1 / -1; min-width: 0; z-index: 3; background: var(--base); }
 .phone-thread-list { min-height: 0; flex: 1; padding-bottom: 12px; }
-.phone-group h3 { color: var(--phone-muted); margin: 12px 10px 5px; font-size: 12px; font-weight: 550; }
-.phone-group + .phone-group { border-top: 1px solid var(--line); margin-top: 12px; }
 .phone-row { display: flex; align-items: center; gap: 2px; }
-.phone-row .phone-thread { min-width: 0; flex: 1; padding-inline: 8px 4px; }
+.phone-row .phone-thread { min-width: 0; flex: 1; }
 .phone-row .pin-button { width: 36px; height: 42px; flex: none; }
 .phone-row .pin-button.is-pinned { color: var(--green); }
 .phone-answer-option input { appearance: none; border: 1px solid var(--phone-muted); border-radius: 50%; margin: 3px 0; }
@@ -359,18 +343,15 @@
   .phone-navigation.is-open { display: flex; }
   .phone-latest { min-width: 40px; min-height: 44px; }
   .phone-latest span { display: none; }
-  .phone-host { display: none; }
   .phone-header .phone-release { min-height: 40px; }
   .phone-header:has(.phone-request-link) .phone-sync-label { display: none; }
   .phone-transcript { padding: 17px max(15px, env(safe-area-inset-right)) 22px max(15px, env(safe-area-inset-left)); }
-  .phone-composer-wrap { padding-inline: max(11px, env(safe-area-inset-left)) max(11px, env(safe-area-inset-right)); }
 }
 
 @media (max-width: 480px) {
   .phone-header .phone-sync-label, .phone-header .phone-release span { display: none; }
   .phone-header .phone-release { width: 40px; padding: 0; border-color: transparent; background: transparent; }
   .phone-sync { min-width: 40px; }
-  .phone-owner svg { display: none; }
   .phone-header { gap: 3px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -414,12 +395,7 @@
   .phone-navigation { grid-area: 1 / 1 / -1 / 2; }
   .phone-top { grid-area: 1 / 2; }
   .phone-main { grid-area: 2 / 2; }
-  .phone-heading { display: flex; align-items: center; gap: 12px; }
-  .phone-heading h1 { order: -1; font-size: 15px; font-weight: 600; margin: 0; }
-  .phone-owner { color: var(--muted); flex-shrink: 0; }
-  .phone-header { gap: 6px; border-bottom-color: transparent; }
   .phone-header .phone-release { min-height: 34px; border-radius: 18px; }
-  .phone-navigation-top { padding-top: 5px; }
   .phone-row:has(.phone-thread[aria-current]) { background: var(--control-active); border-radius: 9px; }
   .phone-row .phone-thread[aria-current] { background: transparent; }
   .phone-transcript { padding-block: 16px 8px; }

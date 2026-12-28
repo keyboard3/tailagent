@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { editsAt } from './thread'
 import PlatformMenu from './PlatformMenu.vue'
+import WorkspaceHeading from './WorkspaceHeading.vue'
 import { useProjectPreview } from './projectPreview'
 import { composerKeys, useSlowSend } from './composer'
 import QuickSwitch from './QuickSwitch.vue'
@@ -1784,16 +1785,16 @@ onBeforeUnmount(() => {
     <div v-if="drawerOpen" class="drawer-backdrop" aria-hidden="true" @click="closeDrawer()"></div>
     <aside id="thread-navigation" ref="sidebar" class="sidebar" aria-label="会话导航"
       :role="drawerOpen ? 'dialog' : undefined" :aria-modal="drawerOpen || undefined">
-      <header class="sidebar-header">
+      <header class="sidebar-header workspace-nav-title">
         <button v-show="!drawerOpen" ref="mobileMenu" class="icon-button mobile-menu" :class="{ 'has-unread': unreadThreads.length }"
           type="button" :aria-label="unreadThreads.length ? '打开会话侧栏，有未读回复' : '打开会话侧栏'"
           aria-controls="thread-navigation" :aria-expanded="drawerOpen" @click="openDrawer">
           <Menu :size="21" /><span v-if="unreadThreads.length" class="unread-dot" aria-hidden="true"></span>
         </button>
-        <div class="brand">
-          <img src="/mark.svg" width="36" height="36" alt="" />
-          <div><strong>TailAgent</strong><span role="status">{{ handoffLoading ? '正在恢复电脑会话' : cachedList ? (listBusy ? '正在更新最近会话' : '上次同步的会话') : scope ? 'Windows · 个人自托管' : '个人自托管' }}</span></div>
-        </div>
+        <h2>{{ tasksOpen ? '任务中心' : '会话' }}</h2>
+        <button v-show="!tasksOpen" class="icon-button refresh-list" type="button" aria-label="刷新会话" title="刷新会话" :disabled="listBusy" @click="loadThreads(); if (!scope) loadProjects()">
+          <RefreshCw :size="17" :class="{ spinning: listLoading && firstListReady && !loadingMore && !cachedList }" />
+        </button>
         <button v-if="drawerOpen" ref="drawerClose" class="icon-button drawer-close" type="button" aria-label="关闭侧栏" @click="closeDrawer()">
           <X :size="21" />
         </button>
@@ -1802,18 +1803,16 @@ onBeforeUnmount(() => {
         </button>
       </header>
 
+      <p v-if="handoffLoading || cachedList" class="inline-feedback" role="status">{{ handoffLoading ? '正在恢复电脑会话' : listBusy ? '正在更新最近会话' : '上次同步的会话' }}</p>
       <PlatformMenu :disabled="!!attachmentDrafts.size || controlling" />
-      <OwnerSwitch :thread="selected?.id" />
       <OwnerSwitch action="new" />
+      <OwnerSwitch :thread="selected?.id" />
       <div class="sidebar-mode" role="group" aria-label="侧栏页面">
         <button class="text-button" type="button" :aria-pressed="!tasksOpen" @click="tasksOpen = false">
           <List :size="16" aria-hidden="true" /> 会话
         </button>
         <button class="text-button" type="button" data-testid="task-center-toggle" :aria-pressed="tasksOpen" @click="tasksOpen = true">
           <ListChecks :size="16" aria-hidden="true" /> 任务中心
-        </button>
-        <button v-show="!tasksOpen" class="icon-button refresh-list" type="button" aria-label="刷新会话" :disabled="listBusy" @click="loadThreads(); if (!scope) loadProjects()">
-          <RefreshCw :size="17" :class="{ spinning: listLoading && firstListReady && !loadingMore && !cachedList }" />
         </button>
       </div>
       <TaskCenter v-show="tasksOpen" :poll-interval="scope ? 90_000 : 20_000" :active="taskCenterVisible" :selected-id="selected?.id" :unread-ids="unreadThreadIds"
@@ -1954,9 +1953,7 @@ onBeforeUnmount(() => {
             <Menu :size="19" /><span v-if="unreadThreads.length" class="unread-dot" aria-hidden="true"></span>
           </button>
           <button v-if="!sidebarOpen" class="icon-button desktop-control" type="button" aria-label="展开侧栏" @click="sidebarOpen = true"><PanelLeftOpen :size="20" /></button>
-          <div class="conversation-heading">
-            <div class="breadcrumb" :title="selected.project"><Folder :size="13" /> <span>{{ selected.project || '未分配项目' }}</span></div>
-          </div>
+          <WorkspaceHeading class="conversation-heading" :title="titleOf(selected)" :context="selected.project || '未分配项目'" />
           <RenameThread v-if="!selected.sharedPin" :key="selected.id" :thread="selected" :save="renameThread" />
           <PinButton :thread="selected" :busy="pinBusy" :waiting="pinBusy && pinActionId === selected.id" @toggle="togglePin" />
           <button class="status-button" type="button" :aria-label="statusLabel + '，重新检查连接'" @click="recover">
@@ -2102,6 +2099,7 @@ onBeforeUnmount(() => {
             <p v-if="attachmentError" class="composer-notice send-error" role="alert">{{ attachmentError }}</p>
             <p v-if="preparing" class="composer-notice" role="status">正在准备附件…</p>
             <p v-else-if="attachments.some(attachment => attachment.renamed)" class="composer-notice" role="status">部分文件名已调整为列表中的名称。</p>
+            <div class="workspace-composer">
             <form class="composer" @submit.prevent="send">
               <ul v-if="attachments.length" class="composer-attachments" aria-label="待发送附件">
                 <li v-for="attachment in attachments" :key="attachment.id" class="composer-attachment" :class="{ 'is-image': attachment.image }">
@@ -2161,13 +2159,14 @@ onBeforeUnmount(() => {
                 {{ draft || attachments.length ? '本地草稿' : writeAccess ? '桌面端处理' : '只读会话' }}
               </span>
             </div>
+            </div>
           </div>
         </footer>
       </template>
       <div v-else-if="openingTarget && !listError" class="empty-conversation" role="status">正在打开会话…</div>
       <div v-else class="empty-conversation">
         <button v-if="!sidebarOpen" class="icon-button desktop-control empty-toggle" type="button" aria-label="展开侧栏" @click="sidebarOpen = true"><PanelLeftOpen :size="20" /></button>
-        <img src="/mark.svg" width="56" height="56" alt="" />
+        <Monitor :size="28" aria-hidden="true" />
         <h2>{{ handoffLoading ? '正在恢复电脑会话' : '打开一段会话' }}</h2>
         <p v-if="handoffLoading" role="status">正在核对并打开刚才的会话…</p>
         <p v-else>在最近会话里选择一项，继续桌面端的工作。</p>

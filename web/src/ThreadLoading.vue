@@ -13,17 +13,14 @@ onBeforeUnmount(() => clearTimeout(timer))
   <div :class="shell ? 'workspace loading-workspace' : 'loading-content'" role="status" aria-live="polite">
     <div :class="shell ? 'sidebar' : 'loading-content'">
       <template v-if="shell">
-        <header class="sidebar-header" aria-hidden="true">
-          <div class="brand">
-            <img src="/mark.svg" width="37" height="37" alt="" />
-            <div><strong>TailAgent</strong><span>Windows · 个人自托管</span></div>
-          </div>
+        <header class="sidebar-header workspace-nav-title" aria-hidden="true">
+          <h2>会话</h2>
+          <span class="icon-button"><RefreshCw :size="17" /></span>
           <span class="icon-button"><Menu :size="21" /></span>
         </header>
         <div class="sidebar-mode" aria-hidden="true">
           <button class="text-button" disabled aria-pressed="true"><List :size="16" />会话</button>
           <button class="text-button" disabled><ListChecks :size="16" />任务中心</button>
-          <span class="icon-button refresh-list"><RefreshCw :size="17" /></span>
         </div>
       </template>
       <div :class="{ 'thread-list': shell }" class="placeholders">

@@ -17,8 +17,9 @@ defineProps<{ thread?:string; action?:'new'|'continue' }>()
   </button>
 </template>
 <style scoped>
-.owner-switch { display:flex; align-items:center; gap:8px; width:calc(100% - 32px); margin:-4px 16px 14px; min-height:44px; background:var(--raised); border:1px solid var(--line); color:var(--ink); border-radius:13px; padding:0 12px; font-size:13px; font-weight:550; }
+.owner-switch { display:flex; align-items:center; gap:10px; margin:0 12px 4px; min-height:43px; background:transparent; border:0; color:var(--ink); border-radius:9px; padding:0 12px; font-size:13px; font-weight:500; }
+.owner-switch:hover:not(:disabled) { background:var(--control-hover); }
 .owner-host { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .owner-action { display:flex; align-items:center; flex-shrink:0; gap:7px; margin-left:auto; color:var(--green); }
-.owner-new { color:var(--green); margin-bottom:10px; }
+.owner-new { font-size:14px; font-weight:550; }
 </style>
