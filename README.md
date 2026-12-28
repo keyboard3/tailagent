@@ -28,6 +28,8 @@ cd tailagent
 
 The server listens on [127.0.0.1:4327](http://127.0.0.1:4327/) on the host. For remote access, connect your devices to the same personal tailnet, enable MagicDNS and HTTPS, and check `tailscale serve status`. Make sure TCP 10443 is free and accessible only to your trusted devices. Leave unrelated routes intact.
 
+Once the server starts, open [Connect a phone](http://127.0.0.1:4327/#connect) on the host or select **切换平台 → 连接手机**. Enable the private route for your OS below, then [scan the QR code](#connect-a-phone).
+
 ### Windows
 
 Open the Microsoft Store version of Codex and sign in. Run TailAgent as the same user in the same interactive Windows session. Use the default Codex data directory on NTFS and a Node.js version with built-in SQLite and Zstandard support. The [Windows guide](WINDOWS.md) lists the tested desktop build. Use Node.js 22.22.0 to match the tested environment.
@@ -42,7 +44,7 @@ npm.cmd run doctor
 npm.cmd start
 ```
 
-Open [127.0.0.1:4327](http://127.0.0.1:4327/) locally. For remote access, stop the local process and run `npm.cmd start -- --tailscale`. Open the HTTPS address printed by Serve on port 10443 in a browser on the same tailnet. The route ends with the process. Windows uses the Store app's bundled app-server. Web Push is disabled on Windows.
+Open [127.0.0.1:4327](http://127.0.0.1:4327/) locally. For remote access, stop the local process and run `npm.cmd start -- --tailscale`. Open the HTTPS address printed by Serve on port 10443 in a browser on the same tailnet. The route ends with the process. Windows uses the Store app's bundled app-server. Windows and Mac hosts support optional Web Push.
 
 ### macOS
 
@@ -79,6 +81,14 @@ Open [127.0.0.1:4327](http://127.0.0.1:4327/). The diagnostic checks connectivit
 
 To remove only this route, run `tailscale serve --https=10443 off`. Stop the web process separately. The server listens on loopback even when Tailscale Serve is enabled.
 
+### Connect a phone
+
+1. Open [连接手机](http://127.0.0.1:4327/#connect) on the host. Checks leave Serve routes unchanged. If Windows fails to start with `--tailscale`, run `npm.cmd start` to diagnose the problem locally.
+2. Sign in to Tailscale on the phone with the same account and connect to the same tailnet. Once the host verifies the 10443 route and its own HTTPS home page, the browser generates a QR code locally. Scan it or copy the address, open it on your phone and select a thread. If the list is empty, create a thread on the desktop first.
+3. The QR code contains only the private home URL. It disappears after one minute, but the URL remains valid. Choose **重新检查** to check again. Codex status appears separately. Write access still depends on the thread.
+
+If the code is missing, follow the panel instructions to check MagicDNS, HTTPS certificates and `tailscale serve status`. If the host passes but the phone cannot connect, keep the host awake, check the phone's Tailscale connection and verify that your policy allows that phone to reach TCP 10443 on the host. Keep certificate checks enabled and Funnel off.
+
 ## Codex handoff
 
 1. In the sidebar, select **接管电脑** from the host's loopback page or a verified Tailscale browser on the same account. TailAgent waits for active tasks to finish and verifies the session is idle before starting Web control. The desktop app stays open, and sessions still owned by Desktop are not transferred automatically. If the handoff stalls, check **查看交接** and leave the write locks intact.
@@ -101,11 +111,25 @@ The picker includes existing `~/Developer`, `~/dev`, `~/work` and `~/projects` d
 
 Expand **代码变更** to inspect completed edits recorded by Codex for the current account. Large patches are truncated and labeled. Direct shell writes may be absent. Update both the web interface and backend for project management and previews.
 
+**[Ask a Mac to verify a change](docs/collaboration.md)**. From the private Windows page, grant control and put the Mac under Web control. Return to a Windows project thread and use **Mac 验证模板** to draft a Safari check. If the model invokes the tool, review the commit and task before selecting **允许本次协作**. Expand **Mac 协作** in the original thread to read the report. [View a simulated result](docs/assets/mac-verification.png).
+
 ## Local assistants (experimental)
 
 Open the sidebar and select the current platform to see available assistants. Direct pages connect to detected agents and list conversations automatically. Discovery never starts a conversation or sends a prompt. A view change keeps running tasks alive. Codex handoff controls stay independent. Each assistant uses its local settings and billing. New chats use separate private working folders. Drafts and reading positions are scoped per platform and session.
 
-On phones, the lower-left switcher shows up to four conversations. Recent visits in this tab take priority for 30 minutes.
+On phones, tap the lower-left switcher to open [会话与进度 (conversations and activity)](docs/assets/inbox.png). The orange badge counts each thread waiting for you once, even if it has several requests. Questions and approvals appear first, followed by reviews, running threads, unread replies and recent threads, including requests in the current conversation. Tap a row to return to the original thread on its host.
+
+Tap a request marked **手机可处理** to refresh the conversation and focus the original question or approval. Opening a card never submits a response. For **需在电脑处理** (desktop required) or **仅查看** (read-only), use a device with the required access. When approval is restricted to the browser that started a collaboration, other browsers with control can only decline it.
+
+If a request has expired, tap **核对请求** before acting on its replacement. If an acknowledgement is missing, this tab blocks repeat submissions while the same request is pending. **核对请求** refreshes the status without resending your response. Check the original conversation for the outcome.
+
+**[Review results](docs/assets/review.png)**. Under Codex web control, select **完成后验收** when creating a thread or sending a new turn. Once the turn finishes successfully with a visible final reply, open **待验收** in the inbox. Reading, reloading or changing devices leaves the decision pending. Failed or interrupted turns and turns without a visible final reply cannot be accepted.
+
+The review card links to the final reply, previews edits recorded by Codex and shows up to 12 recent test, build, type check or lint results. It uses recorded command status and exit codes. Edits outside the recorded changes and compound commands may be missing. Select **确认完成** to accept or **退回修改** to send feedback to the original thread. The revised turn will also need review. Feedback drafts stay separate from ordinary drafts. If the acknowledgement is missing, check the thread before trying again.
+
+Only the latest turn can be reviewed. Finish the review before starting another task, or use **退回修改** to keep tracking it. The host stores decisions by account, thread and turn. Read-only devices cannot act on reviews. Desktop control and other assistants are not yet supported.
+
+The inbox covers accessible threads. Codex under web control reports requests from the current turn. Desktop coverage depends on the runtime status the host reports. A waiting signal from the Hermes desktop gateway directs you to Hermes for confirmation. ACP connections do not infer pending requests. The panel flags offline authorized hosts and unavailable status feeds. Opening the inbox never grants control or approves requests.
 
 The **全部会话** overview uses cached lists. Loopback and verified same-account Tailscale browsers share connections. Connections started offline stay local. Once online, disconnect and refresh the platform to share it.
 
@@ -172,7 +196,7 @@ The desktop app runs queued tasks. A queue receipt confirms that the desktop rec
 - Browse ordinary, unarchived threads for the active account. Pin changes use the desktop grouping. Avoid changing the same pin on both devices at once.
 - Read Markdown, Mermaid diagrams and images. Scroll to hide navigation and the composer. Tap ordinary text to bring them back.
 - The app polls saved history and queues messages. The desktop app controls execution. Updates can lag. Token-by-token streaming is not guaranteed.
-- Foreground alerts check every eight seconds for the latest completed answer in each of the 24 most recently updated threads, looking back up to 12 turns and 24 hours. First use establishes a baseline. Read markers are specific to this browser. Optional notifications sync reply identifiers and read status with your Mac.
+- Foreground alerts check every eight seconds for the latest completed answer in each of the 24 most recently updated threads, looking back up to 12 turns and 24 hours. First use establishes a baseline. Read markers are specific to this browser. Optional notifications sync reply identifiers and read status with the host.
 - Drafts stay in the browser. Request IDs are retained under `.local/submissions/` to prevent duplicates. Check the desktop conversation before retrying an uncertain submission.
 - Use the desktop app for approvals, native question responses, stopping a run, steering an active turn and changing models. The model and reasoning effort shown on the phone are read-only.
 - Quiet automation results (`DONT_NOTIFY`) are hidden from the timeline and reply alerts. `NOTIFY` results appear as cards. If the first page is empty, the app checks up to six earlier pages. You can keep loading older history manually.
@@ -191,35 +215,47 @@ launchctl print "gui/$(id -u)/local.mobidesk-relay"
 
 This starts the service at login and restarts it after exit. To stop it for maintenance, run `launchctl bootout "gui/$(id -u)/local.mobidesk-relay"`. Move the plist out of LaunchAgents to disable automatic startup at future logins.
 
-## macOS home screen badges and Web Push
+## Windows and Mac notifications
 
-Notifications are off by default. Install the app on your phone over HTTPS. In the sidebar open **本地设置** (local settings), turn on notifications and allow the OS prompt. Disable them here to unsubscribe this device. Permission denied? Check the OS notification settings for the installed app.
+Notifications are off by default. Connect directly to the host over HTTPS and install the app on your phone’s home screen. In desktop mode, enable notifications in **本地设置** (local settings). Under web control, open **账号与用量** (account and usage) in the sidebar and enable inbox alerts. Allow the OS prompt. Enable each mode separately. After an account change or a Windows service restart, enable notifications again if prompted. Turning them off unsubscribes this device from the site.
 
 - On iOS 16.4 or later, use the installed Home Screen app and enable badges. Android launchers generally show a notification dot rather than a number. Dismissing the system notification may remove that dot independently of the in-app unread list.
-- While subscribed, your Mac checks the reply feed about every ten seconds. Keep the server running with internet access. Delivery depends on the browser push service. Opening a thread still requires access to the private network.
-- Notifications say “有新回复” (new reply). The encrypted payload includes identifiers, a completion timestamp and the unread thread count. No title, message body or attachment is sent. The browser provider handles delivery and can see routing and timing information. Set `MOBILE_PUSH_SUBJECT` to a valid HTTPS or mailto contact for your own deployment. The default VAPID contact is the public project issues URL.
-- Protect `.local/push/` on the Mac. It contains private signing keys, subscriptions and per-device reply state. Do not publish this directory. The worker does not cache conversation data or add offline access.
+- The subscribed host checks about every ten seconds. Web control deduplicates requests by their current-turn request ID. Desktop mode keeps reply alerts and sends one reminder per thread and type of uninterrupted wait. A new wait can trigger another reminder after the previous one clears. Requests that start and end between polls may be missed.
+- Inbox alerts show only that a question or approval is waiting. The payload contains a type and a random event ID. Opening an alert rechecks access and lists current Codex requests on that host. It never submits a response. Reply alerts say “有新回复” (new reply) and their encrypted payload contains identifiers, a completion time and the unread count. Neither type includes titles, message text, commands or attachments.
+- Keep the host running and online. Opening a notification requires private network access. The provider sees the delivery address, timing and VAPID contact. Set `MOBILE_PUSH_SUBJECT` to an HTTPS or mailto address to override the default project issues URL. Keep `.local/push/` private. It stores signing keys, subscriptions and deduplication state. Windows encrypts the file with current-user DPAPI. Mac uses private file permissions.
 
-Push is experimental. The provider receives the VAPID contact address. If the Mac is unreachable when you unsubscribe, it may retain the subscription record until expiry or a later delivery returns 404 or 410. Registration failed in a previous Android Edge test. The in-app unread list works independently.
+Push is experimental. If the host is unreachable during unsubscribe, the record may remain until expiry or a later 404 or 410 response. Registration failed in an earlier Android Edge test. The in-app inbox remains available without notifications.
 
 ## Roadmap
 
-**Updated 2026-12-28 · Up next is R1, “Who needs me?”** [中文迭代计划](README.zh-CN.md#迭代计划)
+**Updated 2026-12-28 · Commit `8206651` includes the R1–R6 features and tests. Windows reached the Mac over the private network. Both hosts still need an update before live QR, lock-screen and Safari trials.** [中文迭代计划](README.zh-CN.md#迭代计划)
 
 The goal is to spot stalled tasks, respond to requests and review results on your phone, then return to the same assistants and conversations at your desk.
 
-The activity list already brings together running threads, unread replies and recently finished runs. The Codex desktop task center can show pending questions and approvals. Under web control you can handle supported requests inside a thread. R1 brings those signals into one place.
+**Live checks**. The Windows read-only desktop diagnostic passed. From Windows, both hosts returned HTTP 200 for the HTTPS home page and owner status, with the same Tailscale account verified. The Windows service worker returned 403. The Mac worker lacked inbox handling. Neither web build contained the new QR or verification controls. After active tasks finish, verify and update both installations before running the [live checklist](docs/live-acceptance.md).
+
+R1 checks cover [request state](test/owner-inbox.test.mjs), [device permissions](test/owner-devices.test.mjs) and the [mobile flow](test/device-roundtrip.mjs). Edge at 360 × 780 with touch input passed simultaneous requests on simulated Windows and Mac hosts, resolution, disconnection and recovery. [View the screenshot](docs/assets/inbox.png). A live two-computer trial is still pending.
+
+R2 [mobile tests](test/inbox-actions-smoke.mjs) cover answers, approvals, declines, permission changes, replaced requests and reloading after a lost acknowledgement. The [two-host simulation](test/device-roundtrip.mjs) verifies that requests open on the correct host even when thread IDs match and that both drafts survive switching.
+
+R3 tests cover [subscription and opening alerts](test/inbox-push-smoke.mjs), [deduplication and retries](test/push-inbox.test.mjs) and [notification privacy](test/notification-worker.test.mjs). For the live trial, connect to each host directly, lock the phone, trigger a question and an approval, and wait at least two polling cycles. Check for one alert per request with no sensitive content. Open old alerts after resolution or revocation, then disable push and verify the inbox still works.
+
+R4 [server tests](test/owner-review.test.mjs) cover restarts, account isolation, stale actions and lost receipts. [Evidence tests](test/review-evidence.test.mjs) check visibility and result classification. The [mobile flow](test/review-smoke.mjs) covers reading, reloading, acceptance, revisions and draft retention. [View the review card](docs/assets/review.png).
+
+R5 passed an offline install from the lockfile, a build and 16 focused tests in an isolated Windows directory. Tests cover the [host environment](test/connect-environment.test.mjs), [Serve routes](test/connect-tailnet.test.mjs), [HTTPS response](test/first-connection.test.mjs) and [QR encoding](test/connect-qr.test.mjs). The [Edge mobile simulation](test/connect-smoke.mjs) used a loopback fixture to check offline recovery, QR expiry, certificate failure and opening a first thread. [View the sample screen](docs/assets/connect.png). Live verification still requires scanning from both Windows and Mac hosts and opening a thread on a physical phone.
 
 | Iteration | Status | What to deliver and how to verify it |
 | --- | --- | --- |
-| R1 · Unified inbox | Next | Show questions and approvals above running threads and unread replies. With a request on each of two authorized computers, show both on one phone screen with the host, assistant, project and reason for waiting. Clear resolved requests on refresh and flag offline or unknown states. |
-| R2 · Respond from the inbox | Planned | Open the exact request and label it actionable on the phone, desktop only or read-only. Test answering, approving and declining. If a request expires, access is revoked or a receipt is uncertain, prevent duplicate submissions and show where to check the outcome. |
-| R3 · Notifications | Planned | Add push support for Windows hosts first and extend existing Mac reply notifications. Test questions and approvals on a locked phone. Deduplicate alerts, hide message text and commands, and recheck access on open. Keep the inbox usable without push. |
-| R4 · Review results | Planned | Move tasks that require review to “Awaiting review” when the assistant stops. Show the final reply, available edits and verification results. Let the user accept the work or send feedback to the same thread. Reading a reply alone leaves review pending. |
-| R5 · First connection | Planned | Add environment checks, a QR code for the private URL and connection diagnostics. Test a clean install through opening the first thread on a phone. Give specific recovery steps for missing tailnet access or an HTTPS configuration error. |
-| R6 · Cross-device verification | Experimental | With user approval, have a Windows thread ask a Mac to verify the same code in read-only mode. Test a Safari issue and return the environment, commit, evidence and unverified items to the original thread. Block dispatch if repositories or commits differ or either working tree has local changes. |
+| R1 · Unified inbox | Passed simulation | Show questions and approvals above running threads and unread replies. With a request on each of two authorized computers, show both on one phone screen with the host, assistant, project and reason for waiting. Clear resolved requests on refresh and flag offline or unknown states. |
+| R2 · Respond from the inbox | Passed simulation | Open the exact request and label it actionable on the phone, desktop only or read-only. Test answering, approving and declining. If a request expires, access is revoked or a receipt is uncertain, prevent duplicate submissions and show where to check the outcome. |
+| R3 · Notifications | Passed simulation, lock-screen trial pending | Add push support for Windows hosts first and extend existing Mac reply notifications. Test questions and approvals on a locked phone. Deduplicate alerts, hide message text and commands, and recheck access on open. Keep the inbox usable without push. |
+| R4 · Review results | Passed web-control simulation | Move tasks that require review to “Awaiting review” when the assistant stops. Show the final reply, available edits and verification results. Let the user accept the work or send feedback to the same thread. Reading a reply alone leaves review pending. |
+| R5 · First connection | Isolated install and simulation passed, live scan pending | Add environment checks, a QR code for the private URL and connection diagnostics. Test a clean install through opening the first thread on a phone. Give specific recovery steps for missing tailnet access or an HTTPS configuration error. |
+| R6 · Cross-device verification | Simulation passed, live Safari trial pending | With user approval, have a Windows thread ask a Mac to verify the same code in read-only mode. Test a Safari issue and return the environment, commit, evidence and unverified items to the original thread. Block dispatch if repositories or commits differ or either working tree has local changes. |
 
-R1–R3 take priority. R6 has a separate prototype awaiting a two-computer trial. Later candidates include Claude Code support, browser and app window previews, and remote control with separate authorization.
+The R6 [round trip](test/collaboration-roundtrip.test.mjs) uses two local HTTP listeners with simulated OS, Git and Codex behavior to test device access, one-time approval, read-only creation and reporting. [Failure cases](test/collaboration.test.mjs) cover revision drift, lost receipts, expiry and partial replies. The [mobile UI test](test/collaboration-smoke.mjs) covers drafts, approval and plain-text reports. Follow the [live checklist](docs/collaboration.md#验收) to verify a real Safari issue on two computers.
+
+Later candidates include Claude Code support, browser and app window previews, and remote control with separate authorization.
 
 **Tracking progress** — When an iteration starts, gets blocked or passes verification, update the date, status and next step in both READMEs in the same change. Record blockers and link to test results or a release when verified. Iteration numbers give the delivery order. Release dates are still open.
 
@@ -235,4 +271,4 @@ npm run test:media
 npm run test:upload
 ```
 
-`npm run test:live` inspects the real local desktop and daemon connections. Remove private hostnames, paths, identifiers, screenshots and conversation content before filing a public issue.
+Use `npm.cmd run doctor` on Windows for the local desktop check. On macOS, `npm run test:live` checks the desktop and daemon. Remove private hostnames, paths, identifiers, screenshots and conversation content before filing a public issue.

@@ -88,6 +88,8 @@ npm.cmd start
 
 Open http://127.0.0.1:4327 locally. For private mobile access, stop the local instance and run `npm.cmd start -- --tailscale` with Tailscale running and MagicDNS enabled. Use the HTTPS address on port 10443 printed by Serve. The foreground route ends with the process. Never reset other Serve routes. Restrict access to trusted personal devices in your tailnet before enabling this. There is no separate web login. Do not expose the service publicly.
 
+在电脑上打开[连接手机](http://127.0.0.1:4327/#connect)，查看环境检查和私网二维码。如果带 `--tailscale` 启动失败，可先用 `npm.cmd start` 启动本机服务，按[连接说明](README.zh-CN.md#扫码连接手机)排查。检查不会修改已有路由。
+
 The Windows path checks Desktop identity and the active account, limits session history to verified threads, and uses the official app-server over stdio. It can display projects, history, tasks and images. Sending and pinning depend on the individual thread state. In desktop mode, keep Desktop open. An accepted message may still be waiting for Desktop. Check history before acting on an uncertain receipt. Web Push is disabled on Windows. Preserve the private local submission ledger on upgrades. Never commit or share it.
 
 The Windows tests include mock dispatch, lock ownership, account isolation and duplicate submission handling. macOS uses its existing socket transport and needs its own regression check.
