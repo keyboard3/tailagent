@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash,randomUUID} from 'node:crypto'
-import {link,mkdir,mkdtemp,readFile,readdir,realpath,rm,stat,symlink,writeFile} from 'node:fs/promises'
+import {cp,link,mkdir,mkdtemp,readFile,readdir,realpath,rm,stat,symlink,writeFile} from 'node:fs/promises'
+import {fileURLToPath,pathToFileURL} from 'node:url'
 import {localPath,installRoot} from '../src/install-root.mjs'
 import {readLocalImage} from '../src/local-image.mjs'
 import {join} from 'node:path'
@@ -16,7 +17,7 @@ import {mobileServer} from '../src/http.mjs'
 const picture=new File([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+px0sAAAAASUVORK5CYII=', 'base64')],'tiny.png')
 const document=new File(['内容'],'说明.txt')
 
-async function fixture(t){
+async function fixture(t,makeSession=createOwnerSession){
   // Windows upload storage requires a private user directory, even in a clean checkout.
   const cwd=await mkdtemp(join(process.platform==='win32'?homedir():tmpdir(),'mobidesk-owner-files-'))
   t.after(()=>rm(cwd,{recursive:true,force:true}))
@@ -48,7 +49,7 @@ async function fixture(t){
       state.afterSave?.()
       return upload
     }}}
-  const session=createOwnerSession(options)
+  const session=makeSession(options)
   t.after(()=>session.dispose())
   const projectKey=(await session.projects()).projects[0].key
   const body={clientId:randomUUID(),text:'',files:[picture,document]}
@@ -257,9 +258,23 @@ test('owner mode rechecks remote principal after saving and rejects a stale gene
 })
 
 test('owner upload previews are bound to a visible user message, session, account and thread',async t=>{
-  const {id,state,session,send,options}=await fixture(t)
-  const upload=await createUploadStore().save(id,send.clientId,[picture])
-  t.after(()=>upload.discard())
+  // Preview validation uses the installation's default upload root. Never write to a live checkout.
+  const base=await realpath(process.platform==='win32'?homedir():tmpdir())
+  const root=await mkdtemp(join(base,'mobidesk-upload-preview-'))
+  let upload
+  t.after(async()=>{
+    try{await upload?.discard()}
+    finally{await rm(root,{recursive:true,force:true})}
+  })
+  await cp(new URL('../src/',import.meta.url),join(root,'src'),{recursive:true})
+  await symlink(fileURLToPath(new URL('../node_modules',import.meta.url)),join(root,'node_modules'),'junction')
+  const load=name=>import(pathToFileURL(join(root,'src',name+'.mjs')).href)
+  const {createOwnerSession}=await load('owner-session')
+  const {createUploadStore}=await load('uploads')
+  const {uploadsRoot}=await load('attachment-text')
+  assert.equal(uploadsRoot,join(root,'.local','uploads'))
+  const {id,state,session,send,options}=await fixture(t,createOwnerSession)
+  upload=await createUploadStore().save(id,send.clientId,[picture])
   const path=upload.attachments[0].path
   const item={type:'userMessage',id:'picture',clientId:send.clientId,content:[
     {type:'localImage',path},{type:'localImage',path:join(uploadsRoot,id,randomUUID(),'1-tiny.png')},

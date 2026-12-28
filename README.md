@@ -228,11 +228,11 @@ Push is experimental. If the host is unreachable during unsubscribe, the record 
 
 ## Roadmap
 
-**Updated 2026-12-28 · Commit `8206651` includes the R1–R6 features and tests. Windows reached the Mac over the private network. Both hosts still need an update before live QR, lock-screen and Safari trials.** [中文迭代计划](README.zh-CN.md#迭代计划)
+**Updated 2026-12-28 · Windows is verified at `0b64fe2`. The Mac serves the new web features and needs a local version check. Phone scanning, lock-screen notifications and Safari trials are pending.** [中文迭代计划](README.zh-CN.md#迭代计划)
 
 The goal is to spot stalled tasks, respond to requests and review results on your phone, then return to the same assistants and conversations at your desk.
 
-**Live checks**. The Windows read-only desktop diagnostic passed. From Windows, both hosts returned HTTP 200 for the HTTPS home page and owner status, with the same Tailscale account verified. The Windows service worker returned 403. The Mac worker lacked inbox handling. Neither web build contained the new QR or verification controls. After active tasks finish, verify and update both installations before running the [live checklist](docs/live-acceptance.md).
+**Live checks**. Both Windows endpoints matched an independent build. Nine browser regression suites passed. The Mac service worker matched that build, but its entry JavaScript and CSS differed. Run `node scripts/check-live-build.mjs dist` on each computer to compare the running web app with its expected build. See the [results and Mac checks](docs/live-acceptance.md#安装进度).
 
 R1 checks cover [request state](test/owner-inbox.test.mjs), [device permissions](test/owner-devices.test.mjs) and the [mobile flow](test/device-roundtrip.mjs). Edge at 360 × 780 with touch input passed simultaneous requests on simulated Windows and Mac hosts, resolution, disconnection and recovery. [View the screenshot](docs/assets/inbox.png). A live two-computer trial is still pending.
 
@@ -250,7 +250,7 @@ R5 passed an offline install from the lockfile, a build and 16 focused tests in 
 | R2 · Respond from the inbox | Passed simulation | Open the exact request and label it actionable on the phone, desktop only or read-only. Test answering, approving and declining. If a request expires, access is revoked or a receipt is uncertain, prevent duplicate submissions and show where to check the outcome. |
 | R3 · Notifications | Passed simulation, lock-screen trial pending | Add push support for Windows hosts first and extend existing Mac reply notifications. Test questions and approvals on a locked phone. Deduplicate alerts, hide message text and commands, and recheck access on open. Keep the inbox usable without push. |
 | R4 · Review results | Passed web-control simulation | Move tasks that require review to “Awaiting review” when the assistant stops. Show the final reply, available edits and verification results. Let the user accept the work or send feedback to the same thread. Reading a reply alone leaves review pending. |
-| R5 · First connection | Isolated install and simulation passed, live scan pending | Add environment checks, a QR code for the private URL and connection diagnostics. Test a clean install through opening the first thread on a phone. Give specific recovery steps for missing tailnet access or an HTTPS configuration error. |
+| R5 · First connection | Live Windows QR generation passed, phone scan pending | Add environment checks, a QR code for the private URL and connection diagnostics. Test a clean install through opening the first thread on a phone. Give specific recovery steps for missing tailnet access or an HTTPS configuration error. |
 | R6 · Cross-device verification | Simulation passed, live Safari trial pending | With user approval, have a Windows thread ask a Mac to verify the same code in read-only mode. Test a Safari issue and return the environment, commit, evidence and unverified items to the original thread. Block dispatch if repositories or commits differ or either working tree has local changes. |
 
 The R6 [round trip](test/collaboration-roundtrip.test.mjs) uses two local HTTP listeners with simulated OS, Git and Codex behavior to test device access, one-time approval, read-only creation and reporting. [Failure cases](test/collaboration.test.mjs) cover revision drift, lost receipts, expiry and partial replies. The [mobile UI test](test/collaboration-smoke.mjs) covers drafts, approval and plain-text reports. Follow the [live checklist](docs/collaboration.md#验收) to verify a real Safari issue on two computers.
