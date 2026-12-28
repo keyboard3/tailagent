@@ -11,7 +11,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import {
   ArrowDown, ArrowUp, Bell, Box, Check, ChevronDown, ChevronRight, ChevronUp, CircleHelp, FileText, Folder, FolderOpen, List, Monitor,
   LoaderCircle, LockKeyhole, Menu, Pin, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings,
-  ListChecks, Trash2, WifiOff, X,
+  ListChecks, SquarePen, Trash2, WifiOff, X,
 } from 'lucide-vue-next'
 import { suggestionFor } from './suggestion'
 import AttachmentPicker from './AttachmentPicker.vue'
@@ -39,6 +39,8 @@ import { useReplies, type Reply } from './useReplies'
 import { currentBuild, takeResume, useUpdates, type Resume, type Bookmark } from './updates'
 import UpdateNotice from './UpdateNotice.vue'
 import { previews } from './previewCache'
+import SharedPanel from './SharedPanel.vue'
+import SharedRequests from './SharedRequests.vue'
 import OwnerSwitch from './OwnerSwitch.vue'
 import { retryDelay, sendReadiness } from './sendReadiness'
 
@@ -175,6 +177,47 @@ const historyError = ref('')
 const olderError = ref('')
 const replyJumpError = ref('')
 const writeAccess = ref(false)
+const sharedTurn = ref<HistoryPage['shared']>()
+const sharedPanel = ref<InstanceType<typeof SharedPanel>>()
+const sharedAvailable = ref(false)
+const approvals = ref<HistoryPage['approvals']>()
+const accessLabel:Record<string,string>={'read-only':'只读','workspace-write':'工作区写入','danger-full-access':'完全访问',custom:'自定义'}
+async function sharedCreated(thread:Thread) {
+  void loadThreads(false,true)
+  await openThread(thread)
+}
+async function checkSharedMode(){
+  if (scope) return
+  try {
+    sharedAvailable.value=(await json<{available:boolean}>('/api/shared/status',{headers:{'X-Mobile-Request':'1'}})).available
+  } catch { sharedAvailable.value=false }
+}
+watch(()=>selected.value?.id,()=>{approvals.value=undefined})
+const stoppingShared = ref(false)
+function sharedHeaders(): Record<string, string> {
+  const turn = sharedTurn.value
+  return turn ? { 'X-Shared-Turn': (turn.active ? 'steer/' : 'start/') + turn.turnId } : {}
+}
+
+async function interruptShared() {
+  const id = selected.value?.id
+  const turn = sharedTurn.value
+  if (!id || !turn?.active || stoppingShared.value || connection.value !== 'live') return
+  stoppingShared.value = true
+  sendErrors.value[id] = ''
+  try {
+    await json(threadUrl(id) + '/control', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mobile-Request': '1' },
+      body: JSON.stringify({ action: 'interrupt', turnId: turn.turnId }),
+      signal: AbortSignal.timeout(20000),
+    })
+  } catch (error) {
+    sendErrors.value[id] = error instanceof RequestError ? error.message : '停止结果待确认，请刷新会话。'
+  } finally {
+    stoppingShared.value = false
+    if (selected.value?.id === id) void refreshHistory()
+  }
+}
 const reason = ref('')
 const threadSettings = ref<ThreadSettings>()
 const settingsChange = ref<SettingsChange | null>(null)
@@ -242,7 +285,7 @@ const activeStatus = computed(() => {
       latest.value?.status.toLowerCase() === 'completed') return ''
   switch (latest.value?.status.toLowerCase()) {
     case 'inprogress': case 'in_progress': case 'running': return '进行中'
-    case 'interrupted': return '状态待确认'
+    case 'interrupted': return sharedTurn.value ? '已停止' : '状态待确认'
     case 'failed': return '执行失败'
     case 'completed': return '已完成'
     default: return ''
@@ -257,7 +300,7 @@ const readiness = computed(() => sendReadiness({
   preview: previewing.value, error: !!historyError.value, reason: reason.value, active: activeStatus.value,
 }))
 const hasContent = computed(() => !!(draft.value.trim() || attachments.value.length))
-const canSend = computed(() => hasContent.value && readiness.value.allowed)
+const canSend = computed(() => hasContent.value && readiness.value.allowed && !stoppingShared.value)
 const handoffReadOnly = computed(() => {
   if (writeAccess.value || connection.value !== 'live' || historyError.value || previewing.value ||
       pending.value || selected.value?.sharedPin || !reason.value.includes('须确认最近一轮已完成')) return ''
@@ -504,7 +547,7 @@ function applyList(page: ListPage, pages: ListPage[]) {
       turns.value = []
       selected.value = undefined
       mobileView.value = false
-      writeAccess.value = false
+      writeAccess.value = false; sharedTurn.value = undefined
       historyCursor.value = null
       pinFeedback.value = '其他账号的置顶会话已不可用。'
     } else if (latest) selected.value = latest
@@ -1217,6 +1260,9 @@ function mergeLatest(id: string, page: HistoryPage, initial = false) {
   } else if (page.turns.length) {
     turns.value = [...turns.value.filter(turn => !known.has(turn.id)), ...page.turns]
   }
+  approvals.value = page.approvals
+  sharedTurn.value = page.shared
+  if (page.shared) sharedAvailable.value=true
   writeAccess.value = page.writable
   reason.value = page.reason
   if (page.settings) threadSettings.value = page.settings
@@ -1258,7 +1304,7 @@ async function refreshHistory(initial = false) {
         }
       }
       previewing.value = false
-      writeAccess.value = false
+      writeAccess.value = false; sharedTurn.value = undefined
       threadSettings.value = undefined
       settingsChange.value = null
       historyCursor.value = null
@@ -1414,7 +1460,7 @@ async function openThread(thread: Thread, reveal = true, waitForHistory = false,
   historyLoading.value = false
   historyError.value = ''
   olderError.value = ''
-  writeAccess.value = false
+  writeAccess.value = false; sharedTurn.value = undefined
   reason.value = ''
   threadSettings.value = undefined
   settingsChange.value = null
@@ -1491,7 +1537,7 @@ function controlBusy(active: boolean, id: string) {
   if (active) return
   // Discard responses that could have raced the control POST. Re-read even
   // after a cancellation or timeout, without replaying the operation.
-  writeAccess.value = false
+  writeAccess.value = false; sharedTurn.value = undefined
   reason.value = ''
   reading?.abort()
   recover()
@@ -1584,6 +1630,7 @@ function uploadAttachments(url: string, text: string, clientId: string, files: D
     request.upload.onload = () => onProgress(100)
     request.open('POST', url)
     request.setRequestHeader('X-Mobile-Request', '1')
+    for (const [name, value] of Object.entries(sharedHeaders())) request.setRequestHeader(name, value)
     if (scope) request.setRequestHeader('x-mobile-scope', scope)
     request.responseType = 'json'
     request.timeout = 300_000
@@ -1635,6 +1682,7 @@ async function dispatchMessage(text: string, files: DraftAttachment[], cardPrevi
   if (!id || !readiness.value.allowed) return
   const clientId = crypto.randomUUID()
   const url = threadUrl(id) + '/messages'
+  const steering = sharedTurn.value?.active
   sendErrors.value[id] = ''
   suggestionErrors.delete(id)
   if (!cardPreview) submitted.set(clientId, { text, textVersion: textDraftVersions.get(id), attachmentIds: new Set(files.map(file => file.id)) })
@@ -1649,12 +1697,16 @@ async function dispatchMessage(text: string, files: DraftAttachment[], cardPrevi
       })
       : await json<SendResult>(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Mobile-Request': '1' },
+        headers: { 'Content-Type': 'application/json', 'X-Mobile-Request': '1', ...sharedHeaders() },
         body: JSON.stringify({ text, clientId, ...(cardPreview ? { expectedTurnId: latest.value?.id } : {}) }),
       })
     if (disposed || delivery.value[id]?.clientId !== clientId) return
     setDelivery(id, { clientId, state: result.state === 'accepted' ? 'accepted' : 'unknown', message: result.message, preview })
-    if (result.state === 'accepted') clearSubmittedDraft(id, clientId)
+    if (result.state === 'accepted') {
+      clearSubmittedDraft(id, clientId)
+      // A steer can be interrupted before a separate user item reaches history.
+      if (steering) setDelivery(id)
+    }
     if (selected.value?.id === id) void refreshHistory()
   } catch (error) {
     if (disposed || delivery.value[id]?.clientId !== clientId) return
@@ -1686,6 +1738,14 @@ watch(draft, async () => {
 let autoOpening: string | undefined
 let restoringBookmark: Bookmark | undefined
 let positionTimer: ReturnType<typeof setTimeout> | undefined
+// Keep only the current ID on this navigation entry. Reload rechecks visibility
+// and write permissions against the live server before enabling the composer.
+watch(() => sharedTurn.value ? selected.value?.id : undefined, sharedThread => {
+  if (!scope && !disposed && history.state?.sharedThread !== sharedThread) {
+    history.replaceState({ ...history.state, sharedThread }, '')
+  }
+})
+
 function rememberVisibleThread() {
   if (scope && !disposed && selected.value && !selected.value.sharedPin && !historyLoading.value &&
       !historyError.value && !previewing.value && !restoringPosition && timeline.value?.clientHeight)
@@ -1693,6 +1753,7 @@ function rememberVisibleThread() {
 }
 
 onMounted(() => {
+  void checkSharedMode()
   window.addEventListener('pagehide', rememberVisibleThread)
   try {
     const saved = JSON.parse(sessionStorage.getItem(deliveryKey) || '{}') as Record<string, Delivery>
@@ -1739,7 +1800,13 @@ onMounted(() => {
     }
     startList()
   }
-  if (!handoffLoading.value) onReplyHash()
+  if (!handoffLoading.value) {
+    onReplyHash()
+    const last = history.state?.sharedThread
+    if (!scope && !quickTarget && !location.hash && typeof last === 'string' && pushThreadId.test(last)) {
+      notificationReply.value = last
+    }
+  }
 })
 
 onBeforeUnmount(() => {
@@ -1772,6 +1839,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <SharedPanel v-if="!scope" ref="sharedPanel" :request="json" :explain="effortName"
+    @created="sharedCreated" @changed="id => controlBusy(false,id)" />
   <div class="workspace" :class="{ 'show-conversation': mobileView || (openingTarget && !listError), 'sidebar-hidden': !sidebarOpen, 'drawer-open': drawerOpen }"
     :style="mobileViewportHeight ? { '--mobile-viewport-height': `${mobileViewportHeight}px` } : undefined">
     <div class="reply-announcement" role="status" aria-atomic="true" :inert="drawerOpen">
@@ -1805,7 +1874,8 @@ onBeforeUnmount(() => {
 
       <p v-if="handoffLoading || cachedList" class="inline-feedback" role="status">{{ handoffLoading ? '正在恢复电脑会话' : listBusy ? '正在更新最近会话' : '上次同步的会话' }}</p>
       <PlatformMenu :disabled="!!attachmentDrafts.size || controlling" />
-      <OwnerSwitch action="new" />
+      <button v-if="sharedAvailable" class="shared-new" type="button" @click="sharedPanel?.open()"><SquarePen :size="17"/>新建共享会话</button>
+      <OwnerSwitch v-else action="new" />
       <OwnerSwitch :thread="selected?.id" />
       <div class="sidebar-mode" role="group" aria-label="侧栏页面">
         <button class="text-button" type="button" :aria-pressed="!tasksOpen" @click="tasksOpen = false">
@@ -2073,6 +2143,15 @@ onBeforeUnmount(() => {
               <button type="button" class="text-button" @click="controlPanel?.show()">{{ waitingForModel ? '管理预约' : '查看' }}</button>
             </p>
             <p v-if="pinFeedback && pinActionId === selected.id" class="composer-notice pin-feedback" role="status">{{ pinFeedback }}</p>
+            <SharedRequests v-if="approvals && connection==='live'" :key="selected.id+approvals.turnId"
+              :thread="selected.id" :turn="approvals.turnId" :keys="approvals.keys" :request="json" @refresh="refreshHistory()" />
+            <div v-if="sharedTurn" class="composer-notice" role="status">
+              <Monitor :size="14" /> 与桌面共享{{ sharedTurn.active ? ' · 可追加指令' : '' }}
+              <button v-if="sharedTurn.active" type="button" class="text-button"
+                :disabled="stoppingShared || connection !== 'live'" @click="interruptShared">
+                {{ stoppingShared ? '正在停止…' : '停止当前轮次' }}
+              </button>
+            </div>
             <p v-if="selected?.sharedPin && writeAccess" class="composer-notice" role="status">其他账号的置顶会话 · 由当前 Desktop 处理</p>
             <div v-if="showSendReason" id="send-reason" class="composer-notice send-reason" role="status">
               <WifiOff v-if="connection === 'offline'" :size="15" />
@@ -2119,9 +2198,9 @@ onBeforeUnmount(() => {
                 <AttachmentPicker :key="selected.id" v-model:open="attachmentMenuOpen" :thread-id="selected.id"
                   :disabled="preparing || attachments.length >= attachmentLimit" @files="addAttachments" />
                 <textarea ref="textarea" rows="1" :value="draft" aria-label="消息草稿"
-                  :placeholder="writeAccess ? '给 Codex 发消息…' : '在此保留草稿…'"
+                  :placeholder="sharedTurn?.active ? '追加指令…' : writeAccess ? '给 Codex 发消息…' : '在此保留草稿…'"
                   @input="editDraft(($event.target as HTMLTextAreaElement).value)" v-on="sendKeys" @paste="onComposerPaste"></textarea>
-                <button class="send-button" type="submit" :disabled="!canSend" aria-label="发送消息"
+                <button class="send-button" type="submit" :disabled="!canSend" :aria-label="sharedTurn?.active ? '追加指令' : '发送消息'"
                   :aria-describedby="showSendReason ? 'send-reason' : undefined">
                   <LoaderCircle v-if="pending?.state === 'sending' || pending?.state === 'accepted'" class="spinning" :size="19" />
                   <ArrowUp v-else :size="21" />
@@ -2147,6 +2226,11 @@ onBeforeUnmount(() => {
                 :turn-id="latest?.id" :settings="threadSettings" :label="modelLabel" :explain="effortName"
                 :writable="writeAccess && !pending && !selected.sharedPin && !historyLoading && !pinBusy && connection === 'live'"
                 :request="json" @busy="controlBusy" @changed="threadSettings = $event" />
+              <button v-else-if="sharedTurn" type="button" class="model-summary shared-settings"
+                :disabled="sharedTurn.active || !!pending || controlling || connection!=='live'"
+                aria-label="共享会话设置" @click="sharedPanel?.open(selected.id,sharedTurn.turnId)">
+                <Settings :size="15"/><span>{{modelLabel}}{{sharedTurn.access ? ' · '+accessLabel[sharedTurn.access] : ''}}</span>
+              </button>
               <span v-else class="model-summary">
                 <Box :size="15" aria-hidden="true" />
                 <span>{{ modelLabel }}</span>
@@ -2174,3 +2258,9 @@ onBeforeUnmount(() => {
     </main>
   </div>
 </template>
+
+<style scoped>
+.shared-new{display:flex;gap:10px;align-items:center;padding:0 12px;min-height:43px;color:var(--ink);background:transparent;border:0;border-radius:9px;margin:0 12px 4px;font-size:14px;font-weight:550}
+.shared-settings{border:0;background:transparent;color:var(--muted);padding:4px;min-width:0;border-radius:8px}
+.shared-new:hover,.shared-settings:hover{background:var(--control-hover)}
+</style>

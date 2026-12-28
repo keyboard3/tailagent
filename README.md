@@ -59,7 +59,9 @@ npm run build
 npm run doctor
 ```
 
-In shared mode (`shared`), the diagnostic exits with code 1 and you can still start the web app for read-only access. In independent mode, write access is checked per thread. If the daemon is unavailable, check the desktop app and keep existing write locks intact. For local use, run `npm start`.
+When Desktop and Relay share the bundled App Server (`shared`), eligible threads for the current account support sending, steering and stopping the current turn without a takeover. Writes require a verified server and writer lock check. In independent mode, write access is checked per thread. If the daemon is unavailable, check the desktop app and keep existing write locks intact. For local use, run `npm start`.
+
+On a local or verified same-account direct connection, create shared chats from the sidebar. While a chat is idle, select the model below the composer to change the model, reasoning effort, sandbox or approval policy. Unchanged settings follow Desktop. Full access requires explicit confirmation. Review commands, file changes and turn-scoped permissions in the browser. Handle secret inputs and incomplete requests in Desktop.
 
 For phone access, install the Tailscale CLI and `jq` and make sure you can configure [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve). Start the web app with the allowed HTTPS host.
 

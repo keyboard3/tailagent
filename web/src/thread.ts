@@ -61,6 +61,8 @@ export type SettingsChange = {
 export type HistoryPage = {
   turns: Turn[]
   nextCursor: string | null
+  shared?: { active: boolean; turnId: string; access?:string }
+  approvals?: { turnId:string; keys:string[] }
   writable: boolean
   reason: string
   settings?: ThreadSettings

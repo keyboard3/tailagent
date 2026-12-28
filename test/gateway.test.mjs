@@ -35,7 +35,7 @@ async function fixture(t, options = {}) {
   const modes = { listings: [seed], thread: seed, turns: [latest], queue: [], ack: 'normal', pinAck: 'normal' };
   const gateway = createGateway({
     socket, timeoutMs: options.timeoutMs ?? 500,
-    uploadStore: options.uploadStore,
+    uploadStore: options.uploadStore, sharedGuard: options.sharedGuard,
     guard: options.guard ?? (async () => ({ ok: true })),
     wake: async thread => {
       wakes.push(thread);
@@ -102,6 +102,13 @@ async function fixture(t, options = {}) {
         const items = turn?.items.filter(item => params.itemIds.includes(item.id)) ?? [];
         return ok({ data: items.map(item => ({ turnId: turn.id, item })) });
       }
+      case 'thread/resume':
+        modes.thread.status = { type: 'idle' };
+        if (Object.hasOwn(modes, 'afterResume')) modes.thread.canAcceptDirectInput = modes.afterResume;
+        return ok({ thread: modes.thread });
+      case 'turn/start': return ok({ turn: { id: 'next' } });
+      case 'turn/interrupt': return ok({});
+      case 'turn/steer': return ok({ turnId: params.expectedTurnId });
       case 'thread/queue/list': return ok(page(modes.queue));
       case 'thread/queue/add': {
         const queuedSubmission = { id: 'submission', clientUserMessageId: params.clientUserMessageId };
@@ -1140,3 +1147,68 @@ test('renders standalone planning and browser titles without stripping examples'
   ]}]
   assert.deepEqual((await gateway.history(id)).turns[0].items.map(item=>item.text),['已检查页面','## 修改建议'])
 })
+
+test('shared Desktop resumes idle history, sends, steers and stops without queue or wake', async t => {
+  const { gateway, modes, calls, wakes } = await fixture(t, {
+    guard: async () => ({ ok: false }), sharedGuard: async () => ({ ok: true })
+  });
+  modes.thread = { ...seed, canAcceptDirectInput: true };
+  modes.turns = [{ ...latest, status: 'interrupted' }];
+  const page = await gateway.history(id);
+  assert.deepEqual(page.shared, { turnId: latest.id, active: false });
+  assert.equal(page.writable, true);
+  const message = { clientId: 'first', text: 'hello', sharedAction: 'start', expectedTurnId: latest.id };
+  assert.equal((await gateway.send(id, message)).state, 'accepted');
+  modes.turns = [{ ...latest, status: 'inProgress', id: 'next' }];
+  modes.thread.status = { type: 'active' };
+  assert.deepEqual((await gateway.history(id)).shared, { turnId: 'next', active: true });
+  await assert.rejects(gateway.interrupt(id, 'stale'), { statusCode: 409 });
+  await assert.rejects(gateway.send(id, message), { statusCode: 409 });
+  await gateway.send(id, { ...message, sharedAction: 'steer', clientId: 'second', expectedTurnId: 'next' });
+  await gateway.interrupt(id, 'next');
+  assert.deepEqual(calls.filter(c => /^(turn\/|thread\/resume|thread\/queue\/add)/.test(c.method))
+    .map(c => [c.method, c.params.expectedTurnId ?? c.params.turnId]), [
+    ['thread/resume', undefined], ['turn/start', undefined], ['turn/steer', 'next'], ['turn/interrupt', 'next']
+  ]);
+  assert.deepEqual(wakes, []);
+});
+
+test('shared actions fail closed on scope, queue, permission and connection changes', async t => {
+  let allowed = true;
+  const { gateway, modes, calls } = await fixture(t, {
+    guard: async () => ({ ok: false }), sharedGuard: async () => ({ ok: allowed })
+  });
+  modes.thread = { ...seed, status: { type: 'idle' }, canAcceptDirectInput: false };
+  const submit = () => gateway.send(id, { clientId: 'x', text: 'hi', sharedAction: 'start', expectedTurnId: latest.id });
+  await assert.rejects(submit(), { statusCode: 409 });
+  modes.thread.canAcceptDirectInput = true;
+  modes.queue = [{ clientUserMessageId: 'other' }];
+  await assert.rejects(submit(), { statusCode: 409 });
+  modes.queue = [];
+  allowed = false;
+  await assert.rejects(submit(), { statusCode: 409 });
+  modes.listings = [];
+  await assert.rejects(submit(), { statusCode: 404 });
+  assert.equal(calls.some(c => c.method.startsWith('turn/') || c.method === 'thread/queue/add'), false);
+});
+
+test('unloaded shared history defers null input permission until resume and checks it again', async t => {
+  const { gateway, modes, calls } = await fixture(t, {
+    guard: async () => ({ ok: false }), sharedGuard: async () => ({ ok: true })
+  });
+  const message = { clientId: 'shared', text: 'hello', sharedAction: 'start', expectedTurnId: latest.id };
+  modes.thread = { ...seed, canAcceptDirectInput: false };
+  assert.equal((await gateway.history(id)).writable, false);
+  await assert.rejects(gateway.send(id, message), { statusCode: 409 });
+  for (const permission of [null, false, true]) {
+    modes.thread = { ...seed, canAcceptDirectInput: null };
+    modes.afterResume = permission;
+    const before = calls.length;
+    assert.equal((await gateway.history(id)).writable, true);
+    assert.equal(calls.slice(before).some(c => c.method === 'thread/resume'), false);
+    if (permission) assert.equal((await gateway.send(id, message)).state, 'accepted');
+    else await assert.rejects(gateway.send(id, message), { statusCode: 409 });
+    assert.equal(calls.slice(before).some(c => c.method === 'turn/start'), permission === true);
+  }
+  assert.equal(calls.filter(c => c.method === 'thread/resume').length, 3);
+});

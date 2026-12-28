@@ -112,3 +112,9 @@ test('ignores unreadable listeners outside the daemon before resolving paths', a
   };
   assert.equal((await inspectDesktop(socketPath,env)).mode,'shared');
 });
+
+test('only the bundled shared server supplies a trusted writer PID', async () => {
+  const inspect = options => inspectDesktop('/tmp/Shared Test.sock', fixture(options));
+  assert.equal((await inspect({ daemonExecutable: bundledCodex })).serverPid, 300);
+  assert.equal((await inspect({})).serverPid, undefined);
+});

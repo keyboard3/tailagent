@@ -285,6 +285,35 @@ export function mobileServer(gateway, {
           return fail([400,403,409,429].includes(error.statusCode)?error.statusCode:503,'通知设置未能保存。');
         }
       }
+      if (!windows && gateway?.shared && path.startsWith('/api/shared/')) {
+        const target=path.slice('/api/shared/'.length);
+        if (h['x-mobile-request']!=='1' || h['x-mobidesk-link']!==undefined)
+          return fail(403,'请直连共享服务。');
+        if (req.method==='GET' && target==='status')
+          return json(res,200,{available:await gateway.shared.available()});
+        if (req.method!=='POST' || h.origin!==origin || h['content-type']?.split(';')[0]!=='application/json')
+          return fail(403,'请使用本站共享面板。');
+        const bytes=await readBody(req,65536);
+        if (!bytes) return fail(413,'请求过大。');
+        let input;
+        try { input=JSON.parse(bytes.toString()); } catch { return fail(400,'无效请求。'); }
+        if (!input || typeof input!=='object' || Array.isArray(input)) return fail(400,'无效请求。');
+        if (!local && !(await identify(req,true))) return fail(403,'仅本机或已验证的同账号设备可以管理共享会话。');
+        if (target==='options') return json(res,200,await gateway.shared.options());
+        if (target==='create') {
+          if (typeof input.clientId!=='string' || !uuid.test(input.clientId)) return fail(400,'无效请求标识。');
+          await mkdir(records,{recursive:true,mode:0o700});
+          try { await writeFile(join(records,input.clientId),'',{flag:'wx',mode:0o600,flush:true}); }
+          catch (e) {
+            if (e.code==='EEXIST') return fail(409,'已收到创建请求，请核对会话列表。');
+            throw e;
+          }
+          return json(res,200,await gateway.shared.create(input));
+        }
+        if (!uuid.test(target) || typeof input.turnId!=='string' || !uuid.test(input.turnId))
+          return fail(400,'无效会话或轮次。');
+        return json(res,200,await gateway.shared.action(target,input));
+      }
       const cursor=searchParams.get('cursor') || undefined;
       if (cursor?.length > 4096) return fail(400,'无效分页参数。');
       if (req.method === 'GET') {
@@ -331,7 +360,7 @@ export function mobileServer(gateway, {
           return fail(429,'打开的页面过多，请关闭部分页面。');
         return;
       }
-      if ((!['messages','pin','rename'].includes(action) && !(windows && action==='control')) || req.method!=='POST') return fail(405,'操作不可用。');
+      if ((!['messages','pin','rename'].includes(action) && !(action==='control' && (windows || api.interrupt))) || req.method!=='POST') return fail(405,'操作不可用。');
       const contentType=h['content-type'];
       const mediaType=contentType?.split(';')[0];
       const multipart=action==='messages' && mediaType==='multipart/form-data';
@@ -356,6 +385,11 @@ export function mobileServer(gateway, {
       } else {
         try { data=JSON.parse(body.toString()); }
         catch { return fail(400,'无效消息。'); }
+      }
+      if (action==='control' && !windows) {
+        if (data?.action !== 'interrupt' || typeof data.turnId !== 'string' || !uuid.test(data.turnId) ||
+            Object.keys(data).length !== 2) return fail(400,'无效停止请求。');
+        return json(res,200,await api.interrupt(id,data.turnId));
       }
       if (action==='control') {
         if (!validControl(data)) return fail(400,'不支持的桌面操作或参数。');
@@ -390,6 +424,15 @@ export function mobileServer(gateway, {
           if (typeof data.expectedTurnId !== 'string' || !data.expectedTurnId || data.expectedTurnId.length > 256)
             return fail(400,'轮次编号无效。');
           message.expectedTurnId=data.expectedTurnId;
+        }
+        const shared = h['x-shared-turn'];
+        if (shared !== undefined) {
+          const [kind, turnId, ...extra] = shared.split('/');
+          if (windows || !['start','steer'].includes(kind) || extra.length || !uuid.test(turnId) ||
+              (message.expectedTurnId !== undefined && message.expectedTurnId !== turnId))
+            return fail(400,'无效共享轮次。');
+          message.sharedAction = kind;
+          message.expectedTurnId = turnId;
         }
         const result=await api.send(id,message);
         if (windows && result.state==='accepted') windowsEvents.accepted(scope,id,clientId);

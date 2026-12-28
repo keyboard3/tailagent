@@ -177,7 +177,8 @@ export async function inspectDesktop(socketPath, {
     if (shared && serverPid !== undefined) {
       return { mode: 'unknown', reason: '同时发现共享连接和独立 app-server，无法确认 Desktop 当前使用哪条连接。' };
     }
-    if (shared) return { mode: 'shared', reason: '官方 Desktop 的 Aperitif 已连接到配置的共享 app-server。' };
+    if (shared) return { mode: 'shared',
+      ...(processes.get(listeners[0].pid)?.executable === bundledCodex ? { serverPid: Number(listeners[0].pid) } : {}), reason: '官方 Desktop 的 Aperitif 已连接到配置的共享 app-server。' };
     if (serverPid !== undefined) {
       return { mode: 'independent', reason: '官方 Desktop 的 Aperitif 通过标准输入输出连接到内嵌 app-server。', serverPid,
         ...(writer && { writer }) };

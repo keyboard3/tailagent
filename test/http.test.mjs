@@ -387,3 +387,31 @@ test('reply feed is same-origin, read-only and never cached',async t=>{
   assert.deepEqual(await response.json(),feed);
   assert.equal(calls,1);
 });
+
+test('binds shared requests to a turn and rejects invalid control actions',async t=>{
+  const turn=randomUUID(), calls=[];
+  const {origin,post}=await (await setup(t,{
+    async send(thread,message){calls.push([thread,message.sharedAction,message.expectedTurnId]);return {state:'accepted'}},
+    async interrupt(thread,turnId){calls.push([thread,'interrupt',turnId]);return {state:'accepted'}}
+  }))();
+  const control=action=>fetch(origin+path+'/control',{
+    method:'POST',headers:{origin,'content-type':'application/json','x-mobile-request':'1'},
+    body:JSON.stringify({action,turnId:turn})});
+  assert.equal((await post(randomUUID(),{'x-shared-turn':'steer/'+turn})).status,200);
+  assert.equal((await post(randomUUID(),{'x-shared-turn':'steer/invalid'})).status,400);
+  assert.equal((await control('interrupt')).status,200);
+  assert.equal((await control('resume')).status,400);
+  assert.deepEqual(calls,[[id,'steer',turn],[id,'interrupt',turn]]);
+});
+
+test('shared creation requires same origin and deduplicates concurrent submissions', async t => {
+  let count = 0;
+  const { origin } = await (await setup(t, { shared: { create() { count++; return { id }; } } }))();
+  const body = JSON.stringify({ clientId: randomUUID(), text: 'test' });
+  const create = async (source = origin) => (await fetch(origin + '/api/shared/create', {
+    method: 'POST', headers: { origin: source, 'x-mobile-request': '1', 'content-type': 'application/json' }, body
+  })).status;
+  assert.equal(await create('https://example.org'), 403);
+  assert.deepEqual((await Promise.all([create(), create()])).sort(), [200, 409]);
+  assert.equal(count, 1);
+});

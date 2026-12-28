@@ -34,13 +34,17 @@ async function socketUrl(socketPath) {
   return `ws+unix://localhost${path}:/rpc`;
 }
 
-export function createTransport(socketPath, { timeoutMs = 4_000, historyOnly = false } = {}) {
-  const methods = historyOnly ? historyMethods : allowedMethods;
+export function createTransport(socketPath, { timeoutMs = 4_000, historyOnly = false, sharedOnly = false, sharedEvents } = {}) {
+  const methods = historyOnly ? historyMethods : sharedOnly
+    ? new Set(['thread/start', 'thread/settings/update', 'accountSession/list', 'project/list', 'thread/resume', 'turn/start', 'turn/steer', 'turn/interrupt']) : allowedMethods;
   let current;
   let closed = false;
 
   function disconnect(connection, responseTooLarge = false) {
-    if (current === connection) current = undefined;
+    if (current === connection) {
+      current = undefined;
+      sharedEvents?.reset();
+    }
     for (const call of connection.pending.values()) {
       clearTimeout(call.timer);
       call.reject(new RpcError('官方服务连接中断。', { dispatched: true, responseTooLarge }));
@@ -76,7 +80,16 @@ export function createTransport(socketPath, { timeoutMs = 4_000, historyOnly = f
       disconnect(connection);
       return;
     }
-    if (!message || Object.hasOwn(message, 'method')) return;
+    if (!message || current !== connection) return;
+    if (Object.hasOwn(message, 'method')) {
+      if (sharedOnly && sharedEvents) {
+        sharedEvents.receive(message, result => new Promise((resolve, reject) => {
+          if (current !== connection || connection.ws.readyState !== WebSocket.OPEN) return reject(unavailable());
+          connection.ws.send(JSON.stringify({ id: message.id, result }), error => error ? reject(unavailable()) : resolve());
+        }));
+      }
+      return;
+    }
     const call = connection.pending.get(message.id);
     if (!call) return;
     connection.pending.delete(message.id);

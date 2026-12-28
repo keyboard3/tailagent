@@ -45,7 +45,7 @@ export function createGuard(socket, {
   inspect = inspectDesktop,
   stat = lstat,
   run = runCommand,
-  home = homedir()
+  sharedOnly = false, home = homedir()
 } = {}) {
   return async function guard(id) {
     let threadId;
@@ -57,9 +57,10 @@ export function createGuard(socket, {
 
     try {
       const desktop = await inspect(socket);
-      if (desktop.mode !== 'independent') return { ok: false, reason: desktop.reason };
+      const service = sharedOnly ? '共享服务' : 'Desktop 内嵌服务';
+      if (desktop.mode !== (sharedOnly ? 'shared' : 'independent')) return { ok: false, reason: desktop.reason };
       if (!Number.isSafeInteger(desktop.serverPid) || desktop.serverPid < 1) {
-        return { ok: false, reason: '无法确认 Desktop 内嵌服务的进程 ID。' };
+        return { ok: false, reason: '无法确认' + service + '的进程 ID。' };
       }
 
       const file = join(home, '.codex', 'thread-writer-locks', threadId + '.lock');
@@ -78,7 +79,7 @@ export function createGuard(socket, {
       }
       return {
         ok: true,
-        reason: owners.length ? '仅 Desktop 内嵌服务打开了会话写锁文件。' : '未发现打开会话写锁文件的进程。'
+        reason: owners.length ? '仅' + service + '打开了会话写锁文件。' : '未发现打开会话写锁文件的进程。'
       };
     } catch {
       return { ok: false, reason: '无法核对 Desktop 或会话写锁状态。' };

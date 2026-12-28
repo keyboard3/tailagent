@@ -1,3 +1,5 @@
+import { createSharedEvents } from './shared-events.mjs';
+import { sharedControls } from './shared-controls.mjs';
 import { setThreadName, threadName } from './thread-name.mjs';
 import { createHash } from 'node:crypto';
 import { changePreview } from './change-preview.mjs'
@@ -334,7 +336,7 @@ function hasSubmission(turns, clientId) {
   return turns.some(turn => turn.items.some(item => item?.type === 'userMessage' && item.clientId === clientId));
 }
 
-export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSend = false, timeoutMs, transport: suppliedTransport,
+export function createGateway({ socket, guard, sharedGuard, sharedAvailable, identity, wake, allowedPins, allowPinnedSend = false, timeoutMs, transport: suppliedTransport,
   images = createImageRegistry(), uploadStore = createUploadStore(), rolloutRoot = join(homedir(), '.codex', 'sessions') }) {
   const transport = suppliedTransport ?? createTransport(socket, { timeoutMs });
   // A catalog timeout must not disconnect pending conversation requests.
@@ -342,6 +344,14 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
   const historyTransport = suppliedTransport ?? createTransport(socket, { timeoutMs, historyOnly: true });
   const replyHistoryTransport = suppliedTransport ?? createTransport(socket, { timeoutMs, historyOnly: true });
   const taskHistoryTransport = suppliedTransport ?? createTransport(socket, { timeoutMs, historyOnly: true });
+  const sharedEvents = createSharedEvents();
+  const sharedTransport = sharedGuard && (suppliedTransport ?? createTransport(socket, {
+    timeoutMs: timeoutMs ?? 15000, sharedOnly: true, sharedEvents
+  }));
+  const controls = sharedAvailable && sharedGuard && sharedControls({
+    client: sharedTransport, identity, available: sharedAvailable, models: loadModels, events: sharedEvents, guard: sharedGuard,
+    recent: async () => (await threadPage({ limit: 100, useStateDbOnly: true })).data.filter(isOrdinary)
+  });
   const sending = new Set();
   const movingSections = new Set();
   const renaming = new Set();
@@ -682,6 +692,76 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
     if (reason) throw failure(409, reason);
   }
 
+  // Never translate a stale shared action into an independent queue submission.
+  async function sharedState(id, latest, read = readThread) {
+    if (!sharedGuard || !latest?.id || !(await sharedGuard(id)).ok) return null;
+    const thread = await read(id);
+    if (!thread || thread.attachedToThreadId != null) return null;
+    // Before resume the server reports null. A loaded thread must explicitly
+    // accept input on the second check before turn/start can be dispatched.
+    const unloaded = thread.status?.type === 'notLoaded';
+    if (thread.canAcceptDirectInput !== true && !(unloaded && thread.canAcceptDirectInput === null)) return null;
+    const active = latest.status === 'inProgress' && thread.status?.type === 'active';
+    const idle = ['completed', 'failed', 'interrupted'].includes(latest.status) &&
+      ['idle', 'notLoaded'].includes(thread.status?.type);
+    if (!active && !idle) return null;
+    const queue = await queuePage(id);
+    if (queue.data.length || queue.nextCursor !== null) return null;
+    return { turnId: latest.id, active, unloaded };
+  }
+
+  async function checkShared(id, action, turnId, clientId) {
+    await readScope(id, false);
+    const { data } = await turnPage(id);
+    if (clientId && hasSubmission(data, clientId)) return null;
+    const state = await sharedState(id, data[0]);
+    if (!state || state.turnId !== turnId || state.active !== (action !== 'start')) {
+      throw failure(409, '共享连接或当前轮次已变化，请刷新会话后重试。');
+    }
+    return state;
+  }
+
+  async function sharedAction(value, data) {
+    const id = threadId(value);
+    if (sending.has(id)) throw failure(409, busy);
+    if (data.action === 'pending' || data.action === 'answer') {
+      await readScope(id, false);
+      const latest = (await turnPage(id, null, 1)).data[0];
+      if (latest?.status !== 'inProgress' || latest.id !== data.turnId || !(await sharedGuard(id)).ok)
+        throw failure(409, '审批已结束或共享连接已变化。');
+      if (data.action === 'pending') return { requests: sharedEvents.list(id, latest) };
+      return sharedEvents.answer(id, latest, data);
+    }
+    if (!['settings','update'].includes(data.action)) throw failure(400, '无效共享操作。');
+    sending.add(id);
+    try {
+      const check = () => checkShared(id, 'start', data.turnId);
+      await check();
+      if (data.action === 'settings') {
+        const current = await controls.subscribe(id, true);
+        await check();
+        return { current, ...await loadModels() };
+      }
+      return await controls.update(id, data, check);
+    } finally {
+      sending.delete(id);
+    }
+  }
+
+  async function interrupt(value, turnId) {
+    const id = threadId(value);
+    if (sending.has(id)) throw failure(409, busy);
+    if (sending.size >= 16) throw failure(503, unavailable);
+    sending.add(id);
+    try {
+      await checkShared(id, 'interrupt', turnId);
+      await query('turn/interrupt', { threadId: id, turnId }, sharedTransport);
+      return { state: 'accepted' };
+    } finally {
+      sending.delete(id);
+    }
+  }
+
   async function loadHistory(id, cursor, currentOnly = false) {
     const { scope, pin } = await readScope(id);
     if (currentOnly && scope !== 'current') throw failure(404, '该会话不属于当前账号。');
@@ -689,6 +769,7 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
     let metadataRead;
     const readMetadata = () => (metadataRead ??= readThread(id));
     let reason = '';
+    let shared;
     try {
       if (scope === 'other' && allowPinnedSend !== true) {
         reason = '其他账号的置顶会话仅供查看。';
@@ -696,7 +777,8 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
         reason = busy;
       } else {
         const latest = cursor ? (await turnPage(id, null, 1)).data[0] : data[0];
-        reason = latest?.status === 'completed'
+        if (scope === 'current' && sharedGuard) shared = await sharedState(id, latest, readMetadata);
+        reason = shared ? '' : latest?.status === 'completed'
           ? await writeRestriction(id, latest, await queuePage(id), pin, readMetadata)
           : '须确认最近一轮已完成后才能发送。';
         if (!reason && pin) {
@@ -724,6 +806,23 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
       turns.unshift(view);
     }
     const page = { turns, nextCursor, writable: !reason, reason, settings };
+    if (shared) page.shared = { turnId: shared.turnId, active: shared.active };
+    if (controls && !cursor && scope === 'current' && data[0]) {
+      const latest = data[0];
+      const waiting = latest.status === 'inProgress' && thread?.status?.type === 'active' &&
+        !thread.attachedToThreadId && (shared || (await sharedGuard(id)).ok);
+      if (waiting || (shared && !shared.unloaded)) {
+        const current = await controls.subscribe(id).catch(() => null);
+        if (current && page.shared) {
+          page.settings = { model: current.model, reasoningEffort: current.effort };
+          page.shared.access = current.access;
+        }
+        if (waiting) {
+          const keys = sharedEvents.list(id, latest).map(r => r.key);
+          if (keys.length) page.approvals = { turnId: latest.id, keys };
+        }
+      }
+    }
     if (cursor === null && typeof thread?.path === 'string') historyPaths.set(page, { id, path: thread.path });
     return page;
   }
@@ -768,6 +867,15 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
   }
 
   return {
+    shared: controls && {
+      available: controls.available,
+      options: controls.options,
+      async create(data) {
+        const thread = await controls.create(data);
+        return { thread: threadSummary(thread) };
+      },
+      action: sharedAction
+    },
     recheckSubscriptions: Boolean(allowedPins),
     replies,
     tasks,
@@ -956,7 +1064,8 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
         imageReads.delete(requestKey);
       }
     },
-    async send(value, { clientId, text, files, expectedTurnId } = {}) {
+    interrupt,
+    async send(value, { clientId, text, files, expectedTurnId, sharedAction } = {}) {
       const id = threadId(value);
       if (files !== undefined) validateFiles(files);
       if (typeof clientId !== 'string' || !clientIdPattern.test(clientId) ||
@@ -969,7 +1078,13 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
       let upload;
       let retainUpload = false;
       try {
-        const scope = await checkSubmission(id, clientId, undefined, expectedTurnId);
+        if (sharedAction !== undefined && !['start', 'steer'].includes(sharedAction)) {
+          throw failure(400, '无效共享操作。');
+        }
+        const initial = sharedAction && await checkShared(id, sharedAction, expectedTurnId, clientId);
+        const scope = sharedAction
+          ? (initial && 'current')
+          : await checkSubmission(id, clientId, undefined, expectedTurnId);
         if (!scope) return { state: 'accepted' };
         if (files?.length) upload = await uploadStore.save(id, clientId, files);
 
@@ -981,6 +1096,29 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
         }
         const body = documents.length ? withFiles(text, documents) : text;
         const input = body.trim() ? [{ type: 'text', text: body, text_elements: [] }, ...images] : images;
+        if (sharedAction) {
+          let state = upload ? await checkShared(id, sharedAction, expectedTurnId, clientId) : initial;
+          if (state?.unloaded) {
+            const resumed = await query('thread/resume', { threadId: id, excludeTurns: true }, sharedTransport);
+            if (resumed?.thread?.id !== id) throw failure(409, '未恢复原会话。');
+            state = await checkShared(id, sharedAction, expectedTurnId, clientId);
+            if (state?.unloaded) throw failure(409, '会话仍未加载。');
+          }
+          retainUpload = true;
+          if (!state) return { state: 'accepted' };
+          const params = { threadId: id, clientUserMessageId: clientId, input };
+          if (state.active) params.expectedTurnId = state.turnId;
+          try {
+            const response = await sharedTransport.request('turn/' + sharedAction, params);
+            if (state.active ? response?.turnId === state.turnId : response?.turn?.id) return { state: 'accepted' };
+          } catch (error) {
+            if (error?.dispatched === false || Number.isInteger(error?.rpcCode)) {
+              retainUpload = false;
+              throw failure(409, '共享服务未接受消息，请刷新会话后重试。');
+            }
+          }
+          return { state: 'unknown', message: '共享服务未确认发送，请核对会话。' };
+        }
         if (upload && !await checkSubmission(id, clientId, scope, expectedTurnId)) {
           retainUpload = true;
           return { state: 'accepted' };
@@ -1024,6 +1162,7 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
       closed = true;
       for (const observation of historyWatches) observation.close();
       historyWatches.clear();
+      if (sharedTransport && sharedTransport !== transport) sharedTransport.close();
       transport.close();
       if (modelTransport !== transport) modelTransport.close();
       if (historyTransport !== transport) historyTransport.close();

@@ -108,3 +108,10 @@ test('reports open failure so the caller can distinguish enqueue success from wa
   };
   await assert.rejects(wake(id, { platform: 'darwin', run }), /open failed/);
 });
+
+test('shared guard verifies the process holding the writer lock and rejects independent mode', async () => {
+  const inspect = async () => ({ mode: 'shared', serverPid: 450 });
+  assert.equal((await guardFixture({ sharedOnly: true, inspect })(id)).ok, true);
+  assert.equal((await guardFixture({ sharedOnly: true })(id)).ok, false);
+  assert.equal((await guardFixture({ sharedOnly: true, inspect, run: async () => result('p951\nf1\n') })(id)).ok, false);
+});

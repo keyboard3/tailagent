@@ -12,7 +12,7 @@ const messages = {
   'not-running': '未检测到 Desktop。请正常打开 Desktop。',
   'unknown': '无法确认当前连接，请检查 Desktop 启动方式和系统权限。',
   'independent': 'Desktop 使用独立服务。可逐会话检查写入条件。',
-  'shared': 'Desktop 已连接目标共享服务。网页只读。'
+  'shared': 'Desktop 已连接共享服务。可逐会话检查共享控制权限。'
 };
 
 if (command !== 'doctor' || args.some(a => a !== '--json')) {
@@ -44,5 +44,5 @@ if (command !== 'doctor' || args.some(a => a !== '--json')) {
     const reason = result.desktop?.reason ?? result.daemon?.reason ?? result.reason;
     if (reason) console.log(reason);
   }
-  if (result.state !== 'independent') process.exitCode = 1;
+  if (result.state !== 'independent' && !(result.state === 'shared' && result.desktop.serverPid)) process.exitCode = 1;
 }

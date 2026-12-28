@@ -1,0 +1,130 @@
+import { basename, dirname, isAbsolute } from 'node:path';
+import { createHash } from 'node:crypto';
+import { projectManager } from './owner-projects.mjs';
+import { checked } from './project-folders.mjs';
+
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('base64url');
+function requireState(value, message) {
+  if (!value) throw Object.assign(new Error(message), { statusCode: 409 });
+}
+
+const policies = new Map([
+  ['read-only', { type: 'readOnly', networkAccess: false }],
+  ['workspace-write', { type: 'workspaceWrite', writableRoots: [], networkAccess: false,
+    excludeTmpdirEnvVar: true, excludeSlashTmp: true }],
+  ['danger-full-access', { type: 'dangerFullAccess' }]
+]);
+
+export function settingView(s) {
+  const sandbox = s.sandboxPolicy ?? s.sandbox;
+  const access = [...policies].find(([, value]) => value.type === sandbox?.type)?.[0] ?? 'custom';
+  const approval = typeof s.approvalPolicy === 'string' ? s.approvalPolicy : 'custom';
+  const model = s.model, effort = s.effort ?? s.reasoningEffort ?? null;
+  return { model, effort, access, approval,
+    version: digest([model, effort, sandbox, s.approvalPolicy, s.activePermissionProfile]) };
+}
+
+export async function validateOptions(data, models) {
+  const { model, effort, access, approval } = data;
+  if (model !== undefined || effort !== undefined) {
+    const row = (await models()).models.find(r => r.id === model);
+    requireState(row && row.efforts.includes(effort), '模型或思考强度已不可用。');
+  }
+  if (access !== undefined) {
+    requireState(policies.has(access), '请选择有效的执行权限。');
+    requireState(access !== 'danger-full-access' || data.confirmFull === true, '请确认完全访问权限。');
+  }
+  if (approval !== undefined) requireState(['untrusted', 'on-request', 'never'].includes(approval), '无效审批策略。');
+  return { model, effort, sandboxPolicy: policies.get(access), approvalPolicy: approval };
+}
+
+export function sharedControls({ client, identity, available, models, events, guard, recent }) {
+  const loading = new Map();
+  async function authorize() {
+    requireState(await available(), '共享连接已变化，请重新打开会话。');
+  }
+  async function catalog() {
+    await authorize();
+    const account = await identity(client);
+    const verify = async () => {
+      await authorize();
+      requireState(digest(await identity(client)) === digest(account), '账号已变化，请重新选择项目。');
+    };
+    const manager = projectManager({ client, account, authorize: verify, alone: verify });
+    const rows = [manager.temporary];
+    for (const thread of await recent()) {
+      const cwd = thread.cwd;
+      if (typeof cwd !== 'string' || !isAbsolute(cwd) || !basename(cwd) || manager.isScratch(cwd) ||
+          thread.attachedToThreadId != null || !await checked(cwd)) continue;
+      rows.push({ cwd, name: basename(cwd), parent: basename(dirname(cwd)), projectId: thread.projectId ?? null });
+    }
+    rows.push(...await manager.catalog());
+    const choices = new Map(rows.map(r => [digest([account, r.projectId, r.cwd]), r]));
+    return { manager, choices, verify };
+  }
+  async function options() {
+    const { choices, verify } = await catalog();
+    const { models: items } = await models();
+    await verify();
+    return { models: items, projects: [...choices].map(([key, r]) => ({
+      key, name: r.name, parent: r.parent, temporary: !!r.temporary
+    })) };
+  }
+  async function create(data) {
+    const { manager, choices, verify } = await catalog();
+    const project = choices.get(data.projectKey);
+    requireState(project && typeof data.text === 'string' && data.text.trim() && data.text.length <= 16000, '请确认项目和首条消息。');
+    const opts = await validateOptions(data, models);
+    if (project.temporary) await manager.prepareScratch();
+    await verify();
+    requireState(await checked(project.cwd), '项目目录不可用。');
+    const started = await client.request('thread/start', {
+      cwd: project.cwd, projectId: project.projectId ?? undefined, ephemeral: false,
+      model: opts.model, config: opts.effort ? { model_reasoning_effort: opts.effort } : undefined,
+      sandbox: data.access, approvalPolicy: opts.approvalPolicy
+    });
+    const t = started?.thread;
+    requireState(t?.id && !t.ephemeral && !t.parentThreadId && !t.attachedToThreadId &&
+      t.status?.type === 'idle' && t.cwd === project.cwd &&
+      (!project.projectId || t.projectId === project.projectId), '未能确认新会话的工作目录。');
+    const view = settingView(started);
+    for (const k of ['model', 'effort', 'access', 'approval']) {
+      requireState(data[k] === undefined || view[k] === data[k], '未确认会话设置，首条消息未发送。');
+    }
+    await verify();
+    requireState((await guard(t.id)).ok, '新会话写锁状态已变化。');
+    events.settings.set(t.id, view);
+    const result = await client.request('turn/start', { threadId: t.id, clientUserMessageId: data.clientId,
+      input: [{ type: 'text', text: data.text, text_elements: [] }] });
+    requireState(result?.turn?.id, '发送结果待核对，请刷新列表。');
+    return t;
+  }
+  async function subscribe(id, fresh = false) {
+    if (!fresh && events.settings.has(id)) return events.settings.get(id);
+    if (!loading.has(id)) {
+      const promise = client.request('thread/resume', { threadId: id, excludeTurns: true }).then(result => {
+        requireState(result?.thread?.id === id, '未恢复原会话。');
+        const view = settingView(result);
+        events.settings.set(id, view);
+        return view;
+      }).finally(() => loading.delete(id));
+      loading.set(id, promise);
+    }
+    return loading.get(id);
+  }
+  async function update(id, data, recheck) {
+    const opts = await validateOptions(data, models);
+    requireState(Object.values(opts).some(v => v !== undefined), '请选择要修改的设置。');
+    const current = await subscribe(id, true);
+    requireState(data.version === current.version, '桌面设置已变化，请重新打开设置。');
+    await recheck();
+    requireState(events.settings.get(id)?.version === data.version, '桌面设置已变化，请重新打开设置。');
+    await client.request('thread/settings/update', { threadId: id, ...opts });
+    const view = await subscribe(id, true);
+    for (const k of ['model', 'effort', 'access', 'approval']) {
+      requireState(data[k] === undefined || view[k] === data[k], '部分设置未生效，请重新核对。');
+    }
+    return view;
+  }
+  return { options, create, subscribe, update, available };
+}

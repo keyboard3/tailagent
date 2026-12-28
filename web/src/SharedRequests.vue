@@ -1,0 +1,59 @@
+<script setup lang="ts">
+import { ref, watch } from 'vue'
+type Question = { id:string;question:string;isOther:boolean;options?:{label:string;description:string}[] }
+type Pending = { key:string;title:string;detail?:string;questions?:Question[];canAccept?:boolean;desktopOnly?:boolean }
+const props=defineProps<{thread:string;turn:string;keys:string[];request:<T>(url:string,options?:RequestInit)=>Promise<T>}>()
+const emit=defineEmits<{refresh:[]}>()
+const requests=ref<Pending[]>([]),answers=ref<Record<string,string>>(Object.create(null))
+const busy=ref(false),problem=ref('')
+function post<T>(data:object){
+  return props.request<T>('/api/shared/'+props.thread,{method:'POST',headers:{'Content-Type':'application/json','X-Mobile-Request':'1'},
+    body:JSON.stringify({turnId:props.turn,...data}),signal:AbortSignal.timeout(15000)})
+}
+async function load(){
+  problem.value=''
+  try{requests.value=(await post<{requests:Pending[]}>({action:'pending'})).requests}
+  catch(e){problem.value=e instanceof Error?e.message:'暂时无法读取审批。'}
+}
+watch(()=>props.keys.join(','),load,{immediate:true})
+async function answer(item:Pending,accept?:boolean){
+  if(busy.value || !props.keys.includes(item.key))return
+  busy.value=true;problem.value=''
+  try{
+    const values=Object.fromEntries((item.questions??[]).map(q=>[q.id,answers.value[item.key+q.id]]))
+    await post({action:'answer',key:item.key,accept,answers:values})
+    requests.value=requests.value.filter(r=>r.key!==item.key)
+  }catch(e){problem.value=e instanceof Error?e.message:'请在桌面核对审批状态。'}
+  finally{busy.value=false;emit('refresh')}
+}
+</script>
+<template>
+  <section class="shared-requests" aria-live="polite">
+    <article v-for="r in requests" :key="r.key">
+      <strong>{{r.title}}</strong>
+      <pre v-if="r.detail">{{r.detail}}</pre>
+      <template v-if="r.questions">
+        <label v-for="q in r.questions" :key="q.id">{{q.question}}
+          <select v-if="q.options?.length" v-model="answers[r.key+q.id]">
+            <option v-for="o in q.options" :key="o.label" :value="o.label">{{o.label}} {{o.description}}</option>
+          </select>
+          <input v-if="!q.options?.length || q.isOther" v-model="answers[r.key+q.id]" placeholder="输入回答">
+        </label>
+        <button :disabled="busy" type="button" @click="answer(r)">提交回答</button>
+      </template>
+      <div v-else-if="!r.desktopOnly">
+        <button :disabled="busy" type="button" @click="answer(r,false)">拒绝</button>
+        <button v-if="r.canAccept" :disabled="busy" type="button" @click="answer(r,true)">允许本次</button>
+      </div>
+    </article>
+    <span v-if="problem" role="alert">{{problem}} <button type="button" @click="load">重新核对</button></span>
+  </section>
+</template>
+<style scoped>
+.shared-requests{max-height:32dvh;overflow:auto;font-size:14px;overflow-wrap:anywhere}
+article{padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--control);margin:6px 0}
+pre{white-space:pre-wrap;font-size:13px;user-select:text;direction:ltr;unicode-bidi:plaintext}
+label,input,select{display:block;width:100%;margin:8px 0}
+button,input,select{padding:8px 12px;border-radius:9px;background:var(--surface);border:1px solid var(--line);color:inherit;margin-right:8px}
+button:last-child{color:var(--green);font-weight:600}
+</style>

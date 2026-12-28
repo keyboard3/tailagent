@@ -13,6 +13,8 @@ import {createServeIdentity} from './owner-identity.mjs';
 import {createWebProcess} from './web-process.mjs';
 import {managementClient} from './maintenance.mjs';
 
+import {inspectDesktop} from './desktop.mjs';
+import {identity} from './windows-browser.mjs';
 import {createWindowsBrowser} from './windows-browser.mjs';
 import {prepareWindowsTailnet} from './windows-tailnet.mjs';
 import {createWindowsConnection} from './windows-connection.mjs';
@@ -43,7 +45,12 @@ async function macRuntime(web) {
   } catch (error) {
     if (error.code !== 'ENOENT') console.warn('双账号置顶配置不可用，仅显示当前账号可见的会话。');
   }
-  const gateway=createGateway({socket,guard:createGuard(socket),wake,allowedPins,allowPinnedSend});
+  const sharedAvailable=async()=>{
+    const result=await inspectDesktop(socket);
+    return result.mode==='shared' && Number.isSafeInteger(result.serverPid);
+  };
+  const gateway=createGateway({socket,guard:createGuard(socket),sharedGuard:createGuard(socket,{sharedOnly:true}),
+    sharedAvailable,identity,wake,allowedPins,allowPinnedSend});
   const owner=process.platform==='darwin'?createOwnerMode({gateway,currentAccountOnly}):undefined;
   const push=await startPush(gateway,owner);
   return {

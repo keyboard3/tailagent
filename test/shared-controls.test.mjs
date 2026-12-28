@@ -1,0 +1,112 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { createSharedEvents } from '../src/shared-events.mjs';
+import { sharedControls, validateOptions } from '../src/shared-controls.mjs';
+
+const threadId = randomUUID();
+const turn = { id: randomUUID(), status: 'inProgress', items: [] };
+const params = { threadId, turnId: turn.id, command: 'printf hello', cwd: '/tmp' };
+const approval = { id: 22, method: 'item/commandExecution/requestApproval', params };
+const models = async () => ({ models: [{ id: 'a', efforts: ['low', 'high'] }] });
+
+test('shared approvals are scoped, one-shot and invalidated by Desktop resolution, disconnect or completion', async () => {
+  const state = createSharedEvents(), replies = [];
+  const push = () => {
+    state.receive(approval, r => replies.push(r));
+    return { key: state.list(threadId, turn)[0].key, turnId: turn.id, accept: true };
+  };
+  const answer = push();
+  await assert.rejects(state.answer(randomUUID(), turn, answer));
+  await assert.rejects(state.answer(threadId, turn, { ...answer, turnId: 'old' }));
+  await state.answer(threadId, turn, answer);
+  await assert.rejects(state.answer(threadId, turn, answer));
+  for (const invalidate of [
+    () => state.receive({ method: 'serverRequest/resolved', params: { threadId, requestId: 22 } }),
+    () => state.receive({ method: 'turn/completed', params: { threadId, turn } }),
+    () => state.reset()
+  ]) {
+    const stale = push();
+    invalidate();
+    await assert.rejects(state.answer(threadId, turn, stale));
+  }
+  assert.deepEqual(replies, [{ decision: 'accept' }]);
+});
+
+test('shared replies respect offered decisions and turn-only grants', async () => {
+  const state = createSharedEvents(), replies = [];
+  state.receive({ ...approval, params: { ...params, availableDecisions: ['cancel'] } }, r => replies.push(r));
+  const data = { key: state.list(threadId, turn)[0].key, turnId: turn.id };
+  await assert.rejects(state.answer(threadId, turn, { ...data, accept: true }));
+  await state.answer(threadId, turn, { ...data, accept: false });
+  const permissions = { network: { enabled: true }, fileSystem: null };
+  state.receive({ id: 42, method: 'item/permissions/requestApproval', params: { ...params, permissions } }, r => replies.push(r));
+  await state.answer(threadId, turn, { ...data, key: state.list(threadId, turn)[0].key, accept: true });
+  assert.deepEqual(replies, [{ decision: 'cancel' }, { permissions, scope: 'turn' }]);
+});
+
+test('file approval requires a complete matching diff, and secret prompts stay on Desktop', async () => {
+  const state = createSharedEvents();
+  state.receive({ id: 1, method: 'item/fileChange/requestApproval', params: { ...params, itemId: 'x' } });
+  assert.equal(state.list(threadId, turn)[0].desktopOnly, true);
+  const changes = [{ path: 'a.txt', diff: '+hello' }];
+  const active = { ...turn, items: [{ id: 'x', type: 'fileChange', changes }] };
+  const view = state.list(threadId, active)[0];
+  assert.match(view.detail, /hello/);
+  changes[0].diff = '+changed';
+  await assert.rejects(state.answer(threadId, active, { key: view.key, turnId: turn.id, accept: true }), /已变化/);
+  assert.notEqual(state.list(threadId, active)[0].key, view.key);
+  state.receive({ id: 2, method: 'item/tool/requestUserInput', params: { ...params, questions: [{ id: 's', isSecret: true, question: 'secret' }] } });
+  assert.doesNotMatch(JSON.stringify(state.list(threadId, turn)), /secret/);
+});
+
+test('questions validate the offered answers and only return requested fields', async () => {
+  const state = createSharedEvents();
+  let response;
+  const questions = [{ id: 'q', question: 'Pick one', options: [{ label: 'A' }] }];
+  state.receive({ id: 42, method: 'item/tool/requestUserInput', params: { ...params, questions } }, r => { response = r; });
+  const data = { turnId: turn.id, key: state.list(threadId, turn)[0].key };
+  await assert.rejects(state.answer(threadId, turn, { ...data, answers: { q: 'B' } }));
+  await state.answer(threadId, turn, { ...data, answers: { q: 'A', extra: 'unwanted' } });
+  assert.equal(JSON.stringify(response), '{"answers":{"q":{"answers":["A"]}}}');
+});
+
+test('model and permission choices cannot inject arbitrary server settings', async () => {
+  for (const choice of [{ model: 'a', effort: 'ultra' }, { access: 'danger-full-access' },
+    { access: 'other' }, { approval: 'unknown' }, { model: 'b', effort: 'low' }]) {
+    await assert.rejects(validateOptions(choice, models));
+  }
+  const safe = await validateOptions({ access: 'workspace-write', writableRoots: ['/'], networkAccess: true }, models);
+  assert.deepEqual(safe.sandboxPolicy.writableRoots, []);
+  assert.equal(safe.sandboxPolicy.networkAccess, false);
+  assert.equal((await validateOptions({ access: 'danger-full-access', confirmFull: true }, models)).sandboxPolicy.type, 'dangerFullAccess');
+});
+
+test('recheck settings version and roundtrip updates without forcing a new sandbox', async () => {
+  const events = createSharedEvents();
+  const live = { thread: { id: threadId }, model: 'a', reasoningEffort: 'low', sandbox: { type: 'readOnly' } };
+  let writes = 0;
+  const client = { async request(method, args) {
+    if (method === 'thread/resume') return live;
+    assert.equal(method, 'thread/settings/update');
+    assert.equal(args.sandboxPolicy, undefined);
+    writes++;
+    live.reasoningEffort = args.effort;
+  } };
+  const controls = sharedControls({ client, models, events });
+  const old = await controls.subscribe(threadId);
+  const change = { model: 'a', effort: 'high', version: old.version };
+  live.model = 'another';
+  await assert.rejects(controls.update(threadId, change, async () => {}), /已变化/);
+  assert.equal(writes, 0);
+  live.model = 'a';
+  await assert.rejects(controls.update(threadId, change, async () => {
+    events.receive({ method: 'thread/settings/updated', params: { threadId, threadSettings: { model: 'another' } } });
+  }), /已变化/);
+  assert.equal(writes, 0);
+  const current = await controls.update(threadId, change, async () => {});
+  assert.equal(current.effort, 'high');
+  assert.equal(current.access, 'read-only');
+  events.receive({ method: 'thread/settings/updated', params: { threadId, threadSettings: { model: 'a', effort: 'low' } } });
+  assert.equal((await controls.subscribe(threadId)).effort, 'low');
+});

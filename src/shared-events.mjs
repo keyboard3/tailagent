@@ -1,0 +1,101 @@
+import { settingView } from './shared-controls.mjs';
+import { randomUUID } from 'node:crypto';
+
+const methods = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval',
+  'item/permissions/requestApproval', 'item/tool/requestUserInput']);
+const invalid = message => Object.assign(new Error(message), { statusCode: 409 });
+
+function describe({ method, params: p }, turn) {
+  const reason = typeof p.reason === 'string' ? p.reason : '';
+  if (method === 'item/tool/requestUserInput') {
+    if (!Array.isArray(p.questions) || !p.questions.length || !p.questions.every(q =>
+      q && !q.isSecret && typeof q.id === 'string' && typeof q.question === 'string' &&
+      (q.options == null || Array.isArray(q.options) && q.options.every(o => typeof o?.label === 'string')))) return;
+    return { title: '需要你的回答', questions: p.questions };
+  }
+  if (method === 'item/commandExecution/requestApproval') {
+    const choices = p.availableDecisions ?? ['accept', 'decline'];
+    if (!Array.isArray(choices) || !choices.some(v => v === 'decline' || v === 'cancel')) return;
+    const content = [p.cwd, p.command, reason, p.environmentId, p.networkApprovalContext, p.additionalPermissions]
+      .filter(Boolean).map(v => typeof v === 'string' ? v : JSON.stringify(v, null, 2)).join('\n');
+    return { title: '允许执行命令？', detail: content, canAccept: Boolean(p.command && p.cwd && choices.includes('accept')) };
+  }
+  if (method === 'item/fileChange/requestApproval') {
+    const changes = turn.items.find(i => i.type === 'fileChange' && i.id === p.itemId)?.changes;
+    if (p.grantRoot || !Array.isArray(changes) || !changes.length || !changes.every(c => c.path && c.diff)) return;
+    return { title: '允许修改文件？', detail: [reason, ...changes.map(c => [c.path, c.kind && JSON.stringify(c.kind), c.diff].filter(Boolean).join('\n'))].join('\n'), canAccept: true };
+  }
+  if (method === 'item/permissions/requestApproval' && p.permissions) {
+    return { title: '授予本轮权限？', detail: [p.cwd, p.environmentId, reason, JSON.stringify(p.permissions, null, 2)].filter(Boolean).join('\n'), canAccept: true };
+  }
+}
+
+export function createSharedEvents() {
+  const requests = new Map();
+  const settings = new Map();
+  function reset() { requests.clear(); settings.clear(); }
+  function receive(message, reply) {
+    const { id, method, params: p } = message;
+    if (!p || typeof p.threadId !== 'string') return;
+    if (method === 'thread/settings/updated' && p.threadSettings) settings.set(p.threadId, settingView(p.threadSettings));
+    if (method === 'thread/closed') settings.delete(p.threadId);
+    for (const [key, entry] of requests) {
+      const m = entry.message;
+      if (m.params.threadId !== p.threadId) continue;
+      if (method === 'thread/closed' || (method === 'turn/completed' && p.turn?.id === m.params.turnId) ||
+          (method === 'serverRequest/resolved' && p.requestId === m.id)) requests.delete(key);
+      if (id != null && m.id === id) return;
+    }
+    if (id != null && p.turnId && methods.has(method) && requests.size < 128) {
+      requests.set(randomUUID(), { message, reply });
+    }
+  }
+  function list(threadId, turn) {
+    if (turn?.status !== 'inProgress') return [];
+    const result = [];
+    for (let [key, entry] of [...requests]) {
+      const { message } = entry;
+      if (message.params.threadId !== threadId || message.params.turnId !== turn.id) continue;
+      const view = describe(message, turn);
+      const rendered = JSON.stringify(view);
+      const snapshot = rendered && rendered.length <= 65536 ? rendered : null;
+      // An approval only applies to the exact details reviewed in the browser.
+      if (entry.snapshot !== undefined && entry.snapshot !== snapshot) {
+        requests.delete(key);
+        key = randomUUID();
+        requests.set(key, entry);
+      }
+      entry.snapshot = snapshot;
+      result.push(snapshot ? { key, ...view }
+        : { key, title: '请在桌面核对完整请求', desktopOnly: true });
+    }
+    return result;
+  }
+  async function answer(threadId, turn, data) {
+    const entry = requests.get(data.key);
+    const view = list(threadId, turn).find(v => v.key === data.key);
+    if (!entry || !view || view.desktopOnly || data.turnId !== turn.id) throw invalid('请求已变化，请刷新会话。');
+    const { method, params } = entry.message;
+    let result;
+    if (view.questions) {
+      const answers = Object.create(null);
+      for (const q of view.questions) {
+        const value = data.answers?.[q.id];
+        if (typeof value !== 'string' || !value.trim() || value.length > 10000 ||
+            (q.options?.length && !q.isOther && !q.options.some(o => o.label === value))) throw invalid('请逐项回答问题。');
+        answers[q.id] = { answers: [value] };
+      }
+      result = { answers };
+    } else {
+      if (typeof data.accept !== 'boolean' || data.accept && !view.canAccept) throw invalid('请选择允许或拒绝。');
+      const deny = params.availableDecisions && !params.availableDecisions.includes('decline') ? 'cancel' : 'decline';
+      result = method === 'item/permissions/requestApproval'
+        ? { permissions: data.accept ? params.permissions : {}, scope: 'turn' }
+        : { decision: data.accept ? 'accept' : deny };
+    }
+    requests.delete(data.key);
+    await entry.reply(result);
+    return { state: 'submitted' };
+  }
+  return { receive, reset, list, answer, settings };
+}
