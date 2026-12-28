@@ -73,7 +73,7 @@ export async function probeRelease(dir,{origin='http://127.0.0.1:4327',attempts=
   const local=['127.0.0.1','localhost','[::1]'].includes(new URL(origin).hostname)
   for(let i=0;i<attempts;i++){
     try{
-      const signal=AbortSignal.timeout(2500)
+      let signal=AbortSignal.timeout(2500)
       const get=(path,generation)=>fetch(origin+path,{
         headers:{'X-Mobile-Request':'1',...(generation&&{'X-Owner-Generation':generation})},
         redirect:'error',signal
@@ -84,7 +84,11 @@ export async function probeRelease(dir,{origin='http://127.0.0.1:4327',attempts=
         const owner=await status.json()
         if(typeof owner.generation==='string'){
           const shared=local&&owner.host==='Windows'&&owner.sharedWorkspace===true
-          if(!shared||await sharedWorkspaceReady(get))return true
+          if(!shared)return true
+          // The first authenticated connection also warms the Windows process
+          // verifier. Give it the same budget as the shared RPC transport.
+          signal=AbortSignal.timeout(15000)
+          if(await sharedWorkspaceReady(get))return true
         }
       }
     }catch{}

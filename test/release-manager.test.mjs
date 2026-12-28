@@ -37,11 +37,14 @@ test('Windows shared release requires a generation-bound read of the real list r
   assert.equal(await run(),true)
   assert.deepEqual(requests.slice(-2).map(r=>r.path),[shared+'/status',shared+'/threads'])
   assert.equal(requests.at(-1).options.headers['X-Owner-Generation'],session.generation)
-  for(const {options} of requests){
+  const initial=requests[0].options.signal
+  const connection=requests.at(-1).options.signal
+  assert.notEqual(initial,connection)
+  for(const {options,path} of requests){
     assert.equal(options.headers['X-Mobile-Request'],'1')
     assert.equal(options.method??'GET','GET')
     assert.equal(options.body,undefined)
-    assert.equal(options.signal,requests[0].options.signal)
+    assert.equal(options.signal,path.startsWith(shared+'/')?connection:initial)
   }
 })
 
