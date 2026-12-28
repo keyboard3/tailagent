@@ -2,6 +2,7 @@
 import { computed, onScopeDispose, ref, shallowReactive, watch } from 'vue'
 import SentPicture from './SentPicture.vue'
 import type { Item } from './thread'
+import type { Suggestion } from './suggestion'
 import { parseMessage, renderMessage, type DiagramResult } from './markdown'
 import { renderDiagram } from './diagram-renderer'
 
@@ -12,13 +13,16 @@ const props = defineProps<{
   pictures?: Item['assistantPreviews']
   threadId?: string
   generation?: string
+  actions?: Suggestion[]
 }>()
+const emit = defineEmits<{ agree: [text: string] }>()
+const all = computed(() => props.actions?.find(action => !action.anchor))
 const thumbnails = ref<HTMLUListElement>()
 const maxDiagrams = 6
 const parsed = computed(() => parseMessage(props.text, props.compact))
 const results = shallowReactive(new Map<string, DiagramResult>())
 const pending = new Map<string, symbol>()
-const html = computed(() => renderMessage(parsed.value.tokens, results))
+const html = computed(() => renderMessage(parsed.value.tokens, results, props.actions))
 
 watch(() => parsed.value.diagrams, diagrams => {
   const current = new Set(diagrams.map(diagram => diagram.key))
@@ -77,6 +81,13 @@ async function copyCode(button: HTMLButtonElement) {
 
 async function handleMarkdownClick(event: MouseEvent) {
   if (!(event.target instanceof Element)) return
+  const reply = event.target.closest<HTMLButtonElement>('button.quick-agree[data-action]')
+  if (reply) {
+    event.stopPropagation()
+    const action = props.actions?.[Number(reply.dataset.action)]
+    if (action?.anchor) emit('agree', action.text)
+    return
+  }
   const copy = event.target.closest<HTMLButtonElement>('button.copy-code')
   if (copy) {
     event.stopPropagation()
@@ -117,6 +128,7 @@ async function handleMarkdownClick(event: MouseEvent) {
 
 <template>
   <div v-bind="$attrs" class="markdown" v-html="html" @click="handleMarkdownClick"></div>
+  <button v-if="all" class="quick-agree agree-all" type="button" @click.stop="emit('agree', all.text)">{{ all.label }}</button>
   <ul v-if="pictures?.length && threadId && generation" ref="thumbnails"
     class="sent-files sent-files--pictures assistant-pictures" aria-label="助手图片">
     <SentPicture v-for="picture in pictures" :key="threadId + ':' + generation + ':' + picture.token"
@@ -126,6 +138,16 @@ async function handleMarkdownClick(event: MouseEvent) {
 </template>
 
 <style scoped>
+.markdown :deep(.quick-agree), .agree-all {
+  display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;
+  white-space: nowrap; margin-inline: 5px; padding: 0 11px; min-height: 29px;
+  font-family: inherit; font-size: 13px; font-weight: 550; line-height: 1.3;
+  border: 1px solid var(--edge); border-radius: 999px; color: var(--ink); background: var(--surface);
+  cursor: pointer; touch-action: manipulation; user-select: none;
+}
+.markdown :deep(.quick-agree:hover) { background: var(--control-active); }
+.agree-all { margin: 8px 0 2px; min-height: 34px; color: var(--on-accent); background: var(--accent); border-color: transparent; }
+@media (pointer: coarse) { .markdown :deep(.quick-agree), .agree-all { min-height: 36px; padding-inline: 14px; } }
 .markdown :deep(.code-block) {
   min-width: 0; margin: .7em 0; border-radius: 13px; background: var(--surface);
   border: 1px solid var(--line); overflow: hidden;

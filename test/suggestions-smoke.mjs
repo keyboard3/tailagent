@@ -92,36 +92,53 @@ async function scene(answer, desktop = false, live = false) {
   return { page, calls, check }
 }
 try {
+  const push = '下一步建议推送这两个提交到远端 main，随后分别安排 Windows 和 Mac 升级及真机验收。'
+  for (const desktop of [false, true]) {
+    const text = '| 提交 | 内容 |\n|---|---|\n| `8206651` | R1–R6 功能及测试 |\n| `a75a102` | 中英文 README |\n\n**当前 main 分支领先远端 2 个提交，尚未推送或部署。**\n\n' + push
+    const { page, check } = await scene({ text }, desktop)
+    assert.equal(await page.locator('.quick-agree').count(), 1)
+    assert.equal(await page.locator('table .quick-agree, .suggestion-actions').count(), 0)
+    const sentence = page.locator('.markdown p').filter({ hasText: push })
+    const button = sentence.getByRole('button', { name: '同意', exact: true })
+    assert.equal(await button.evaluate(el => el.previousSibling.textContent), push)
+    if (process.env.INLINE_PREVIEW) await page.locator('[data-message="msg"] .markdown').screenshot({
+      path: '.tmp/inline-' + (desktop ? 'desktop' : 'mobile') + '.png',
+    })
+    await button.click()
+    await check('同意：' + push)
+  }
   for (const desktop of [false, true]) {
     const { page, check } = await scene({ text: '本轮验证完成。\n\n**下一轮建议进入 R5「首次连接」**，重点完善环境检查、手机扫码连接和故障诊断。' }, desktop)
-    assert.deepEqual(await page.locator('.quick-agree').allTextContents(), ['确定'])
+    assert.deepEqual(await page.locator('.markdown .quick-agree').allTextContents(), ['同意'])
     await page.locator('.quick-agree').click()
-    await check('同意')
+    await check('同意：下一轮建议进入 R5「首次连接」，重点完善环境检查、手机扫码连接和故障诊断。')
   }
   for (const [text, index, expected] of [
-    ['下一阶段建议补充测试。接下来建议完善文档。', 0, '全部同意'],
-    ['建议如下：\n\n- 补充测试\n- 完善文档', 2, '只同意这一项：完善文档'],
-    ['下一步建议：\n\n1. 补充测试\n2. 完善文档', 0, '全部同意'],
+    ['下一阶段建议补充测试。接下来建议完善文档。', 2, '全部同意：\n- 下一阶段建议补充测试。\n- 接下来建议完善文档。'],
+    ['建议如下：\n\n- 补充测试\n- 完善文档', 1, '只同意这一项：完善文档'],
+    ['下一步建议：\n\n1. 补充测试\n2. 完善文档', 2, '全部同意：\n- 补充测试\n- 完善文档'],
   ]) {
     const { page, check } = await scene({ text })
     const buttons = page.locator('.quick-agree')
     assert.equal(await buttons.count(), 3)
-    assert.equal(await buttons.first().textContent(), '全部同意')
-    assert.deepEqual(await buttons.locator('strong').allTextContents(), ['建议1', '建议2'])
+    assert.deepEqual(await buttons.allTextContents(), ['同意', '同意', '全部同意'])
+    const nearby = await page.locator('.markdown .quick-agree').evaluateAll(nodes => nodes.map(el => el.previousSibling.textContent))
+    assert.match(nearby[0], /补充测试。?$/)
+    assert.match(nearby[1], /完善文档。?$/)
     await buttons.nth(index).evaluate(el => { el.click(); el.click() })
     await check(expected)
   }
   {
     const { page, check } = await scene({ text: '建议二选一：\n\n- 使用本地服务\n- 使用云服务' })
     assert.equal(await page.locator('.quick-agree').count(), 2)
-    assert.deepEqual(await page.locator('.quick-agree strong').allTextContents(), ['方案1', '方案2'])
+    assert.deepEqual(await page.locator('li .quick-agree').allTextContents(), ['选择', '选择'])
     await page.locator('.quick-agree').last().click()
     await check('选择：使用云服务')
   }
   for (const [text, expected] of [
-    ['我建议先检查记录。检查通过后推送主分支。', '同意'],
+    ['我建议先检查记录。检查通过后推送主分支。', '同意：我建议先检查记录。'],
     ['是否删除旧备份？\n请选择\nA1：检查后执行\nA2：检查记录', 'A1 检查后执行'],
-    ['我建议下一步补充测试。', '同意'],
+    ['我建议下一步补充测试。', '同意：我建议下一步补充测试。'],
     ['请选择\nA1：继续\nA2：检查记录', 'A1 继续'],
     ['是否删除旧备份？\n' + '这是说明\n'.repeat(12) +
       '请选择\nA1：执行迁移\n仅在演练环境，先备份\nA2：稍后处理', 'A1 执行迁移\n仅在演练环境，先备份'],
@@ -138,6 +155,11 @@ try {
     await check(desktop ? 'D1-C 只快进更新 main 并推送' : 'A1 检查现有会话')
   }
   for (const text of [
+    '| 建议 | 结果 |\n|---|---|\n| 我建议推送代码。 | R1–R6 功能及测试 |',
+    'R1–R6 功能及测试\n\n本轮已完成。',
+    '下一步建议如下：\n\n~~~text\n我建议推送 main。\n~~~',
+    '下一步建议：\n\nR1–R6 功能及测试',
+    '下一步建议：\n\n> 我建议推送 main。',
     '> 我建议提交代码。\n\n~~~\nA1 推送\n~~~',
     '本轮已完成环境检查、手机扫码连接和故障诊断。',
     '下一轮不建议部署。此前建议已处理。',

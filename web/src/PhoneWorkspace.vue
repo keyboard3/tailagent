@@ -9,7 +9,6 @@ import {
   Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, Globe, History, LoaderCircle, Menu,
   MessageSquare, Monitor, RefreshCw, Square, X,
 } from 'lucide-vue-next'
-import AgreeButton from './AgreeButton.vue'
 import { suggestionFor } from './suggestion'
 import PhoneQuestions from './PhoneQuestions.vue'
 import ToolActivity from './ToolActivity.vue'
@@ -1422,6 +1421,8 @@ onBeforeUnmount(() => {
                 </details>
                 <MessageBody v-else-if="item.text" :class="{ 'phone-user-bubble': item.kind === 'user' }"
                   :text="item.text" :compact="item.kind === 'user'"
+                  :actions="settingsAllowed && turn.id === detail?.turns.at(-1)?.id && suggestion?.itemId === item.id ? suggestion.actions : undefined"
+                  @agree="agree(turn.id, item.id, $event)"
                   :pictures="direct && item.kind !== 'user' ? item.assistantPreviews : undefined"
                   :thread-id="selectedId" :generation="props.generation" />
                 <PhoneQuestions v-if="item.questions?.length" :questions="item.questions" :replies="replies"
@@ -1429,8 +1430,6 @@ onBeforeUnmount(() => {
                   :disabled="!writeAllowed" @submit="submitChoices(turn.id, item.id, $event)" />
                 <ChatImages v-if="direct && item.images?.length" :thread-id="selectedId" :scope="scope" :images="item.images" />
                 <CopyAnswer v-if="item.kind === 'answer' && item.text" :text="item.text" />
-                <AgreeButton v-if="settingsAllowed && turn.id === detail?.turns.at(-1)?.id && suggestion?.itemId === item.id"
-                  :key="turn.id + item.id" :actions="suggestion.actions" @agree="agree(turn.id, item.id, $event)" />
                 <ul v-if="item.files?.length" class="sent-files" aria-label="已发文件"
                   :class="{ 'sent-files--pictures': direct && item.files.some((_, index) => item.uploadPreviews?.[index]) }">
                   <template v-for="(file, index) in item.files" :key="index">

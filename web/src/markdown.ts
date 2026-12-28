@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it'
+import type { Suggestion } from './suggestion'
 import { windowsLinks } from '../../src/markdown-windows.mjs'
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true })
@@ -110,6 +111,44 @@ export function parseMessage(text: string, compact = false) {
   return { tokens, diagrams }
 }
 
-export function renderMessage(tokens: Token[], diagrams: ReadonlyMap<string, DiagramResult>) {
-  return markdown.renderer.render(tokens, markdown.options, { diagrams })
+export function inlineText(token: Token) {
+  if (token.type === 'text' || token.type === 'code_inline') return token.content
+  return token.type === 'softbreak' || token.type === 'hardbreak' ? '\n' : ''
+}
+
+// Only the numeric action index enters the markup. The actual reply stays in Vue.
+type Insertion = { offset: number; html: string }
+for (const type of ['text', 'code_inline']) {
+  const original = markdown.renderer.rules[type]!
+  markdown.renderer.rules[type] = (tokens, index, options, env, renderer) => {
+    const token = tokens[index]
+    const inserts = (env?.buttons as Map<Token, Insertion[]> | undefined)?.get(token)
+    if (!inserts) return original(tokens, index, options, env, renderer)
+    if (type === 'code_inline') return original(tokens, index, options, env, renderer) + inserts[0].html
+    let from = 0, html = ''
+    for (const { offset, html: button } of inserts) {
+      html += escape(token.content.slice(from, offset)) + button
+      from = offset
+    }
+    return html + escape(token.content.slice(from))
+  }
+}
+
+export function renderMessage(tokens: Token[], diagrams: ReadonlyMap<string, DiagramResult>, actions?: Suggestion[]) {
+  const buttons = new Map<Token, Insertion[]>()
+  actions?.forEach(({ anchor, label }, index) => {
+    if (!anchor) return
+    let offset = anchor.end
+    for (const child of tokens[anchor.block]?.children ?? []) {
+      const length = inlineText(child).length
+      if (offset > length) { offset -= length; continue }
+      if (child.type !== 'text' && child.type !== 'code_inline') return
+      const html = `<button type="button" class="quick-agree" data-action="${index}" title="发送选择并保留草稿">${escape(label)}</button>`
+      const list = buttons.get(child) ?? []
+      list.push({ offset, html })
+      buttons.set(child, list)
+      break
+    }
+  })
+  return markdown.renderer.render(tokens, markdown.options, { diagrams, buttons })
 }
