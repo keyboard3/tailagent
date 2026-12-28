@@ -18,6 +18,7 @@ import AttachmentPicker from './AttachmentPicker.vue'
 import AttachmentImage from './AttachmentImage.vue'
 import { attachmentLimit, attachmentsMaxBytes, isClipboardImage, prepareAttachment } from './attachments'
 import MessageBody from './MessageBody.vue'
+import CopyAnswer from './CopyAnswer.vue'
 import ChatImages from './ChatImages.vue'
 import ConnectionStatus from './ConnectionStatus.vue'
 import { useImmersiveConversation } from './immersive'
@@ -2025,6 +2026,7 @@ onBeforeUnmount(() => {
                     <span class="sr-only">Codex 最终回复</span>
                     <MessageBody v-if="item.text" :text="item.text" />
                   <ChatImages :scope="scope" v-if="item.images?.length" :thread-id="selected.id" :images="item.images" />
+                    <CopyAnswer v-if="item.text" :text="item.text" />
                     <template v-if="latest?.id === turn.id && suggestion?.itemId === item.id && readiness.allowed">
                       <AgreeButton :key="turn.id + item.id" :actions="suggestion.actions" @agree="agree(turn.id, item.id, $event)" />
                       <p v-if="suggestionErrors.get(selected.id)" role="alert">{{ suggestionErrors.get(selected.id) }}</p>

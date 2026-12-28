@@ -30,8 +30,34 @@ async function scene(mode) {
     detail.turns[0].status='inProgress'
   }
   const other = { ...thread, id: randomUUID(), title: '其他会话' }
+  if(mode==='project-plus'){
+    thread.projectKey='project-id'
+    const prefix='mobidesk:phone:Windows:'+status.scope+':'
+    await page.addInitScript(({prefix,token})=>{
+      localStorage.setItem(prefix+'new-pending:',token)
+      localStorage.setItem(prefix+'new-text:','待核对旧消息')
+    },{prefix,token:thread.id})
+  }
+  if(mode==='actions'){
+    thread.running=true
+    detail.turns[0].items.push(
+      {id:'question',kind:'user',text:'用户原文'},
+      {id:'work',kind:'progress',text:'处理中间结果'},
+      {id:'answer2',kind:'answer',text:'**说明** [链接](https://example.org)\n\n```js\nconst n = 42\n```'}
+    )
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator,'clipboard',{value:{async writeText(text){
+        if(window.denyCopy)throw new Error('denied')
+        window.copiedAnswer=text
+      }}})
+    })
+    thread.canPin=false
+    detail.activeId='before'
+    detail.turns[0].status='inProgress'
+  }
   const otherPath = '/api/owner/threads/' + other.id
   const webAck = Promise.withResolvers()
+  const reclaimAck = Promise.withResolvers()
   const webStarted = Promise.withResolvers()
   const ack = Promise.withResolvers()
   const started = Promise.withResolvers()
@@ -63,6 +89,7 @@ async function scene(mode) {
           return await reply({ state: 'requested' })
         }
         if (body.action === 'reclaim') {
+          await reclaimAck.promise
           detail.desktop = { phase: 'waiting', canSend: false, message: '等待桌面退出' }
           return await reply({ state: 'waiting' })
         }
@@ -85,7 +112,10 @@ async function scene(mode) {
       if (key === '/api/owner/threads') return await reply({ threads: [thread, other] })
       if (key === otherPath) return await reply({ activeId: null, requests: [], turns: [], settings: detail.settings })
       if (key === '/api/owner/models') return await reply({ models: [{ id: 'fixture', displayName: '示例模型', efforts: ['high'] }] })
-      if (key === '/api/owner/projects') return await reply({ projects: [] })
+      if (key === '/api/owner/projects') return await reply({ projects: mode==='project-plus'?[{key:'proj',name:thread.project,source:thread.id}]:[],temporary:{key:'temp',name:'临时会话',temporary:true} })
+      if (key === path+'/transcript') return await reply({complete:true,turns:[
+        {id:'older',items:[{kind:'user',text:'**早期问题**'}]},...detail.turns
+      ]})
       if (key === '/api/owner/account') return await reply({ limits: [] })
       if (key === path + '/live' || key === otherPath + '/live') return await route.fulfill({ contentType: 'application/x-ndjson', body: '{"type":"ready"}\n' })
       assert.equal(key, path)
@@ -105,12 +135,60 @@ async function scene(mode) {
   })
   try {
     await page.goto(origin)
+    if(mode==='project-plus'){
+      const plus=page.getByRole('button',{name:'在 示例项目 新建会话'})
+      await plus.tap()
+      const draft=page.getByLabel('新会话草稿')
+      await page.locator('.new-project').filter({hasText:thread.project}).waitFor()
+      assert.equal(await draft.inputValue(),'')
+      await draft.fill('新的项目消息')
+      assert.ok(await page.getByLabel('创建并发送').isEnabled())
+      await page.reload()
+      await page.locator('.new-project').filter({hasText:thread.project}).waitFor()
+      assert.equal(await draft.inputValue(),'新的项目消息')
+      const prefix='mobidesk:phone:Windows:'+status.scope+':'
+      assert.deepEqual(await page.evaluate(p=>[localStorage.getItem(p+'new-pending:'),localStorage.getItem(p+'new-text:')],prefix),[thread.id,'待核对旧消息'])
+      assert.deepEqual(posts,[])
+      return
+    }
     await page.locator('.phone-thread').filter({ hasText: thread.title }).click()
     const send = page.locator('.phone-send')
     const model = page.locator('.model-trigger')
     const handoff = page.locator('.phone-handoff')
     const draft = page.getByLabel('会话草稿')
     const sync = () => page.getByLabel('重新同步会话').click()
+    if(mode==='actions'){
+      await page.getByText('上一轮回复').first().waitFor()
+      const buttons=page.getByRole('button',{name:'复制这条回答为 Markdown'})
+      assert.equal(await buttons.count(),2)
+      await buttons.last().tap()
+      await buttons.last().getByText('已复制').waitFor()
+      assert.equal(await page.evaluate(()=>window.copiedAnswer),detail.turns[0].items.at(-1).text)
+      await page.evaluate(()=>{window.denyCopy=true})
+      await buttons.first().tap()
+      const source=page.getByLabel('回答原文')
+      await source.waitFor()
+      assert.equal(await source.evaluate(el=>el.value.slice(el.selectionStart,el.selectionEnd)),'上一轮回复')
+      await page.getByRole('dialog',{name:'手动复制回答'}).getByText('关闭').click()
+      await page.getByRole('button',{name:'重命名会话'}).click()
+      const dialog=page.getByRole('dialog',{name:'重命名会话'})
+      await dialog.locator('input').fill('处理中改名')
+      await dialog.getByRole('button',{name:'保存'}).click()
+      await page.getByRole('button',{name:'复制会话为 Markdown'}).click()
+      const preview=page.getByLabel('Markdown 预览')
+      await preview.waitFor()
+      assert.match(await preview.inputValue(),/早期问题[\s\S]*上一轮回复/)
+      await page.getByRole('dialog').getByText('关闭').click()
+      await page.getByRole('button',{name:'最近会话',exact:true}).click()
+      await page.getByRole('button',{name:'置顶：处理中改名',exact:true}).click()
+      await page.getByRole('button',{name:'取消置顶：处理中改名',exact:true}).first().waitFor()
+      await page.locator('.phone-new-action').tap()
+      await page.getByLabel('新会话草稿').fill('测试草稿')
+      await page.getByText('临时会话',{exact:true}).first().waitFor()
+      assert.ok(await page.getByRole('button',{name:'创建并发送'}).isEnabled())
+      assert.deepEqual(posts,[])
+      return
+    }
     if(mode==='cache'){
       await page.getByText('上一轮回复').first().waitFor()
       const open = async title => {
@@ -257,6 +335,10 @@ async function scene(mode) {
     await sync()
     await page.getByText('桌面状态待核对').waitFor()
     await page.getByRole('button', { name: '核对并接回' }).click()
+    await page.getByRole('button', { name: '核对中…' }).waitFor()
+    assert.ok(await page.locator('.phone-new-action').isEnabled())
+    assert.ok(await send.isDisabled())
+    reclaimAck.resolve()
     await page.getByText(/尚未接回。等待桌面退出/).waitFor()
     assert.deepEqual(posts[2], { action: 'reclaim', expectedTurnId: 'running' })
     assert.ok(await send.isDisabled())
@@ -291,6 +373,6 @@ async function scene(mode) {
   }
 }
 try {
-  for (const mode of ['cache','preview','handoff-delay','existing','web','steer','windows', 'mac', 'off']) await scene(mode)
+  for (const mode of ['project-plus','actions','cache','preview','handoff-delay','existing','web','steer','windows', 'mac', 'off']) await scene(mode)
   console.log('PASS single-thread desktop handoff, queue, progress, reclaim and capability gates')
 } finally { await browser.close() }

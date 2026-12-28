@@ -160,6 +160,15 @@ function event(type, turn_id = 'turn-1') {
   return JSON.stringify({ type:'event_msg', payload:{type, turn_id} }) + '\n';
 }
 
+test('oversized tool output only blocks lifecycle evidence older than itself', async t => {
+  const args = await fixture(t);
+  const tool = JSON.stringify({type:'response_item',payload:{output:'x'.repeat(1667311)}}) + '\n';
+  await fs.writeFile(args.path, meta() + tool + event('task_complete') + event('token_count'));
+  assert.deepEqual(await readWindowsEvent(args), {type:'task_complete',turnId:'turn-1'});
+  await fs.writeFile(args.path, meta() + event('task_complete') + tool);
+  assert.equal(await readWindowsEvent(args), null);
+});
+
 test('reports the last lifecycle event and ignores unrelated records in the bounded tail', async t => {
   const args = await fixture(t);
   const large = JSON.stringify({type:'response_item', payload:{data:'x'.repeat(5 * 1024 ** 2)}}) + '\n';

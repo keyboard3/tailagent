@@ -18,7 +18,7 @@ const pathKey=value=>{
 }
 
 export function ownerCreation({client,host,authorize,lookup,account,directory,models,loaded,active,ended,ambiguous,rowFor,reserveFirst,clearFirst,projectOptions,uploadStore,fullAccess,webAllowed}){
-  const manager=projectManager({client,authorize,alone,account,...projectOptions})
+  const manager=projectManager({client,authorize,alone,canCreate,account,...projectOptions})
   let managing=false
   const root=join(directory,'creations',digest([account.userId,account.accountId,account.sessionId]))
   const creating=new Set()

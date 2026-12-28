@@ -17,6 +17,13 @@ async function fixture(t,platform='win32'){
   const client={pid:7,alive:true,async request(method,p){
     if(method==='thread/start'){
       ++state.attempts
+      if(state.scratch){
+        assert.equal(p.projectId,undefined)
+        assert.ok(p.cwd.startsWith(state.scratch+'\\')||p.cwd.startsWith(state.scratch+'/'))
+        created.cwd=p.cwd
+        created.projectId=null
+        return {thread:created}
+      }
       assert.deepEqual(p,{cwd,projectId:row.projectId,ephemeral:false,...(state.full?{sandbox:'danger-full-access',approvalPolicy:'never'}:{})})
       if(state.change)state.account={...account,userId:'changed'}
       return {thread:created,...(state.full&&!state.denied?{sandbox:{type:'dangerFullAccess'},approvalPolicy:'never'}:{})}
@@ -41,6 +48,24 @@ async function fixture(t,platform='win32'){
   const body={clientId:randomUUID(),text:'第一条',projectKey:projects[0].key}
   return {session,state,body,options,created}
 }
+
+test('scratch first send requires the same verified desktop as project creation',async t=>{
+  for(const allowed of [false,true]){
+    const {state,options,body,created}=await fixture(t)
+    state.running=true
+    state.scratch=join(created.cwd,'scratch')
+    options.projectOptions={scratchBase:state.scratch}
+    options.host.inspect=async()=>({running:true,instance:'desktop'})
+    options.desktopInstance='desktop'
+    options.desktopGateway={ownerDesktopCompanion:async()=>allowed}
+    const session=createOwnerSession(options)
+    const {temporary}=await session.projects()
+    const result=await session.create({...body,projectKey:temporary.key})
+    assert.equal(result.state,allowed?'accepted':'rejected')
+    assert.equal(state.attempts,Number(allowed))
+    assert.equal(state.submissions,Number(allowed))
+  }
+})
 
 test('full access requires explicit direct selection and confirmation before the first turn',async t=>{
   for(const scenario of ['full','denied','delegated']){

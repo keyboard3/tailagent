@@ -11,6 +11,7 @@ type Project = { key: string; name: string; parent: string; source: string; temp
 type FolderChoice = { key:string; name:string; root:boolean }
 type Model = { id: string; displayName: string; efforts: string[] }
 const props = defineProps<{
+  notice?: string
   api: (path: string, body?: Record<string, unknown>) => Promise<any>
   sources: string[]; models: Model[]; busy: boolean; previous: string
   restore: (key: string) => string
@@ -129,7 +130,7 @@ async function load() {
       }
     } else if (!current.value && !pending.value) {
       project.value = choices.value.find(p => p.source && p.source === props.previous)?.key ??
-        (choices.value.length === 1 ? choices.value[0].key : '')
+        (choices.value.length === 1 ? choices.value[0].key : temporary.value?.key ?? '')
     }
   } catch { error.value = '无法读取项目，请刷新重试。' }
   finally { loading.value = false }
@@ -200,8 +201,9 @@ defineExpose({canReload:()=>!fullAccess.value&&!working.value&&!loading.value&&!
     </div>
     <div v-else class="new-intro">
       <img src="/mark.svg" width="42" height="42" alt="" />
-      <h2>想做点什么？</h2>
-      <button type="button" class="new-project" aria-label="选择项目" :disabled="loading || locked || (!choices.length && !manage)"
+      <h2>新建会话</h2>
+      <p v-if="notice" role="status">{{ notice }}</p>
+      <button type="button" class="new-project" aria-label="选择项目" :disabled="loading || locked || (!choices.length && !manage && !temporary)"
         @click="reset(); sheet?.showModal()">
         <Folder :size="16" /><span>{{ loading ? '正在读取项目…' : current?.name || '选择项目' }}</span><ChevronDown :size="15" />
       </button>

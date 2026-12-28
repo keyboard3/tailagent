@@ -220,6 +220,32 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     await ownerItems(view,turn,id,previews?publish:undefined)
     return view
   }
+  async function transcript(id,cancelled){
+    await authorize()
+    await rowFor(id)
+    const seen=new Set(),cursors=new Set(),turns=[]
+    let cursor,bytes=0
+    do{
+      requireOk(!cancelled?.()&&!cursors.has(cursor)&&cursors.size<500,'无法完整读取会话，请稍后重试。')
+      cursors.add(cursor)
+      await authorize()
+      const page=await historyPage(id,cursor)
+      for(const turn of page.data){
+        if(seen.has(turn.id))continue
+        seen.add(turn.id)
+        const view=await ownerView(id,turn,false)
+        const items=view.items.filter(i=>i.kind==='user'||i.kind==='answer').map(({kind,text,files,images,replies,questions})=>
+          ({kind,text,files,images:images?.map(({alt})=>({alt})),replies,questions}))
+        bytes+=Buffer.byteLength(JSON.stringify(items))
+        requireOk(bytes<=16*1024*1024,'会话超过 16 MB，未复制不完整的内容。')
+        turns.push({id:turn.id,items})
+      }
+      cursor=page.nextCursor
+    }while(cursor)
+    await rowFor(id)
+    await authorize()
+    return {turns:turns.reverse(),complete:true}
+  }
   const previewReads=new Map()
   async function previewIndex(id,readers){
     const refs=new Map()
@@ -567,7 +593,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       const value=await readFile(pendingFile(id),'utf8').catch(()=>null)
       if(value===key)await unlink(pendingFile(id)).catch(()=>{})
     }})
-  return {fullAccess,create,creation,projects,manageProject,list,detail,image,markRead,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active,
+  return {fullAccess,create,creation,projects,manageProject,list,detail,transcript,image,markRead,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active,
     restoreDesktop:desktop.restore,desktopIds:desktop.ids,browserTools:createBrowserTools(client,loaded,authorize),
     get activityRevision(){return active.revision}}
 }

@@ -215,11 +215,12 @@ async function compressedTail(file, size) {
 function parseEvent(tail, partial) {
   if (tail.at(-1) !== 10) return null;
   // Skip the row straddling the start of a bounded tail.
-  let start = partial ? tail.indexOf(10) + 1 : 0;
+  const floor = partial ? tail.indexOf(10) + 1 : 0;
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  let event = null;
-  while (start < tail.length) {
-    const end = tail.indexOf(10, start);
+  // Earlier tool output cannot supersede a later, complete lifecycle record.
+  let end = tail.length - 1;
+  while (end >= floor) {
+    const start = end === 0 ? 0 : tail.lastIndexOf(10, end - 1) + 1;
     if (end - start > maxLine) return null;
     const { type, payload } = JSON.parse(decoder.decode(tail.subarray(start, end)));
     if (typeof type !== 'string' || !type || !payload || typeof payload !== 'object') return null;
@@ -228,12 +229,12 @@ function parseEvent(tail, partial) {
       if (['task_complete', 'task_started', 'turn_aborted'].includes(payload.type)) {
         const turnId = payload.turn_id;
         if (typeof turnId !== 'string' || !turnId || turnId.trim() !== turnId) return null;
-        event = { type: payload.type, turnId };
+        return { type: payload.type, turnId };
       }
     }
-    start = end + 1;
+    end = start - 1;
   }
-  return event;
+  return null;
 }
 
 async function readEvent(file, compressed, size) {

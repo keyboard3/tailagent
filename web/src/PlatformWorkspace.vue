@@ -10,6 +10,7 @@ import { activate } from './recent'
 import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import { type External, names, localGet, localSet } from './platform'
 import MessageBody from './MessageBody.vue'
+import CopyAnswer from './CopyAnswer.vue'
 import HermesReport, { hermesNotice } from './HermesReport.vue'
 import { useImmersiveConversation } from './immersive'
 import PlatformPanels, { type Capabilities, type SessionInfo, type ProjectRequest } from './PlatformPanels.vue'
@@ -739,6 +740,7 @@ onBeforeUnmount(()=>{
                 <MessageBody :text="body" />
               </HermesReport>
               <MessageBody v-else :text="m.text" :compact="m.role==='user' && name!=='hermes'" :class="{'phone-user-bubble':m.role==='user'}" />
+              <CopyAnswer v-if="m.role==='answer' && m.text" :text="m.text" />
             </article>
             <article v-if="sending" class="phone-message phone-message--user" aria-label="你">
               <MessageBody v-if="draft.trim()" :text="draft" :compact="name!=='hermes'" class="phone-user-bubble" />

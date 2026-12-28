@@ -39,8 +39,23 @@ async function fixture(t,{cold=false,lock,change,queue=false,malformed=false}={}
   if(loaded)s.loaded.add(id)
   t.after(()=>s.dispose())
   const send=()=>s.action(id,{action:'send',text:'fixture',clientId:randomUUID(),expectedTurnId:head})
-  return {send,calls,probes:()=>probes,prior,marker:join(dir,'pending-'+id)}
+  return {send,calls,probes:()=>probes,prior,marker:join(dir,'pending-'+id),s,id,client}
 }
+
+test('transcript reads older turns once, in order, without writing or returning progress',async t=>{
+  const {s,id,client}=await fixture(t)
+  const turn=text=>({id:text,status:'completed',items:[{type:'agentMessage',id:text,phase:'final_answer',text}]})
+  client.request=async(method,p)=>{
+    assert.equal(method,'thread/turns/list')
+    return p.cursor ? {data:[turn('second'),turn('first')]} : {data:[turn('third'),turn('second')],nextCursor:'older'}
+  }
+  const result=await s.transcript(id)
+  assert.equal(result.complete,true)
+  assert.deepEqual(result.turns.flatMap(row=>row.items.map(item=>item.text)),['first','second','third'])
+  await assert.rejects(s.transcript(id,()=>true))
+  client.request=async()=>({data:[],nextCursor:'stuck'})
+  await assert.rejects(s.transcript(id))
+})
 test('first resume probes before and after, loaded send verifies the unique writer once',async t=>{
   for(const cold of [true,false]){
     const f=await fixture(t,{cold})

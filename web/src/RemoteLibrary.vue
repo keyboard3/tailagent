@@ -5,6 +5,7 @@ import { ArrowLeft, ChevronRight, Folder, Pin, RefreshCw } from 'lucide-vue-next
 import { projectLabel, titleOf, type Thread, type Turn } from './thread'
 import PlatformMenu from './PlatformMenu.vue'
 import MessageBody from './MessageBody.vue'
+import CopyAnswer from './CopyAnswer.vue'
 import QuickSwitch from './QuickSwitch.vue'
 
 const props=defineProps<{name:string;control:boolean;scope:string;resume?:WorkspaceResume;initialThread?:string;api:(path:string)=>Promise<any>}>()
@@ -90,7 +91,10 @@ onBeforeUnmount(()=>{++seq;clearInterval(timer)})
       <p v-else-if="openingInitial || loading" role="status">正在同步…</p>
       <template v-else-if="selected">
         <section v-for="t of turns" :key="t.id">
-          <article v-for="item of t.items" :key="item.id" :class="item.kind"><MessageBody :text="item.text"/></article>
+          <article v-for="item of t.items" :key="item.id" :class="item.kind">
+            <MessageBody :text="item.text"/>
+            <CopyAnswer v-if="item.kind==='answer' && item.text" :text="item.text"/>
+          </article>
         </section>
       </template>
       <template v-else>

@@ -453,6 +453,15 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
             check(session===current,'已交还控制权。')
           })
         }
+        const transcript=/^\/threads\/([0-9a-f-]{36})\/transcript$/.exec(path)
+        if(transcript){
+          check(workspace(ctx)&&!delegates.has(ctx)&&uuid.test(transcript[1]),'请使用当前工作区直连入口。',403)
+          const current=session
+          const result=await current.transcript(transcript[1],ctx.cancelled)
+          await recheckSession()
+          check(current===session&&workspace(ctx),'已交还控制权。',403)
+          return result
+        }
         const picture=/^\/threads\/([0-9a-f-]{36})\/images\/([\w-]{32})$/.exec(path)
         if(picture){
           check(workspace(ctx)&&!delegates.has(ctx),'请使用当前工作区直连入口。',403)

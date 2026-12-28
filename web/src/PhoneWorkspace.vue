@@ -24,11 +24,13 @@ import ChangePreview from './ChangePreview.vue'
 import { activate } from './recent'
 import PinButton from './PinButton.vue'
 import RenameThread from './RenameThread.vue'
+import CopyConversation from './CopyConversation.vue'
 import { useImmersiveConversation } from './immersive'
 import { mergeLive, usePhoneLive } from './phoneLive'
 import ChatImages from './ChatImages.vue'
 import SentPicture from './SentPicture.vue'
 import MessageBody from './MessageBody.vue'
+import CopyAnswer from './CopyAnswer.vue'
 import { projectLabel, questionReplies, questionReply, type QuestionChoice, titleOf, type Thread, type ThreadSettings, type Turn, type UnreadReply } from './thread'
 import { observeReply } from './observeReply'
 import './phone-workspace.css'
@@ -103,7 +105,19 @@ function resumePending(id: string): Pending | null {
   } catch { return null }
 }
 
-const threads = ref<Thread[]>([])
+const sourceThreads = ref<Thread[]>([])
+const preferences = ref(new Map<string,{pin?:boolean; alias?:string}>())
+const threads = computed(() => sourceThreads.value.map(row => {
+  const pref = preferences.value.get(row.id)
+  return pref ? {...row, title:pref.alias || row.title, pinned:pref.pin ?? row.pinned} : row
+}))
+function setPreference(id:string, patch:{pin?:boolean; alias?:string}) {
+  const next = {...preferences.value.get(id),...patch}
+  const value = next.alias || next.pin !== undefined ? JSON.stringify(next) : ''
+  store('display', value, id)
+  if (restore('display', id) !== value) throw Error('浏览器无法保存会话设置。')
+  preferences.value.set(id,next)
+}
 const models = ref<Model[]>([])
 const modelsLoading = ref(true)
 const resumed=props.resume?.view==='codex'&&props.resume.scope===props.scope?props.resume:undefined
@@ -142,6 +156,8 @@ const listError = ref('')
 const modelsError = ref('')
 const actionError = ref('')
 const checking = ref(false)
+const syncing = ref<string>()
+const newNotice = ref('')
 const followLatest = ref(true)
 const viewportHeight = ref<number>()
 const timeline = ref<HTMLElement>()
@@ -192,13 +208,25 @@ function toggleProject(key: string) {
   if (!expanded.value.delete(key)) expanded.value.add(key)
   store('expanded-projects', [...expanded.value].join(','))
 }
-const projectTarget = ref<string[]>([])
-function newInProject(rows: Thread[]) {
-  if (action.value || checking.value || props.busy || restore('new-pending')) return
-  const keys = new Set(rows.map(t => t.projectKey))
-  projectTarget.value = threads.value.filter(t => keys.has(t.projectKey)).map(t => t.id)
-  composeNew()
+// A pending first message belongs to one draft. Never move or replay it in another project.
+function draftContext(key = '', sources: string[] = []) {
+  const id = key ? 'project:' + key : ''
+  const scope = (name: string) => name === 'new-model' || name === 'new-effort' ? '' : id
+  return { id, sources,
+    restore: (name: string) => restore(name, scope(name)),
+    store: (name: string, value: string) => store(name, value, scope(name)) }
 }
+function resumeDraft() {
+  if (creating.value && !props.initialNew) {
+    try {
+      const {key,sources} = JSON.parse(restore('writing-project'))
+      if (typeof key === 'string' && key && Array.isArray(sources) && sources.length &&
+        sources.every(id => typeof id === 'string')) return draftContext(key,sources)
+    } catch { /* No project draft was selected. */ }
+  }
+  return draftContext()
+}
+const newDraft = shallowRef(resumeDraft())
 const currentActivity = computed(() => {
   const snapshot = detail.value
   if (snapshot && (snapshot.activityRevision ?? 0) >= listActivityRevision.value) return snapshot
@@ -207,10 +235,10 @@ const groups = computed(() => {
   const running: Thread[] = [], unread: Thread[] = [], pinned: Thread[] = [], recent: Thread[] = []
   for (const thread of threads.value) {
     const current = thread.id === selectedId.value ? currentActivity.value : undefined
+    if (thread.pinned) pinned.push(thread)
     if (current ? activeId.value : thread.running) running.push(thread)
     else if (current ? current.unreadReply : thread.unreadReply) unread.push(thread)
-    else if (thread.pinned) pinned.push(thread)
-    else recent.push(thread)
+    else if (!thread.pinned) recent.push(thread)
   }
   return [
     { name: '处理中', rows: running },
@@ -232,9 +260,11 @@ const uncertain = computed(() => Boolean(detail.value?.uncertain))
 const awaitingEcho = computed(() => !!pending.value && !actionError.value && (!!action.value || desktopSending.value || !!pending.value.accepted))
 const desktopSupported = computed(() => props.threadDesktop === true && props.base === '/api/owner' && props.host === 'Windows')
 const reclaimWaiting = ref(false)
+const reclaiming = ref(new Set<string>())
+const reclaimBusy = computed(() => reclaiming.value.has(selectedId.value))
 const desktopTooLong = computed(() => !!desktop.value && draft.value.length > 16000)
 const blockedNotice = computed(() => !uncertain.value && blocked.value !== desktop.value?.message && blocked.value)
-const ready = computed(() => !!detail.value && !detail.value.pendingControl && !loading.value && !syncError.value && !props.busy && !action.value && !desktopSending.value && !checking.value)
+const ready = computed(() => !!detail.value && !detail.value.pendingControl && !loading.value && !syncError.value && !props.busy && !action.value && !reclaimBusy.value && !desktopSending.value && !checking.value && syncing.value !== selectedId.value)
 const canSubmit = computed(() => ready.value && !blocked.value && !uncertain.value && !pending.value)
 const writeAllowed = computed(() => canSubmit.value && !desktop.value)
 const settingsAllowed = computed(() => writeAllowed.value && !activeId.value && !liveRequests.value.length)
@@ -353,13 +383,29 @@ function submitChoices(turn: string, itemId: string, choices: QuestionChoice[]) 
   void perform(activeId.value ? 'steer' : 'send', { text, clientId: submission.clientId, turnId: activeId.value }, submission)
 }
 
+const localRename = computed(() => !!desktop.value || !!activeId.value || !!selected.value?.running)
 async function renameThread(id: string, name: string) {
+  if (localRename.value) {
+    setPreference(id,{alias:name})
+    return
+  }
   const result = await props.api(threadPath(id), { action: 'rename', name })
+  if (result?.state === 'confirmed' && preferences.value.get(id)?.alias) setPreference(id,{alias:undefined})
   if (!destroyed) await readList(true)
   if (result?.state !== 'confirmed') throw Error('名称尚未确认，请刷新会话列表。')
 }
 async function togglePin(thread: Thread) {
-  if (pinning.value || checking.value || action.value || !thread.canPin) return
+  if (pinning.value || checking.value || action.value) return
+  if (!thread.canPin || preferences.value.get(thread.id)?.pin !== undefined) {
+    const original = sourceThreads.value.find(row=>row.id===thread.id)
+    if (!original) return
+    try {
+      const pin = !thread.pinned
+      setPreference(thread.id,{pin:pin === !!original.pinned ? undefined : pin})
+      pinError.value = pin ? '已在此浏览器置顶。' : '已在此浏览器取消置顶。'
+    } catch (e) { pinError.value = readableError(e,'置顶未保存。') }
+    return
+  }
   pinning.value = thread.id
   pinError.value = ''
   try {
@@ -385,7 +431,16 @@ async function readList(force = false, refresh = false) {
     if (destroyed || revision !== listRevision) return
     for (const thread of result.threads) filterReceipt(thread.id, thread)
     listActivityRevision.value = result.activityRevision ?? 0
-    threads.value = result.threads
+    for (const row of result.threads) {
+      const raw = restore('display',row.id)
+      if (!raw) { preferences.value.delete(row.id); continue }
+      try {
+        const pref = JSON.parse(raw)
+        preferences.value.set(row.id,{pin:typeof pref.pin==='boolean'?pref.pin:undefined,
+          alias:typeof pref.alias==='string'?pref.alias:undefined})
+      } catch { preferences.value.delete(row.id) }
+    }
+    sourceThreads.value = result.threads
     for (const id of recentTurns.keys()) {
       if (!result.threads.some(row => row.id === id)) recentTurns.delete(id)
     }
@@ -538,8 +593,16 @@ async function restoreReading(id: string) {
   } catch { /* Fall back to the newest visible turn when the bookmark is stale. */ }
   follow()
 }
-function composeNew() {
-  if (action.value || checking.value || props.busy) return
+function composeNew(key = '', rows: Thread[] = []) {
+  if (action.value || props.busy) return
+  const sources = rows.map(row => row.id)
+  const context = draftContext(key, sources)
+  newDraft.value = context
+  store('writing-project', key ? JSON.stringify({key,sources}) : '')
+  newNotice.value = context.restore('new-pending') ? '上次新建的消息还在核对，请查看下方结果。'
+    : context.restore('new-text') ? '已恢复未发送的草稿。发送首条消息后创建会话。'
+    : key && restore('new-pending') ? '已打开独立的项目草稿。上次发送的结果可在侧栏「新建会话」中核对。'
+    : '发送首条消息后创建会话。'
   closeDrawer()
   if (selectedId.value) {
     previousId.value = selectedId.value
@@ -549,11 +612,17 @@ function composeNew() {
   chrome.reset()
   firstOutput = undefined
   selectedId.value = ''
+  pending.value = null
+  loading.value = false
+  checking.value = false
+  syncError.value = ''
+  actionError.value = ''
   cachedTurns.value = []
   detail.value = undefined
   creating.value = true
   store('writing', 'new')
   emit('selected', '')
+  void nextTick(() => document.querySelector<HTMLTextAreaElement>('.new-work textarea:not([readonly])')?.focus())
 }
 function created(id: string) {
   action.value = undefined
@@ -612,11 +681,11 @@ function showRequests() {
   requestList.value?.scrollIntoView({ block: 'end' })
 }
 async function checkSync() {
-  if (checking.value || action.value) return
-  checking.value = true
+  if (syncing.value !== undefined || checking.value || action.value) return
+  syncing.value = selectedId.value
   emit('refresh')
   try { await Promise.all([readList(), readModels(), readDetail()]) }
-  finally { checking.value = false }
+  finally { syncing.value = undefined }
 }
 async function clearPendingAfterCheck() {
   if (!pending.value || pending.value.queued || desktopSending.value || checking.value || action.value) return
@@ -674,11 +743,38 @@ async function sendDesktop(id: string, submission: Pending, expectedTurnId: stri
   }
 }
 
+async function reclaimThread(id: string) {
+  reclaiming.value.add(id)
+  reclaimWaiting.value = false
+  actionError.value = ''
+  const expectedTurnId = detail.value?.turns.at(-1)?.id ?? null
+  ++detailRead
+  try {
+    const result = await props.api(threadPath(id), { action: 'reclaim', expectedTurnId })
+    if (destroyed || selectedId.value !== id) return
+    if (!['requested', 'confirmed', 'waiting'].includes(result?.state)) {
+      throw new Error(result?.message || '交接结果待核对，请重新同步。')
+    }
+    reclaimWaiting.value = result.state === 'waiting'
+  } catch (error) {
+    if (!destroyed && selectedId.value === id) actionError.value = error instanceof Error ? error.message : '接回结果待核对。'
+  } finally {
+    try {
+      if (!destroyed && selectedId.value === id) {
+        ++detailRead
+        await readDetail()
+      }
+    } finally {
+      reclaiming.value.delete(id)
+    }
+  }
+}
 async function perform(kind: Action, payload: Record<string, unknown>, submission?: Pending) {
   if (kind === 'desktop') {
     if (!canHandoff.value) return
   } else if (kind === 'reclaim') {
     if (!canReclaim.value) return
+    return reclaimThread(selectedId.value)
   } else if (kind === 'send' && payload.desktop === true) {
     if (!desktop.value || !canSend.value || !submission) return
   } else if (!writeAllowed.value) return
@@ -703,10 +799,9 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
   try {
     const result = await props.api(threadPath(id), { action: kind, ...payload, expectedTurnId })
     if (destroyed) return
-    if ((kind === 'desktop' || kind === 'reclaim') && !['requested', 'confirmed', 'waiting'].includes(result?.state)) {
+    if (kind === 'desktop' && !['requested', 'confirmed', 'waiting'].includes(result?.state)) {
       throw new Error(result?.message || '交接结果待核对，请重新同步。')
     }
-    if (kind === 'reclaim') reclaimWaiting.value = result.state === 'waiting'
     if (kind === 'desktop') openRequested = result.state === 'requested'
     if (submission) {
       if (desktopSends.value.get(id)?.clientId !== submission.clientId) return
@@ -753,7 +848,7 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
       if (!destroyed && selectedId.value === id) void readDetail(true)
     } else if (!destroyed) {
       // A live refresh may have begun before the handoff was acknowledged.
-      if (kind === 'desktop' || kind === 'reclaim') ++detailRead
+      if (kind === 'desktop') ++detailRead
       if (kind === 'desktop' && detail.value) {
         detail.value = { ...detail.value, pendingControl: true, desktop: {
           phase: 'opening', canSend: false, message: openRequested ? '已请求打开会话，正在确认桌面是否接手…' : '正在核对桌面状态…'
@@ -971,7 +1066,8 @@ onBeforeUnmount(() => {
           <button v-else-if="!followLatest" class="phone-latest" type="button" aria-label="最新消息" @click="follow">
             <ArrowDown :size="16" aria-hidden="true" /><span>最新消息</span>
           </button>
-          <RenameThread v-if="selected && !selected.sharedPin && !desktop" :key="selected.id" :thread="selected" :save="renameThread" />
+          <RenameThread v-if="selected && !selected.sharedPin" :key="selected.id" :thread="selected" :local="localRename" :save="renameThread" />
+          <CopyConversation v-if="selected && detail" :key="'copy-'+selected.id" :thread="selected" :turns="detail.turns" :api="api" :direct="direct" />
           <button class="phone-sync" type="button" :disabled="checking || !!action"
             :class="{ 'has-error': syncError || (uncertain && !awaitingEcho) }"
             aria-label="重新同步会话" :title="syncLabel" @click="checkSync">
@@ -993,8 +1089,8 @@ onBeforeUnmount(() => {
             :disabled="checking || !!action" @click="checkSync"><RefreshCw :size="17" /></button>
         </div>
         <PlatformMenu :disabled="busy || !!action" />
-        <button type="button" class="phone-new-action" :disabled="busy || !!action || checking" @click="projectTarget = []; composeNew()">
-          <SquarePen :size="17" />新建会话
+        <button type="button" class="phone-new-action" :disabled="busy || !!action" @click="composeNew()">
+          <SquarePen :size="17" />{{ busy ? '正在连接…' : action ? '正在提交…' : '新建会话' }}
         </button>
         <button v-if="previousId && previousId !== selectedId" class="phone-previous" type="button"
           :title="threadTitle(previousId)" :disabled="!!action || checking" @click="select(previousId)">
@@ -1017,7 +1113,7 @@ onBeforeUnmount(() => {
                   <strong>{{ p.name }}</strong><small>{{ p.rows.length }}</small>
                 </button>
                 <button type="button" class="phone-icon phone-folder-add" :aria-label="'在 ' + p.name + ' 新建会话'"
-                  :disabled="busy || !!action || checking || !!restore('new-pending')" @click="newInProject(p.rows)"><Plus :size="17" /></button>
+                  :title="'在 ' + p.name + ' 新建会话'" :disabled="busy || !!action" @click="composeNew(p.key, p.rows)"><Plus :size="17" /></button>
               </div>
               <div v-if="expanded.has(p.key)" class="phone-folder-list">
                 <button v-for="row in p.preview.visible" :key="row.id" class="phone-folder-thread" type="button"
@@ -1047,7 +1143,7 @@ onBeforeUnmount(() => {
               </span>
               <time v-if="thread.updatedAt">{{ localDate(thread.updatedAt) }}</time>
             </button>
-            <PinButton :thread="thread" :busy="!!pinning || !!action || checking" :waiting="pinning === thread.id" @toggle="togglePin" />
+            <PinButton :thread="{...thread,canPin:true}" :busy="!!pinning || !!action || checking" :waiting="pinning === thread.id" @toggle="togglePin(thread)" />
           </div>
           <button v-if="group.name === '已置顶' && group.rows.length > 5" type="button" class="phone-more" @click="showPins = !showPins">
             {{ showPins ? '收起置顶' : '查看全部 ' + group.rows.length + ' 条置顶' }}
@@ -1061,9 +1157,9 @@ onBeforeUnmount(() => {
     </aside>
 
     <main class="phone-main" :aria-label="selected ? titleOf(selected) : undefined" :inert="isNarrow && drawerOpen">
-      <PhoneNew v-if="creating" :can-choose-access="canChooseAccess" ref="newPage" :key="projectTarget.join(',')" :sources="projectTarget" :api="api" :models="models" :models-loading="modelsLoading" :previous="previousId" :busy="busy"
-        :store="store" :restore="restore" :new-id="requestClientId" :direct="direct" :attachments="attachmentsFor('')"
-        @open="created" />
+      <PhoneNew v-if="creating" :can-choose-access="canChooseAccess" ref="newPage" :key="newDraft.id" :sources="newDraft.sources" :api="api" :models="models" :models-loading="modelsLoading" :previous="previousId" :busy="busy"
+        :store="newDraft.store" :restore="newDraft.restore" :new-id="requestClientId" :direct="direct" :attachments="attachmentsFor(newDraft.id)"
+        :notice="newNotice" @open="created" />
       <div v-else-if="!selectedId" class="phone-empty">
         <MessageSquare :size="28" aria-hidden="true" />
         <p>选择会话，继续在浏览器中工作。</p>
@@ -1112,6 +1208,7 @@ onBeforeUnmount(() => {
                   :current="turn.id === detail?.turns.at(-1)?.id && turn.items.at(-1)?.id === item.id && !liveRequests.length"
                   :disabled="!writeAllowed" @submit="submitChoices(turn.id, item.id, $event)" />
                 <ChatImages v-if="direct && item.images?.length" :thread-id="selectedId" :scope="scope" :images="item.images" />
+                <CopyAnswer v-if="item.kind === 'answer' && item.text" :text="item.text" />
                 <AgreeButton v-if="settingsAllowed && turn.id === detail?.turns.at(-1)?.id && suggestion?.itemId === item.id"
                   :key="turn.id + item.id" :actions="suggestion.actions" @agree="agree(turn.id, item.id, $event)" />
                 <ul v-if="item.files?.length" class="sent-files" aria-label="已发文件"
@@ -1194,7 +1291,7 @@ onBeforeUnmount(() => {
               <span v-if="desktopSending && desktop?.phase === 'waiting'">桌面模式</span>
               <span v-else><strong v-if="reclaimWaiting">尚未接回。</strong>{{ desktop?.message || (desktop ? '正在核对桌面状态…' : '正在请求桌面打开此会话…') }}</span>
               <button v-if="desktop && desktopSupported" type="button" class="phone-secondary" :disabled="!canReclaim"
-                @click="perform('reclaim', {})">{{ action === 'reclaim' ? '核对中…' : '核对并接回' }}</button>
+                @click="perform('reclaim', {})">{{ reclaimBusy ? '核对中…' : '核对并接回' }}</button>
             </div>
             <div v-if="pending?.queued" class="phone-byline" role="status">消息已入队，等待桌面处理。请勿重复发送。</div>
             <div v-else-if="pending && !action && !desktopSending && (!pending.accepted || slowSend)" class="phone-byline" role="status">

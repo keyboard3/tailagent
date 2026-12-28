@@ -8,7 +8,7 @@ export {defaultRoots}
 
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('base64url')
 const insist=(ok,message)=>{if(!ok)throw Object.assign(Error(message),{statusCode:409,publicMessage:message})}
-export function projectManager({client,authorize,alone,account,roots,scratchBase=join(homedir(),'MobiDesk Chats')}){
+export function projectManager({client,authorize,alone,canCreate=alone,account,roots,scratchBase=join(homedir(),'MobiDesk Chats')}){
   const scope=hash([account.userId,account.accountId,account.sessionId])
   const scratch=join(scratchBase,scope)
   const temporary={key:hash(['temporary',scope]),name:'临时会话',parent:'',source:'',cwd:scratch,projectId:null,temporary:true}
@@ -79,7 +79,7 @@ export function projectManager({client,authorize,alone,account,roots,scratchBase
     return {cwd,projectId}
   }
   async function prepareScratch(){
-    await alone()
+    await canCreate()
     for(const dir of [scratchBase,scratch]){
       try{await mkdir(dir,{mode:0o700})}catch(e){if(e.code!=='EEXIST')throw e}
       insist(await checked(dir),'临时工作目录不可用。')
