@@ -2,7 +2,7 @@
 import { computed, ref, provide, onMounted, onBeforeUnmount } from 'vue'
 import { Check, Laptop, Monitor, RefreshCw, X, ChevronRight } from 'lucide-vue-next'
 import OwnerShell from './OwnerShell.vue'
-import { deviceKey, deviceEntry, localEntry, type Device, type DeviceRole } from './devices'
+import { availablePeer, deviceKey, deviceEntry, localEntry, type Device, type DeviceRole } from './devices'
 import FirstConnection from './FirstConnection.vue'
 import type { Platform } from './platform'
 import { aim, aimThread, changeDevice, forgetDevice } from './recent'
@@ -41,6 +41,9 @@ const initial=ref<Platform>()
 const restricted=ref(true)
 const panel=ref<HTMLDialogElement>()
 const peers=ref<Device[]>([])
+const autoShared=ref(false)
+const all=ref(false)
+const localName=windows?'Windows':'Mac'
 const busy=ref(false)
 const message=ref('')
 const selected=ref<string>()
@@ -48,22 +51,28 @@ const readThread=ref('')
 const handoffThread=ref('')
 const directConnect=ref<boolean>()
 const remembered='mobidesk:current-device'
+let savedPeer:Device|undefined
 if(deviceEntry){
   try{
     const saved=JSON.parse(sessionStorage.getItem(remembered)||'null')
     if(saved && typeof saved.id==='string'&&/^[\w-]{43}$/.test(saved.id)&&['Mac','Windows'].includes(saved.os)&&typeof saved.name==='string'){
-      current.value=saved
-      changeDevice(saved.id,saved.name)
+      if(saved.shared===true)savedPeer=saved
+      else{
+        current.value=saved
+        changeDevice(saved.id,saved.name)
+      }
     }
   }catch{}
 }
 function switchTo(p?:Device,platform?:Platform,alias='',row?:ActivityRow){
+  savedPeer=undefined
+  all.value=false
   const upgrading=p&&current.value?.id===p.id&&current.value.role==='read'&&p.role==='control'
   handoffThread.value=upgrading?readThread.value:''
   readThread.value=''
   panel.value?.close()
   initial.value=handoffThread.value?'codex':platform
-  changeDevice(p?.id||'',p?.name||(windows?'Windows':'Mac'))
+  changeDevice(p?.id||'',p?.name||localName)
   aim(alias)
   if(row)aimThread(row.platform,row.scope,row.id,row.request)
   if(platform)jumpVersion.value++
@@ -90,11 +99,28 @@ async function call(path:string,body?:Record<string,unknown>){
   if(!response.ok)throw Error(value.message||'请先更新两台设备的执行端。')
   return value
 }
+let discoveryVersion=0
 async function refresh(){
-  const {devices,primary:isPrimary,directConnect:supported}=await call('')
+  const version=++discoveryVersion
+  const {devices,primary:isPrimary,directConnect:supported,autoShared:automatic}=await call('')
+  if(version!==discoveryVersion)return
   primary.value=isPrimary===true
-  peers.value=devices
+  autoShared.value=automatic===true
+  peers.value=autoShared.value ? devices.map((peer:Device)=>availablePeer(peer)?{...peer,role:'control'}:peer) : devices
   directConnect.value=supported===true
+  const active=current.value||savedPeer
+  if(autoShared.value&&active){
+    const peer=peers.value.find(p=>p.id===active.id&&availablePeer(p))
+    if(!peer){
+      activity.reset(active.id)
+      if(!current.value?.shared)switchTo()
+      else if(current.value.online)current.value={...active,online:false}
+    }else if(!current.value||!current.value.shared)switchTo(peer,'codex')
+    else current.value=peer
+  }else if(!autoShared.value){
+    all.value=false
+    if(active?.shared)switchTo()
+  }
 }
 async function run(op:()=>Promise<void>){
   if(busy.value)return
@@ -108,8 +134,10 @@ function reset(){
 }
 function open(){
   reset()
-  peers.value=[]
-  directConnect.value=undefined
+  if(!autoShared.value){
+    peers.value=[]
+    directConnect.value=undefined
+  }
   panel.value?.showModal()
   void run(refresh)
 }
@@ -118,7 +146,35 @@ function requestControl(){
   selected.value=current.value?.id
 }
 function canConnect(p:Device){
+  if(autoShared.value)return availablePeer(p)
   return primary.value&&directConnect.value===true&&!restricted.value&&p.online
+}
+function select(peer?:Device){
+  if(!autoShared.value||busy.value)return
+  if(peer){
+    const target=peers.value.find(p=>p.id===peer.id&&availablePeer(p))
+    if(target)switchTo(target,'codex')
+  }else switchTo(undefined,'codex')
+}
+function showAll(){
+  if(!autoShared.value||busy.value)return
+  if(current.value)switchTo(undefined,'codex')
+  all.value=true
+  activity.recheck()
+}
+function disable(peer:Device){
+  void run(async()=>{
+    discoveryVersion++
+    const disabled=!peer.disabled
+    await call('/disable',{id:peer.id,disabled,version:peer.version})
+    peer.disabled=disabled
+    activity.reset(peer.id)
+    if(disabled&&current.value?.id===peer.id){
+      switchTo()
+      panel.value?.showModal()
+    }
+    await refresh()
+  })
 }
 function connect(p:Device,role:DeviceRole){
   if(!canConnect(p))return
@@ -133,6 +189,7 @@ function connect(p:Device,role:DeviceRole){
 }
 function choose(p:Device){
   if(busy.value||!canConnect(p))return
+  if(autoShared.value){select(p);return}
   if(p.role){switchTo(p);return}
   connect(p,'read')
 }
@@ -151,6 +208,12 @@ async function jump(id:string,platform:Platform,alias:string,row?:ActivityRow){
   if(!id){switchTo(undefined,platform,alias,row);return}
   await run(async()=>{
     await refresh()
+    if(autoShared.value){
+      const peer=peers.value.find(p=>p.id===id&&availablePeer(p))
+      if(!peer)throw Error('设备离线、已禁用或不支持共享。')
+      switchTo(peer,platform,alias,row)
+      return
+    }
     if(!primary.value||!directConnect.value)throw Error('请先更新两台设备的执行端。')
     const peer=peers.value.find(d=>d.id===id&&d.role&&d.online&&Number(d.until)>Date.now()&&(platform==='codex'||d.role==='control'))
     if(!peer){forgetDevice(id);panel.value?.showModal();message.value='设备离线或授权已失效。';return}
@@ -158,11 +221,29 @@ async function jump(id:string,platform:Platform,alias:string,row?:ActivityRow){
   })
   if(message.value)panel.value?.showModal()
 }
-if(deviceEntry)provide(deviceKey,{current,restricted,open,jump})
+if(deviceEntry){
+  provide(deviceKey,{current,restricted,open,jump,autoShared,peers,all,select,showAll})
+  let timer=0
+  async function discover(){
+    if(!busy.value&&!document.hidden){
+      try{await refresh()}catch{ /* The management panel can retry discovery. */ }
+    }
+  }
+  onMounted(()=>{
+    void discover()
+    timer=window.setInterval(()=>{if(autoShared.value)void discover()},18000)
+  })
+  onBeforeUnmount(()=>clearInterval(timer))
+}
 </script>
 <template>
   <FirstConnection v-if="localEntry" />
-  <OwnerShell :key="(current ? current.id+':'+current.role : 'local')+':'+jumpVersion" :device="current" :initial-platform="initial"
+  <main v-if="current?.shared && !current.online" class="control-landing">
+    <p>{{current.name}} 当前不可用，草稿仍保留在此浏览器。</p>
+    <button class="mode-alt" @click="switchTo()">返回本机</button>
+    <button class="mode-alt" @click="open">设备管理</button>
+  </main>
+  <OwnerShell v-else :key="(current ? current.id+':'+current.role : 'local')+':'+jumpVersion" :device="current" :initial-platform="initial"
     :handoff-thread="handoffThread" @selection="readThread=$event" @control="requestControl"
     @restricted="restricted=$event" @devices="open" @home="switchTo()" />
   <dialog ref="inbox" class="devices" aria-label="通知待办" @click.self="inbox?.close()">
@@ -188,10 +269,21 @@ if(deviceEntry)provide(deviceKey,{current,restricted,open,jump})
     <div>
       <header><strong>设备管理</strong><button aria-label="刷新设备" :disabled="busy" @click="run(refresh)"><RefreshCw :size="17"/></button><button aria-label="关闭设备管理" :disabled="busy" @click="panel?.close()"><X :size="19"/></button></header>
       <button class="device" :disabled="busy" @click="switchTo()"><Monitor :size="20"/><span>{{ windows?'Windows':'Mac' }} · 本机<small>当前网页所在的电脑</small></span><Check v-if="!current" :size="18"/></button>
-      <p v-if="primary&&restricted">请从同一 Tailscale 账号的工作区或原接管浏览器管理设备。</p>
+      <p v-if="autoShared">同一账号下的共享设备可直接切换。禁用会停止两台设备间的双向转发。同账号浏览器仍可直接打开各自的网址。</p>
+      <p v-else-if="primary&&restricted">请从同一 Tailscale 账号的工作区或原接管浏览器管理设备。</p>
       <p v-else-if="directConnect===false">当前执行端需要更新。请更新两台设备后重试。</p>
       <p v-else-if="directConnect">{{primary?'首次选择在线设备时以只读方式打开。需要操作时，请允许控制。':'可撤销其他设备对本机的访问。'}}</p>
       <template v-for="peer in peers" :key="peer.id">
+        <template v-if="autoShared">
+          <button class="device" :disabled="busy||!canConnect(peer)" @click="choose(peer)">
+            <Laptop :size="20"/><span>{{ peer.name }}<small>{{ peer.os }} · {{ peer.disabled?'已禁用':!peer.online?'离线':peer.shared?'在线':'不支持共享' }}</small></span>
+            <Check v-if="current?.id===peer.id" :size="18"/><ChevronRight v-else-if="canConnect(peer)" :size="18"/>
+          </button>
+          <div class="device-actions">
+            <button :disabled="busy" @click="disable(peer)">{{ peer.disabled?'恢复':'禁用' }} {{ peer.name }}</button>
+          </div>
+        </template>
+        <template v-else>
         <component :is="primary ? 'button' : 'div'" class="device" :disabled="primary ? busy||!canConnect(peer) : undefined" @click="choose(peer)">
           <Laptop :size="20"/><span>{{ peer.name }}<small>{{ peer.online?'在线':'离线' }} · {{ peer.role==='control'?'已允许控制':peer.role==='read'?'只读':'未连接' }}</small></span>
           <Check v-if="current?.id===peer.id" :size="18"/><ChevronRight v-else-if="canConnect(peer)" :size="18"/>
@@ -215,8 +307,9 @@ if(deviceEntry)provide(deviceKey,{current,restricted,open,jump})
           <button class="confirm" :disabled="busy" @click="connect(peer,'control')">确认控制授权</button>
           <button :disabled="busy" @click="reset">取消</button>
         </section>
+        </template>
       </template>
-      <p v-if="directConnect&&!busy&&!peers.length&&!message">未找到同一 Tailscale 账号下的其他设备。请检查设备是否已加入私网。</p>
+      <p v-if="(autoShared||directConnect)&&!busy&&!peers.length&&!message">未找到同一 Tailscale 账号下的其他设备。请检查设备是否已加入私网。</p>
       <p role="status">{{message||(busy?'正在核对设备…':'')}}</p>
     </div>
   </dialog>

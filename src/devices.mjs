@@ -1,5 +1,7 @@
 import {randomBytes,timingSafeEqual} from 'node:crypto'
 import {tailnetDirectory,exchange,ensure,failure} from './device-link.mjs'
+import {createDevicePolicy} from './device-policy.mjs'
+import {validateFiles} from './upload-validation.mjs'
 
 const secret=()=>randomBytes(32).toString('base64url')
 const key=value=>typeof value==='string'&&/^[\w-]{43}$/.test(value)
@@ -7,7 +9,32 @@ const equal=(a,b)=>key(a)&&key(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b)
 const lifetime=12*60*60*1000
 const canConnect=s=>!s.changing&&(s.mode==='desktop'||s.mode==='phone'&&(s.paired||s.trusted&&s.workspace))
 
-export function createDevices({owner,host,directory=tailnetDirectory(host),send=exchange,now=Date.now}){
+async function encodeBody(body){
+  if(body?.files===undefined)return body
+  validateFiles(body.files)
+  const files=await Promise.all(body.files.map(async file=>({
+    name:file.name,type:file.type,bytes:Buffer.from(await file.arrayBuffer()).toString('base64')
+  })))
+  return {...body,files}
+}
+function decodeBytes(value){
+  ensure(typeof value==='string')
+  const bytes=Buffer.from(value,'base64')
+  ensure(bytes.toString('base64')===value)
+  return bytes
+}
+function decodeBody(body){
+  if(body?.files===undefined)return body
+  ensure(Array.isArray(body.files)&&body.files.length<=6)
+  const files=body.files.map(file=>{
+    ensure(typeof file?.name==='string'&&typeof file.type==='string')
+    return new File([decodeBytes(file.bytes)],file.name,{type:file.type})
+  })
+  validateFiles(files)
+  return {...body,files}
+}
+
+export function createDevices({owner,host,directory=tailnetDirectory(host),send=exchange,now=Date.now,workspace,policy}){
   // A → B and B → A must never share a grant, timer or pending callback.
   const outbound=new Map(),inbound=new Map(),connecting=new Map(),authorizing=new Map()
   const accepts=peer=>['Mac','Windows'].includes(peer.os)
@@ -33,11 +60,179 @@ export function createDevices({owner,host,directory=tailnetDirectory(host),send=
     link.streams.add(stream)
     stream.once('close',()=>link.streams.delete(stream))
   }
+  policy??=createDevicePolicy()
+  const changing=new Set(), versions=new Map()
+  const revision=id=>{if(!versions.has(id))versions.set(id,secret());return versions.get(id)}
+  let closed=false
+  async function sharedRoute(path,data,ctx){
+    const channel=ctx.principal.key
+    const local=await directory(true)
+    const via=/^\/via\/([\w-]{43})(\/shared\/(?:status|workspace\/[\w/-]+(?:\?[^#]*)?))$/.exec(path)
+    const id=via?.[1]??data?.id
+    async function verify(peer,valid=()=>true){
+      ensure(!closed&&!ctx.cancelled?.()&&await ctx.principal.recheck())
+      await ctx.authorize?.()
+      const current=await directory(true)
+      const target=current.peers.get(peer.id)
+      ensure(current.id===local.id&&target?.online&&target.ip===peer.ip&&target.dns===peer.dns&&
+        !await policy.disabled(peer.id)&&!changing.has(peer.id)&&valid())
+    }
+    const valid=(links,peer,entry)=>entry&&links.get(peer.id)===entry&&entry.channel===channel&&entry.until>now()
+    async function connect(peer){
+      const existing=outbound.get(peer.id)
+      if(valid(outbound,peer,existing))return existing
+      const pending=connecting.get(peer.id)
+      if(pending){
+        ensure(pending.channel===channel)
+        return pending.result
+      }
+      const request={channel,nonce:secret(),until:now()+30000}
+      connecting.set(peer.id,request)
+      request.result=(async()=>{
+        try{
+          await verify(peer,()=>connecting.get(peer.id)===request)
+          const reply=await send(peer,'authorize',{id:local.id,role:'shared',nonce:request.nonce})
+          ensure(reply.linked===true&&reply.id===peer.id&&request.grant)
+          await verify(peer,()=>connecting.get(peer.id)===request&&request.until>now())
+          return save(outbound,peer.id,{channel,grant:request.grant,until:now()+lifetime})
+        }finally{
+          if(connecting.get(peer.id)===request)connecting.delete(peer.id)
+        }
+      })()
+      return request.result
+    }
+    async function invoke(peer,target,body){
+      await verify(peer)
+      const entry=await connect(peer)
+      const active=()=>valid(outbound,peer,entry)
+      const encoded=await encodeBody(body)
+      await verify(peer,active)
+      let result
+      try{
+        result=await send(peer,'invoke',{id:local.id,grant:entry.grant,path:target,
+          generation:ctx.generation,body:encoded},{signal:entry.controller.signal})
+      }catch(error){
+        if(error.statusCode===403&&active())drop(outbound,peer.id)
+        throw error
+      }
+      await verify(peer,active)
+      if(target.startsWith('/shared/workspace/threads/')&&target.includes('/images/')){
+        return {...result,bytes:decodeBytes(result.bytes)}
+      }
+      return result
+    }
+    if(path==='/devices'&&!data){
+      ctx.collaborationGrants?.clear()
+      const peers=[...local.peers.values()].filter(p=>p.id!==local.id&&accepts(p))
+      const devices=await Promise.all(peers.map(async peer=>{
+        const version=revision(peer.id)
+        const disabled=changing.has(peer.id)||await policy.disabled(peer.id)
+        let shared=false
+        if(!disabled&&peer.online){
+          try{shared=(await invoke(peer,'/shared/status')).available===true}
+          catch{ /* Offline and incompatible peers have no shared capability. */ }
+        }
+        return {id:peer.id,name:peer.name,os:peer.os,online:peer.online,disabled,shared,version}
+      }))
+      ensure(!closed&&await ctx.principal.recheck())
+      return {devices,name:local.name,autoShared:true}
+    }
+    const peer=local.peers.get(id)
+    ensure(key(id)&&id!==local.id&&peer&&accepts(peer))
+    if(path==='/devices/disable'){
+      ensure(typeof data.disabled==='boolean'&&!changing.has(id))
+      ensure(await ctx.principal.recheck())
+      ensure(!closed&&!changing.has(id))
+      ensure(equal(data.version,revision(id)),'设备设置已变化，请刷新。',409)
+      changing.add(id)
+      versions.set(id,secret())
+      try{
+        const grants=[inbound.get(id),outbound.get(id)].filter(Boolean)
+        drop(inbound,id)
+        drop(outbound,id)
+        connecting.delete(id)
+        authorizing.delete(id)
+        await policy.set(id,data.disabled)
+        if(peer.online)await Promise.allSettled(grants.map(entry=>send(peer,'revoke',{id:local.id,grant:entry.grant})))
+        return {disabled:data.disabled}
+      }finally{
+        changing.delete(id)
+      }
+    }
+    if(via)return invoke(peer,via[2],data)
+    if(path==='/devices/revoke'){
+      for(const links of [inbound,outbound]){
+        const entry=links.get(id)
+        if(valid(links,peer,entry)&&equal(entry.grant,data.grant)){
+          drop(links,id)
+          return {removed:true}
+        }
+      }
+      throw failure('设备授权无效。',403)
+    }
+    if(path==='/devices/confirm'){
+      ensure(data.role==='shared')
+      if(data.check===true){
+        const entry=outbound.get(id)
+        await verify(peer,()=>valid(outbound,peer,entry)&&equal(entry.grant,data.grant))
+      }else{
+        const request=connecting.get(id)
+        await verify(peer,()=>request&&connecting.get(id)===request&&request.channel===channel&&
+          request.until>now()&&!request.grant&&equal(request.nonce,data.nonce)&&key(data.grant))
+        request.grant=data.grant
+      }
+      return {confirmed:true,id:local.id}
+    }
+    if(path==='/devices/authorize'){
+      ensure(data.role==='shared'&&key(data.nonce)&&!authorizing.has(id))
+      const request={until:now()+30000}
+      authorizing.set(id,request)
+      try{
+        const active=()=>authorizing.get(id)===request&&request.until>now()
+        await verify(peer,active)
+        const grant=secret()
+        const reply=await send(peer,'confirm',{id:local.id,role:'shared',nonce:data.nonce,grant})
+        ensure(reply.confirmed===true&&reply.id===id)
+        await verify(peer,active)
+        save(inbound,id,{channel,grant,until:now()+lifetime})
+        return {linked:true,id:local.id}
+      }finally{
+        if(authorizing.get(id)===request)authorizing.delete(id)
+      }
+    }
+    if(path==='/devices/invoke'){
+      const entry=inbound.get(id)
+      const active=()=>valid(inbound,peer,entry)&&equal(entry.grant,data.grant)
+      const authorize=async()=>{
+        await verify(peer,active)
+        // The initiating device may have disabled us while this RPC was running.
+        const reply=await send(peer,'confirm',{id:local.id,role:'shared',grant:entry.grant,check:true})
+        ensure(reply.confirmed===true&&reply.id===id)
+        await verify(peer,active)
+      }
+      ensure(typeof data.path==='string'&&/^\/shared\/(?:status|workspace\/[\w/-]+(?:\?[^#]*)?)$/.test(data.path))
+      ensure(data.body===undefined||data.body&&typeof data.body==='object'&&!Array.isArray(data.body))
+      await authorize()
+      if(data.path==='/shared/status'){
+        ensure(data.body===undefined)
+        const status=await workspace('/status',undefined,{method:'GET',authorize})
+        await authorize()
+        return {available:status.available===true}
+      }
+      const result=await workspace(data.path.slice('/shared/workspace'.length),decodeBody(data.body),{
+        method:data.body===undefined?'GET':'POST',generation:data.generation,authorize
+      })
+      await authorize()
+      return Buffer.isBuffer(result?.bytes)?{...result,bytes:result.bytes.toString('base64')}:result
+    }
+    throw failure('未知的设备操作。',404)
+  }
   async function route(path,data,ctx){
     ensure(ctx.principal?.key,'请通过本机所属账号的 Tailscale 私网入口操作。')
     const channel=ctx.principal.key
     const incoming=['/devices/authorize','/devices/confirm','/devices/invoke','/devices/revoke'].includes(path)
     ensure(incoming===!!ctx.linkRequest)
+    if(workspace)return sharedRoute(path,data,ctx)
     const via=/^\/via\/([\w-]{43})(\/[\w/-]+)$/.exec(path)
     const id=via?.[1]||data?.id
     if(!incoming){
@@ -180,6 +375,7 @@ export function createDevices({owner,host,directory=tailnetDirectory(host),send=
     throw failure('未知的设备操作。',404)
   }
   return {route,close(){
+    closed=true
     for(const links of [inbound,outbound])for(const id of links.keys())drop(links,id)
     connecting.clear()
     authorizing.clear()

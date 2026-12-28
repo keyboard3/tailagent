@@ -42,7 +42,7 @@ export function exchange(peer,operation,envelope,{stream,signal,transport=reques
   ensure(peer?.online,'设备已离线，请稍后重新连接。',503)
   ensure(['authorize','confirm','invoke','revoke'].includes(operation))
   const body=Buffer.from(JSON.stringify(envelope))
-  ensure(body.length<=420000,'请求过大。',413)
+  ensure(body.length<=(operation==='invoke'&&envelope.path?.startsWith('/shared/workspace/threads')?29*1024*1024:420000),'请求过大。',413)
   const host=peer.dns+':10443'
   return new Promise((resolve,reject)=>{
     const offline=()=>failure('无法连接对方设备，请核对两端版本和网络。提交结果不明时请勿重发。',503)

@@ -40,12 +40,12 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
   async function get(path:string,generation?:string,root='/api/owner'){
     const headers:Record<string,string>={'X-Mobile-Request':'1'}
     if(generation)headers['X-Owner-Generation']=generation
-    const res=await fetch(root+path,{headers,cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000)})
+    const res=await fetch(root+path,{headers,cache:'no-store',redirect:'error',signal:AbortSignal.timeout(25000)})
     if(!res.ok)throw Error('unavailable')
     return res.json()
   }
   async function desktopList(generation:string){
-    const options={cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000)} as const
+    const options={cache:'no-store',redirect:'error',signal:AbortSignal.timeout(25000)} as const
     if(!windows){
       const response=await fetch('/api/threads',options)
       if(!response.ok)throw Error('list')
@@ -72,28 +72,29 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
       const device=peer?.id||'',host=peer?.name||(windows?'Windows':'Mac')
       const base=peer?'/via/'+device:''
       try{
-        const s=await get(base+'/status')
+        const sharedRoot=peer?'/api/owner'+base+'/shared':'/api/shared'
+        const s=peer?.shared?{sharedWorkspace:true}:await get(base+'/status')
         if(n!==version)return
-        if(!s.generation||s.changing||!['phone','desktop'].includes(s.mode)||
-          (peer?(!s.delegated||s.role!==peer.role):(!(s.trusted||s.local)||s.delegated)))throw Error('scope')
-        const shared=!peer&&s.sharedWorkspace===true
+        if(!peer?.shared&&(!s.generation||s.changing||!['phone','desktop'].includes(s.mode)||
+          (peer?(!s.delegated||s.role!==peer.role):(!(s.trusted||s.local)||s.delegated))))throw Error('scope')
+        const shared=peer?peer.shared===true:s.sharedWorkspace===true
         const desktop=!peer&&!shared&&s.mode==='desktop'
         const codex=shared||desktop||peer||s.mode==='phone'&&(s.workspace||s.paired)
         const external=s.platforms&&s.platformOverview&&(!peer||s.role==='control')
         if(peer&&s.role==='read')notes.add(host+' 只读 · 仅 Codex')
-        if(peer&&!s.platformOverview)notes.add(host+' 更新后可同步更多进度')
+        if(peer&&!shared&&!s.platformOverview)notes.add(host+' 更新后可同步更多进度')
         async function list(platform:Platform){
           const key=device+'/'+platform
           if(platform==='codex'?!codex:!external){sources.delete(key);publish();return}
           try{
-            const workspace=shared&&platform==='codex'?await get('/status',undefined,'/api/shared/workspace'):undefined
+            const workspace=shared&&platform==='codex'?await get('/status',undefined,sharedRoot+'/workspace'):undefined
             if(workspace&&!workspace.available)throw Error('unavailable')
             const data=await (platform==='codex'&&desktop?desktopList(s.generation):
-              get(base+(platform==='codex'?'/threads':'/platforms/'+platform),workspace?.generation||s.generation,workspace?'/api/shared/workspace':undefined))
+              get((workspace?'':base)+(platform==='codex'?'/threads':'/platforms/'+platform),workspace?.generation||s.generation,workspace?sharedRoot+'/workspace':undefined))
             if(n!==version)return
             const scope=platform==='codex'&&!desktop?(workspace?.scope||s.scope||s.generation):data.scope
             const list:SourceRow[]=platform==='codex'?data.threads:data.rows
-            if(!scope||!Array.isArray(list)||peer&&Number(peer.until)<=Date.now())throw Error('expired')
+            if(!scope||!Array.isArray(list)||peer&&!shared&&Number(peer.until)<=Date.now())throw Error('expired')
             if(data.attentionUnavailable===true||list.some(r=>!r.sharedPin&&r.attentionUnknown))
               notes.add(host+' 部分待办状态未知')
             const previous=new Map(sources.get(key)?.map(r=>[rowKey(r),r]))
@@ -139,7 +140,9 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
       const allowed:Device[]=[]
       try{
         const data=await get('/devices')
-        if(data.primary&&data.directConnect)for(const p of data.devices as Device[]){
+        if(data.autoShared===true)for(const p of data.devices as Device[]){
+          if(p.shared===true&&!p.disabled&&p.online&&/^[\w-]{43}$/.test(p.id))allowed.push(p)
+        }else if(data.primary&&data.directConnect)for(const p of data.devices as Device[]){
           if(!['read','control'].includes(p.role||'')||!(Number(p.until)>Date.now())||!/^[\w-]{43}$/.test(p.id))continue
           if(p.online)allowed.push(p)
           else notes.add(p.name+' 离线，待办状态未知')

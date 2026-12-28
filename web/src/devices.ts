@@ -2,9 +2,17 @@ import type { InjectionKey, Ref } from 'vue'
 import type { Platform } from './platform'
 
 export type DeviceRole = 'read' | 'control'
-export type Device = { id:string; name:string; os:'Windows'|'Mac'; online:boolean; role?:DeviceRole; until?:number; inboundRole?:DeviceRole; inboundUntil?:number }
+export type Device = { id:string; name:string; os:'Windows'|'Mac'; online:boolean; role?:DeviceRole; until?:number; inboundRole?:DeviceRole; inboundUntil?:number; shared?:boolean; disabled?:boolean; version?:string }
+export function availablePeer(peer:Device){
+  return peer.online && peer.shared===true && peer.disabled===false
+}
 export type DeviceHub = {
   current: Ref<Device | undefined>
+  autoShared: Ref<boolean>
+  peers: Ref<Device[]>
+  all: Ref<boolean>
+  select: (peer?:Device) => void
+  showAll: () => void
   restricted: Ref<boolean>
   open: () => void
   jump: (id:string, platform:Platform, alias:string) => void

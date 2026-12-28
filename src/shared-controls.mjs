@@ -153,6 +153,7 @@ export function sharedControls({ client, identity, available, models, events, gu
   async function update(id, data, recheck) {
     const opts = await validateOptions(data, models);
     requireState(Object.values(opts).some(v => v !== undefined), '请选择要修改的设置。');
+    await recheck();
     const current = await subscribe(id, true);
     requireState(data.version === current.version, '桌面设置已变化，请重新打开设置。');
     await recheck();

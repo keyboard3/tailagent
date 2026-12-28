@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { inject, computed, ref, watch } from 'vue'
 import { X, ZoomIn, ZoomOut } from 'lucide-vue-next'
 
 type Picture = { url: string; alt: string }
+const workspaceBase=inject('sharedWorkspaceBase','/api/shared/workspace')
 const props = defineProps<{ threadId: string; sharedGeneration?:string; scope?: string; images?: Picture[] }>()
 const sources = computed(() => (props.images ?? []).filter(image => {
   const prefix = (props.sharedGeneration ? '/api/shared/workspace' : '/api') + '/threads/' + props.threadId + '/images/'
   const suffix = props.sharedGeneration ? '?generation=' + encodeURIComponent(props.sharedGeneration) : props.scope ? '?scope=' + encodeURIComponent(props.scope) : ''
   if (!image.url.startsWith(prefix) || !image.url.endsWith(suffix)) return false
   return /^[a-zA-Z0-9_-]{32}$/.test(image.url.slice(prefix.length, image.url.length - suffix.length))
-}))
+ }).map(image=>props.sharedGeneration ? {...image,url:workspaceBase+image.url.slice('/api/shared/workspace'.length)} : image))
 const dialog = ref<HTMLDialogElement>()
 const current = ref<Picture>()
 const zoom = ref(false)

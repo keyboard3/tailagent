@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
+import { inject, computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { FileText, RotateCw, X, ZoomIn, ZoomOut } from 'lucide-vue-next'
 
+const workspaceBase=inject('sharedWorkspaceBase','/api/shared/workspace')
 const props = defineProps<{ shared?:boolean; threadId: string; token: string; generation: string; name: string; source?: string }>()
 const item = ref<HTMLLIElement>()
 const dialog = ref<HTMLDialogElement>()
@@ -38,7 +39,7 @@ watchEffect(onCleanup => {
     if (url.value) URL.revokeObjectURL(url.value)
     url.value = ''
   })
-  const path = (props.shared ? '/api/shared/workspace' : '/api/owner') + '/threads/' + threadId + '/images/' + token + (props.shared ? '?generation='+encodeURIComponent(generation) : '')
+  const path = (props.shared ? workspaceBase : '/api/owner') + '/threads/' + threadId + '/images/' + token + (props.shared ? '?generation='+encodeURIComponent(generation) : '')
   void fetch(path, {
     headers: { 'X-Mobile-Request': '1', 'X-Owner-Generation': generation },
     credentials: 'same-origin', mode: 'same-origin', cache: 'no-store', redirect: 'error', signal

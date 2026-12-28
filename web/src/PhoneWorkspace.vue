@@ -5,7 +5,9 @@ import PlatformMenu from './PlatformMenu.vue'
 import WorkspaceHeading from './WorkspaceHeading.vue'
 import { useProjectPreview } from './projectPreview'
 import { composerKeys, useSlowSend } from './composer'
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import DeviceList from "./DeviceList.vue"
+import { deviceKey } from "./devices"
+import { computed, provide, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, History, LoaderCircle, Menu,
   Ellipsis, MessageSquare, Monitor, RefreshCw, Square, X,
@@ -171,7 +173,22 @@ const cachedTurns = shallowRef<Turn[]>([])
 const draft = ref(restore('draft', selectedId.value))
 const needsReview = ref(false)
 const reviewDraft = ref('')
-const shared = props.base === '/api/shared/workspace'
+const shared = !!props.base?.endsWith('/shared/workspace')
+const remoteShared = shared && props.base !== '/api/shared/workspace'
+if (shared) provide('sharedWorkspaceBase',props.base!)
+const devices = inject(deviceKey)
+const allDevices = computed(() => shared && devices?.all.value)
+const allGroups = computed(() => {
+  const rows = (feed?.rows.value ?? []).filter(r => r.platform === 'codex').sort((a,b)=>b.updatedAt-a.updatedAt)
+  const groups = new Map<string,typeof rows>()
+  for (const row of rows) {
+    const label = row.running ? '处理中' : row.unreadReply ? '未读回复' : row.pinned ? '已置顶' : row.host+' · '+(row.project || '其他会话')
+    if (!groups.has(label)) groups.set(label,[])
+    groups.get(label)!.push(row)
+  }
+  const priority = (label:string) => ['处理中','未读回复','已置顶'].indexOf(label)+1 || 4
+  return [...groups].sort(([a],[b])=>priority(a)-priority(b))
+})
 const reviewTarget = ref(!shared && quickTarget && !jump.value && feed?.rows.value.some(row =>
   row.platform === 'codex' && row.scope === props.scope && row.id === quickTarget && row.reviewPending) ? quickTarget : '')
 watch(selectedId, () => { needsReview.value = false; reviewTarget.value = '' }, {flush:'sync'})
@@ -1492,19 +1509,31 @@ onBeforeUnmount(() => {
         <div class="phone-navigation-title workspace-nav-title">
           <h2 ref="navigationTitle" tabindex="-1">会话</h2>
           <button class="phone-icon" type="button" aria-label="刷新会话" title="刷新会话"
-            :disabled="checking || !!action" @click="checkSync"><RefreshCw :size="17" /></button>
+            :disabled="checking || !!action" @click="allDevices ? feed?.refresh() : checkSync()"><RefreshCw :size="17" /></button>
         </div>
-        <PlatformMenu :disabled="busy || !!action" />
-        <button type="button" class="phone-new-action" :disabled="busy || !!action" @click="composeNew()">
+        <DeviceList v-if="shared" />
+        <PlatformMenu v-if="!allDevices" :disabled="busy || !!action" />
+        <button v-if="!allDevices" type="button" class="phone-new-action" :disabled="busy || !!action" @click="composeNew()">
           <SquarePen :size="17" />{{ busy ? '正在连接…' : action ? '正在提交…' : '新建会话' }}
         </button>
-        <button v-if="previousId && previousId !== selectedId" class="phone-previous" type="button"
+        <button v-if="!allDevices && previousId && previousId !== selectedId" class="phone-previous" type="button"
           :title="threadTitle(previousId)" :disabled="!!action || checking" @click="select(previousId)">
           <History :size="17" aria-hidden="true" />
           <span>回到上次会话<small>{{ threadTitle(previousId) }}</small></span>
         </button>
       </div>
-      <nav class="phone-thread-list" aria-label="会话">
+      <nav v-if="allDevices" class="phone-thread-list" aria-label="全部设备会话">
+        <p v-if="feed?.note.value" class="phone-list-note">{{ feed.note.value }}</p>
+        <p v-if="!allGroups.length" class="phone-list-note">{{feed?.loading.value?'正在同步设备…':'暂无可用会话'}}</p>
+        <section v-for="[label,rows] in allGroups" :key="label" class="phone-group">
+          <h3>{{ label }}</h3>
+          <button v-for="row in rows" :key="row.device+row.id" class="phone-folder-thread" type="button"
+            :disabled="busy || !!action" @click="feed?.select(row)">
+            <span>{{ titleOf(row) }}</span><time>{{ row.host }}</time>
+          </button>
+        </section>
+      </nav>
+      <nav v-else class="phone-thread-list" aria-label="会话">
         <p v-if="batchNotice" class="phone-list-note" role="status">{{ batchNotice }}</p>
         <p v-if="listError" class="phone-list-note" role="status">{{ listError }}</p>
         <p v-else-if="listLoading" class="phone-list-note" role="status">正在读取会话…</p>
@@ -1565,7 +1594,7 @@ onBeforeUnmount(() => {
         <button v-if="shared&&listCursor" type="button" class="phone-more" :disabled="busy||loadingListPage" @click="loadNextPage">加载更多会话</button>
       </nav>
       <PhoneAccount :last-send="lastSend" :api="api" :visible="!isNarrow || drawerOpen" :thread="selectedId" :host="host"
-        :shared="shared" :push-scope="shared ? scope : undefined" :push-generation="direct ? generation : undefined">
+        :shared="shared" :push-scope="shared ? scope : undefined" :push-generation="direct && !remoteShared ? generation : undefined">
           <QuickSwitch :items="threads" :current="selectedId" :previous="previousId" :storage="storageKey('quick')" :open-request="openRequest" :open-review="openReview"
           :ready="!!detail" :disabled="busy || !!action || checking || !!listError" @select="select" />
       </PhoneAccount>

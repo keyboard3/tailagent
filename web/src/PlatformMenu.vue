@@ -42,7 +42,8 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
     </button>
     <div v-if="open" class="platform-choices" role="group" aria-label="本机平台">
       <button v-if="localEntry" type="button" class="device-link" @click="openConnection"><QrCode :size="16" />连接手机</button>
-      <p v-if="devices&&windows&&devices.restricted.value&&!devices.current.value">请在原接管浏览器中管理设备。</p>
+      <button v-if="devices?.autoShared.value&&devices.current.value" type="button" class="device-link" @click="open=false;devices.select()">返回本机</button>
+      <p v-if="devices&&windows&&!devices.autoShared.value&&devices.restricted.value&&!devices.current.value">请在原接管浏览器中管理设备。</p>
       <button v-else-if="devices" type="button" class="device-link" @click="open=false;devices.open()"><Laptop :size="16"/>设备管理</button>
       <button v-for="name of (['codex', ...hub.installed.value] as Platform[])" :key="name"
         type="button" :aria-pressed="hub.current.value === name" @click="choose(name)">

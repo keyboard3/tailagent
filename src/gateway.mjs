@@ -813,6 +813,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     const removed = {state:'rejected', message:'旧轮次已移除，但修改后的消息没有发出。请核对会话和草稿。'};
     let reverted = false;
     try {
+      await verify();
       const result = await sharedTransport.request('thread/revert', {threadId:id, beforeTurnId:turnId});
       if (result?.thread?.id !== id) return uncertain;
       reverted = true;
@@ -832,6 +833,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       return uncertain;
     }
     try {
+      await verify();
       const response = await sharedTransport.request('turn/start', params);
       return response?.turn?.id ? {state:'accepted'} : uncertain;
     } catch (error) {

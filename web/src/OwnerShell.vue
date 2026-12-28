@@ -29,8 +29,9 @@ function rememberDisconnect(value:boolean){
 const base=device?'/api/owner/via/'+device.id:'/api/owner'
 const split=computed(()=>splitCodex&&!device&&!state.value?.platformOverview)
 const namespace=(scope:string)=>device?device.id+':'+scope:scope
-const sharedBase='/api/shared/workspace'
-const shared=computed(()=>!device&&state.value?.sharedWorkspace===true)
+const sharedRoot=device?.shared?base+'/shared':'/api/shared'
+const sharedBase=sharedRoot+'/workspace'
+const shared=computed(()=>device?.shared===true||!device&&state.value?.sharedWorkspace===true)
 const workspace=ref<{scope:string;generation:string;available:boolean;host?:string}>()
 const startup=ref('')
 const startupBlockers=ref<Blocker[]>([])
@@ -55,7 +56,7 @@ const windows = !device&&document.documentElement.hasAttribute('data-windows')
 const state=ref<Status>()
 if(!device)watch(state,s=>emit('restricted',!s||(!s.paired&&s.mode!=='desktop'&&!(s.workspace&&s.trusted))),{immediate:true})
 function canEnterWorkspace(status?:Status){
-  if(!device&&status?.sharedWorkspace)return !!workspace.value
+  if(shared.value||!device&&status?.sharedWorkspace)return !!workspace.value
   if(status?.mode!=='phone'||!status.scope||status.role==='read')return false
   if(device)return status.delegated===true&&status.role==='control'
   // The original ticket remains valid even without a shared browser identity.
@@ -289,7 +290,7 @@ async function api(path:string,body?:Record<string,unknown>,generation?:string):
   if(body){
     const { files, ...payload } = body
     if(Array.isArray(files) && files.length){
-      if(device)return {state:'rejected',message:'请在目标设备的直接入口上传附件。'}
+      if(device&&!device.shared)return {state:'rejected',message:'请在目标设备的直接入口上传附件。'}
       const form = new FormData()
       form.append('payload', JSON.stringify(payload))
       for(const file of files) form.append('files', file, file.name)
@@ -328,7 +329,7 @@ async function api(path:string,body?:Record<string,unknown>,generation?:string):
 async function refreshShared(id:number){
   const options={headers:{'X-Mobile-Request':'1'},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)} as const
   try{
-    const response=await fetch('/api/shared/status',options)
+    const response=await fetch(sharedRoot+'/status',options)
     if(response.status===403||response.status===401)workspace.value=undefined
     if(!response.ok)throw Error('无法读取 Codex 启动状态。')
     const status=await response.json()
@@ -347,6 +348,7 @@ async function refreshShared(id:number){
       if(result.status===403||result.status===401)workspace.value=undefined
       throw Error(next.message||'请在电脑上检查 Codex 登录状态。')
     }
+    next.scope=namespace(next.scope)
     if(workspace.value&&workspace.value.scope!==next.scope){
       resume.value=undefined
       initialId.value=undefined
@@ -366,6 +368,10 @@ async function refresh(force=false){
   checking=true
   const id=++read
   try{
+    if(device?.shared){
+      await refreshShared(id)
+      return
+    }
     const fresh=await api('/status') as Status
     if(destroyed||id!==read)return
     if(device&&!fresh.delegated)throw Error('无法核对副端授权。')
@@ -483,7 +489,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
     <strong class="launch-title">TailAgent</strong>
     <h1>正在打开会话</h1>
   </main>
-  <main v-else-if="device&&!state" class="control-landing">
+  <main v-else-if="device&&!shared&&!state" class="control-landing">
     <Monitor :size="27"/><h1>{{device.name}}</h1>
     <p>{{disconnected?'副端离线、执行端尚未更新或授权已失效。不会自动重发消息。':'正在核对副端连接…'}}</p>
     <button class="mode-alt" @click="emit('home')">返回本机</button><button class="mode-alt" @click="emit('devices')">设备管理</button>
@@ -497,7 +503,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
   <PlatformWorkspace v-else-if="platform !== 'codex' && platformScope && state?.platforms" :key="platform + platformScope"
     :name="platform" :scope="platformScope" :api="api" :resume="resume" :remote="!!device" />
   <PhoneWorkspace v-else-if="shared && workspace" :key="workspace.generation+':'+workspace.scope"
-    :host="workspace.host || label" :scope="workspace.scope" :generation="workspace.generation" :base="sharedBase"
+    :host="device?.name || workspace.host || label" :scope="workspace.scope" :generation="workspace.generation" :base="sharedBase"
     :api="workspaceApi" :resume="resume" :busy="!sharedReady||disconnected" :initial-id="initialId"
     @refresh="refresh()" @selected="id=>phoneSelected=id||undefined" />
   <main v-else-if="shared || (!device&&!state)" class="control-landing launch-screen" role="status">
@@ -514,7 +520,8 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
     <p v-else-if="startup||disconnected">请在电脑上检查 Codex 登录状态和 Relay 启动日志。</p>
     <div class="launch-options" :class="{ immediate: startup || disconnected }">
       <button class="mode-action" @click="refresh(true)">重新检查</button>
-      <PlatformMenu />
+      <button v-if="device?.shared" class="mode-alt" @click="emit('home')">返回本机</button>
+      <PlatformMenu v-else />
     </div>
   </main>
   <RemoteLibrary v-else-if="device&&state&&(state.mode==='desktop'||state.role==='read')" :key="state.generation" :name="device.name"

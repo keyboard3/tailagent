@@ -87,7 +87,7 @@ export function mobileServer(gateway, {
   if (windows && diagnostics) throw new Error('Windows 不支持此诊断模式。');
   const windowsEvents=windows && !workspace && createWindowsStreams();
   const identify=identifyOwner??createServeIdentity(tailnetHost);
-  const devices=owner&&tailnetHost&&createDevices({owner,windows,host:tailnetHost,...deviceOptions});
+  const devices=owner&&tailnetHost&&createDevices({owner,workspace,windows,host:tailnetHost,...deviceOptions});
   const subscribe = !windows && !diagnostics && createHistoryStreams(gateway,interval);
   const subscribeList = !windows && !diagnostics && createListStream(gateway,listWatchRoot);
   const serveAsset=web?.serveAsset??createWebAssets({dist,windows,diagnostics});
@@ -136,11 +136,15 @@ export function mobileServer(gateway, {
         return json(res,200,{restarted:true});
       }
       if (owner && path.startsWith('/api/owner/')) {
+        const viaShared=workspace && /^\/api\/owner\/via\/[\w-]{43}\/shared\/workspace(\/.*)$/.exec(path);
+        const viaPicture=viaShared && req.method==='GET' && /^\/threads\/[0-9a-f-]{36}\/images\/[\w-]{32}$/.test(viaShared[1]) &&
+          /^[\w-]{43}$/.test(searchParams.get('generation')??'');
+        const linkUpload=workspace && path==='/api/owner/devices/invoke' && h['x-mobidesk-link']==='1' && !h['sec-fetch-site'];
         ownerMultipart=req.method==='POST'&&h['content-type']?.split(';')[0]==='multipart/form-data'&&
-          (path==='/api/owner/threads'||/^\/api\/owner\/platforms\/(?:hermes|deepseek)\/[\w-]{43}$/.test(path)||
+          ((viaShared && /^\/threads(?:\/[0-9a-f-]{36})?$/.test(viaShared[1]))||path==='/api/owner/threads'||/^\/api\/owner\/platforms\/(?:hermes|deepseek)\/[\w-]{43}$/.test(path)||
            /^\/api\/owner\/threads\/[0-9a-f-]{36}$/.test(path));
         const multipart=ownerMultipart;
-        if (!['GET','POST'].includes(req.method) || h['x-mobile-request']!=='1' ||
+        if (!['GET','POST'].includes(req.method) || (!viaPicture && h['x-mobile-request']!=='1') ||
             (req.method==='POST' && (h.origin!==origin || (!multipart&&h['content-type']?.split(';')[0]!=='application/json'))))
           return fail(403,'请使用本站的控制面板。');
         if(multipart){
@@ -153,7 +157,7 @@ export function mobileServer(gateway, {
         const started=performance.now();
         const [principal,bytes]=await Promise.all([
           remote ? identify(req,req.method==='POST') : undefined,
-          req.method==='POST' ? readBody(req,multipart?uploadBodyLimit:420000) : undefined,
+          req.method==='POST' ? readBody(req,multipart?uploadBodyLimit:linkUpload?29*1024**2:420000) : undefined,
         ]);
         const ctx={local,token,principal,cancelled:()=>res.destroyed,platformKey:local?identify.platformKey:undefined,generation:h['x-owner-generation'],setTicket(value){
           res.setHeader('Set-Cookie',name+'='+value+'; HttpOnly; SameSite=Strict; Path=/api/owner/; Max-Age=2592000'+(remote?'; Secure':''));
@@ -172,7 +176,7 @@ export function mobileServer(gateway, {
         let body;
         if(req.method==='POST'){
           if(!bytes)return fail(413,'请求过大。');
-          if(multipart)body=await parseUpload(bytes,h['content-type'],path);
+          if(multipart)body=await parseUpload(bytes,h['content-type'],viaShared?'/api/owner'+viaShared[1]:path,!!viaShared);
           else try{body=JSON.parse(bytes.toString())}catch{return fail(400,'请求格式错误。')}
           if(!body||typeof body!=='object'||Array.isArray(body)||(!multipart&&Object.hasOwn(body,'files')))
             return fail(400,'无效操作。');
@@ -203,9 +207,20 @@ export function mobileServer(gateway, {
             ctx.setBrowser=value=>res.setHeader('Set-Cookie',cookie+value+'; Secure; HttpOnly; SameSite=Strict; Path=/api/owner/; Max-Age=43200')
             ctx.linkRequest=h['x-mobidesk-link']==='1'&&!h['sec-fetch-site']
             if(route==='/devices/invoke'&&body?.path?.endsWith?.('/live'))ctx.stream=res
-            result=await devices.route(route,body,ctx)
+            if(viaShared){
+              ctx.authorize=async()=>{
+                if(res.destroyed||!await principal.recheck())throw Object.assign(Error('设备授权已变化。'),{statusCode:403});
+              };
+              if(viaPicture)ctx.generation=searchParams.get('generation');
+              ownerMultipart=false;
+            }
+            result=await devices.route(viaShared?route+new URL(req.url,origin).search:route,body,ctx)
           }else result=await owner.request(route,body,ctx)
           if(res.headersSent||res.destroyed)return
+          if(viaPicture && Buffer.isBuffer(result?.bytes)){
+            res.writeHead(200,{'Content-Type':result.mime,'Content-Length':result.bytes.length});
+            return res.end(result.bytes);
+          }
           if(req.method==='GET'&&/^\/threads\/[0-9a-f-]{36}\/images\/[\w-]{32}$/.test(route)&&Buffer.isBuffer(result?.bytes)){
             res.writeHead(200,{'Content-Type':result.mime,'Content-Length':result.bytes.length})
             return res.end(result.bytes)

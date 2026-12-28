@@ -60,6 +60,7 @@ export function projectManager({client,authorize,alone,canCreate=alone,account,r
     await resolve(key)
     if(selection.create){
       insist(!matches.length,'此项目已存在，请直接添加。')
+      await authorize()
       await create(key,cwd)
     }
     insist(await checked(cwd),'目录不可用。')
@@ -68,6 +69,7 @@ export function projectManager({client,authorize,alone,canCreate=alone,account,r
       await alone()
       await resolve(key)
       insist(await checked(cwd),'目录已变化，请重新选择。')
+      await authorize()
       try{
         const result=await client.request('project/create',{name:basename(cwd),roots:[{path:cwd}],idempotencyKey:hash([scope,cwd])})
         if(result.project?.roots?.some(r=>same(r.path,cwd)))projectId=result.project.id
