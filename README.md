@@ -4,7 +4,7 @@
 
 Self-host TailAgent on your Mac or Windows PC. Open the web app on your phone or desktop to pick up a conversation, send instructions and review changes. Your assistants run on the host computer. Keep it online.
 
-[简体中文](README.zh-CN.md) · [Windows](#windows) · [macOS](#macos) · [Device switching](docs/devices.md) · [Updates and rollback](docs/updates.md) · [Screenshots](#mobile-reading) · [MIT](LICENSE)
+[简体中文](README.zh-CN.md) · [Windows](#windows) · [macOS](#macos) · [Device switching](docs/devices.md) · [Updates and rollback](docs/updates.md) · [Screenshots](#mobile-reading) · [Roadmap](#roadmap) · [MIT](LICENSE)
 
 - **Codex** — Hand control to the web app to start a thread, choose a model, steer a run or interrupt it. Review completed edits and hand control back to the desktop.
 - **Hermes** — Continue conversations through the local desktop gateway or ACP. The gateway can load earlier messages and show tool activity summaries.
@@ -201,6 +201,27 @@ Notifications are off by default. Install the app on your phone over HTTPS. In t
 - Protect `.local/push/` on the Mac. It contains private signing keys, subscriptions and per-device reply state. Do not publish this directory. The worker does not cache conversation data or add offline access.
 
 Push is experimental. The provider receives the VAPID contact address. If the Mac is unreachable when you unsubscribe, it may retain the subscription record until expiry or a later delivery returns 404 or 410. Registration failed in a previous Android Edge test. The in-app unread list works independently.
+
+## Roadmap
+
+**Updated 2026-12-28 · Up next is R1, “Who needs me?”** [中文迭代计划](README.zh-CN.md#迭代计划)
+
+The goal is to spot stalled tasks, respond to requests and review results on your phone, then return to the same assistants and conversations at your desk.
+
+The activity list already brings together running threads, unread replies and recently finished runs. The Codex desktop task center can show pending questions and approvals. Under web control you can handle supported requests inside a thread. R1 brings those signals into one place.
+
+| Iteration | Status | What to deliver and how to verify it |
+| --- | --- | --- |
+| R1 · Unified inbox | Next | Show questions and approvals above running threads and unread replies. With a request on each of two authorized computers, show both on one phone screen with the host, assistant, project and reason for waiting. Clear resolved requests on refresh and flag offline or unknown states. |
+| R2 · Respond from the inbox | Planned | Open the exact request and label it actionable on the phone, desktop only or read-only. Test answering, approving and declining. If a request expires, access is revoked or a receipt is uncertain, prevent duplicate submissions and show where to check the outcome. |
+| R3 · Notifications | Planned | Add push support for Windows hosts first and extend existing Mac reply notifications. Test questions and approvals on a locked phone. Deduplicate alerts, hide message text and commands, and recheck access on open. Keep the inbox usable without push. |
+| R4 · Review results | Planned | Move tasks that require review to “Awaiting review” when the assistant stops. Show the final reply, available edits and verification results. Let the user accept the work or send feedback to the same thread. Reading a reply alone leaves review pending. |
+| R5 · First connection | Planned | Add environment checks, a QR code for the private URL and connection diagnostics. Test a clean install through opening the first thread on a phone. Give specific recovery steps for missing tailnet access or an HTTPS configuration error. |
+| R6 · Cross-device verification | Experimental | With user approval, have a Windows thread ask a Mac to verify the same code in read-only mode. Test a Safari issue and return the environment, commit, evidence and unverified items to the original thread. Block dispatch if repositories or commits differ or either working tree has local changes. |
+
+R1–R3 take priority. R6 has a separate prototype awaiting a two-computer trial. Later candidates include Claude Code support, browser and app window previews, and remote control with separate authorization.
+
+**Tracking progress** — When an iteration starts, gets blocked or passes verification, update the date, status and next step in both READMEs in the same change. Record blockers and link to test results or a release when verified. Iteration numbers give the delivery order. Release dates are still open.
 
 ## Development
 
