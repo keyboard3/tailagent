@@ -106,7 +106,13 @@ async function fixture(t, options = {}) {
         modes.thread.status = { type: 'idle' };
         if (Object.hasOwn(modes, 'afterResume')) modes.thread.canAcceptDirectInput = modes.afterResume;
         return ok({ thread: modes.thread });
-      case 'turn/start': return ok({ turn: { id: 'next' } });
+      case 'thread/revert':
+        modes.turns.shift();
+        if (modes.loseRevertAck) return ws.terminate();
+        return ok({ thread: modes.thread });
+      case 'turn/start':
+        if (modes.rejectStart) return reject(-32602);
+        return ok({ turn: { id: 'next' } });
       case 'turn/interrupt': return ok({});
       case 'turn/steer': return ok({ turnId: params.expectedTurnId });
       case 'thread/queue/list': return ok(page(modes.queue));
@@ -134,6 +140,58 @@ async function fixture(t, options = {}) {
 
 const submissions = calls => calls.filter(call => call.method === 'thread/queue/add');
 const moves = calls => calls.filter(call => call.method === 'thread/section/move');
+
+async function editFixture(t) {
+  const { gateway, calls, modes } = await fixture(t, {sharedGuard: async () => ({ok:true})});
+  modes.thread = { ...seed, status: { type: 'idle' }, canAcceptDirectInput: true };
+  modes.listings = [modes.thread];
+  const user = { id: 'u', type: 'userMessage', content: [{ type: 'text', text: 'old' }] };
+  const answer = { id: 'a', type: 'agentMessage', phase: 'final_answer', text: 'answer' };
+  modes.turns = [{ ...latest, items: [user, answer] }, older];
+  const send = (expectedTurnId = latest.id) => gateway.send(id, {
+    sharedAction: 'edit', expectedTurnId, editItemId: user.id, text: 'new', clientId: 'fresh'
+  }, async () => {});
+  const writes = () => calls.filter(call => ['thread/revert', 'turn/start', 'thread/queue/add'].includes(call.method));
+  return { gateway, calls, modes, user, send, writes };
+}
+
+test('editing the last text turn verifies the retained turn before starting once in the same thread', async t => {
+  const { calls, modes, send, writes } = await editFixture(t);
+  assert.equal((await send()).state, 'accepted');
+  assert.deepEqual(modes.turns, [older]);
+  const [revert, start] = writes();
+  assert.deepEqual(writes().map(call => call.method), ['thread/revert', 'turn/start']);
+  assert.deepEqual(revert.params, { threadId: id, beforeTurnId: latest.id });
+  assert.ok(calls.slice(calls.indexOf(revert) + 1, calls.indexOf(start))
+    .some(call => call.method === 'thread/turns/list'));
+  assert.equal(start.params.threadId, id);
+  assert.deepEqual(start.params.input.map(item => [item.type, item.text]), [['text', 'new']]);
+});
+
+for (const reason of ['stale turn', 'multiple users', 'attachment', 'queued input']) {
+  test('editing rejects ' + reason + ' before any write', async t => {
+    const { modes, user, send, writes } = await editFixture(t);
+    if (reason === 'multiple users') modes.turns[0].items.splice(1, 0, { ...user, id: 'u2' });
+    if (reason === 'attachment') user.content.push({ type: 'image', url: 'https://example.invalid/image' });
+    if (reason === 'queued input') modes.queue = [{ id: 'pending', clientUserMessageId: 'pending' }];
+    await assert.rejects(send(reason === 'stale turn' ? older.id : latest.id), { statusCode: 409 });
+    assert.deepEqual(writes(), []);
+  });
+}
+
+test('editing never starts a turn after losing the revert acknowledgement', async t => {
+  const { modes, send, writes } = await editFixture(t);
+  modes.loseRevertAck = true;
+  assert.equal((await send()).state, 'unknown');
+  assert.deepEqual(writes().map(call => call.method), ['thread/revert']);
+});
+
+test('editing never retries a rejected start after reverting', async t => {
+  const { modes, send, writes } = await editFixture(t);
+  modes.rejectStart = true;
+  assert.equal((await send()).state, 'rejected');
+  assert.deepEqual(writes().map(call => call.method), ['thread/revert', 'turn/start']);
+});
 
 test('projects the active discovery page and rejects a repeated cursor', async t => {
   const { gateway, calls, modes } = await fixture(t);
@@ -1211,4 +1269,40 @@ test('unloaded shared history defers null input permission until resume and chec
     assert.equal(calls.slice(before).some(c => c.method === 'turn/start'), permission === true);
   }
   assert.equal(calls.filter(c => c.method === 'thread/resume').length, 3);
+});
+
+test('shared history reports current activity without disclosing reasoning or tool input', async t => {
+  const {gateway, modes} = await fixture(t);
+  modes.turns = [{...latest, status:'inProgress',items:[
+    {id:'r', type:'reasoning', status:'inProgress', text:'PRIVATE_REASONING'},
+    {id:'e', type:'fileChange', status:'inProgress', input:'PRIVATE_INPUT'}
+  ]}];
+  const page = await gateway.history(id, undefined, {currentOnly:true});
+  const activity = page.turns.at(-1).activity;
+  assert.equal(activity.thinking, true);
+  assert.equal(activity.groups[0].kind, 'edit');
+  assert.equal(activity.running, 1);
+  assert.doesNotMatch(JSON.stringify(page), /PRIVATE_/);
+});
+
+test('shared transcript identifies only a completed final reply for collapsing activity', async t => {
+  const {gateway, modes} = await fixture(t);
+  for (const [status, phase, expected] of [
+    ['completed','final_answer','result'], ['completed','partial_answer',undefined],
+    ['completed','commentary',undefined], ['interrupted','final_answer',undefined],
+    ['inProgress','final_answer',undefined]
+  ]) {
+    modes.turns = [{...latest, status, items:[{id:'result',type:'agentMessage',text:'Visible',phase}]}];
+    const page = await gateway.history(id, undefined, {currentOnly:true,verify:async()=>{}});
+    assert.equal(page.turns.at(-1).finalId, expected);
+  }
+});
+
+test('only the most recent eligible message is offered for editing, including a single-turn thread', async t => {
+  const {gateway,modes,send,writes}=await editFixture(t);
+  modes.turns.length=1;
+  const page=await gateway.history(id,undefined,{currentOnly:true,verify:async()=>{}});
+  assert.equal(page.turns[0].editItemId,'u');
+  assert.equal((await send()).state,'accepted');
+  assert.deepEqual(writes().map(c=>c.method),['thread/revert','turn/start']);
 });

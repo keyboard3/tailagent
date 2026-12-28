@@ -18,11 +18,17 @@ export type Thread = {
 
 export function titleOf(thread: Thread) { return thread.title || '未命名会话' }
 
+export function showPinAction(thread: Thread) {
+  // Read-only devices omit canPin. A false snapshot can be rechecked on click.
+  return !thread.sharedPin && typeof thread.canPin === 'boolean' && typeof thread.pinned === 'boolean'
+}
+
 export function projectLabel(value: string) {
   return value.split(/[\\/]/).filter(Boolean).at(-1) || value || '未分配项目'
 }
 
 export type Item = {
+  missingImages?: number
   id: string
   kind: 'user' | 'progress' | 'answer'
   text: string
@@ -52,7 +58,15 @@ export function editsAt(turn:Turn, after:string|null):Edits|undefined{
   })
   if(files.length)return {files,limited:turn.edits.limited&&files.includes(turn.edits.files.at(-1)!)}
 }
-export type Turn = { id: string; status: string; items: Item[]; activity?: Activity; edits?: Edits }
+export type SharedStep = {
+  after: string | null
+  kind: 'read' | 'search' | 'list' | 'edit' | 'command' | 'web' | 'agent' | 'tool' | 'compact'
+  agent?: string
+  file?: string
+  state: 'started' | 'running' | 'done' | 'failed' | 'unknown'
+  count: number
+}
+export type Turn = { editItemId?: string; finalId?: string; steps?: SharedStep[]; id: string; status: string; items: Item[]; activity?: Activity; edits?: Edits }
 export type ThreadSettings = { model: string | null; reasoningEffort: string | null }
 export type SettingsChange = {
   key: string; model: string; effort: string; deadline: number

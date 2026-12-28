@@ -7,7 +7,7 @@ const devtools=new Set(['navigate_page','new_page','take_snapshot','take_screens
   'fill_form','list_pages','select_page','press_key'])
 const devtoolsServer=/(?:^|[-_ ])chrome[-_ ]devtools(?:$|[-_ ])/i
 
-function browserInventory(page){
+export function browserInventory(page){
   if(!Array.isArray(page?.data)||page.data.length>serverLimit)return unknown
   let complete=page.nextCursor==null,checked=0,count=0
   for(const server of page.data){

@@ -1,6 +1,7 @@
 import { uploadsRoot, isUploadedPath } from './attachment-text.mjs';
 import { localPath } from './install-root.mjs';
 import { constants } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { windowsPath, readWindowsFile } from './windows-files.mjs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import os from 'node:os';
@@ -19,6 +20,31 @@ const statOptions = { bigint: true };
 
 // Darwin's <sys/fcntl.h> defines O_NOFOLLOW_ANY, which Node 20 does not expose.
 const noFollowAny = 0x20000000;
+
+let clipboardDirectory;
+
+export function clipboardFile(path) {
+  if (process.platform !== 'darwin' || typeof path !== 'string' || !path.endsWith('.png')) return;
+  const file = path.startsWith('/var/') ? '/private' + path : path;
+  if (!/^\/private\/var\/folders\/[\w-]{2}\/[\w-]+\/T\/codex-clipboard-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.png$/i.test(file)) return;
+  if (clipboardDirectory === undefined) {
+    try {
+      const temp = execFileSync('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], {
+        encoding: 'utf8', timeout: 1000
+      }).trimEnd().replace(/\/$/, '');
+      clipboardDirectory = temp.startsWith('/var/') ? '/private' + temp : temp;
+    } catch {
+      clipboardDirectory = null;
+    }
+  }
+  if (dirname(file) === clipboardDirectory) return file;
+}
+
+export async function readClipboardImage(path) {
+  const file = clipboardFile(path);
+  if (!file) throw new Error();
+  return readMacImage(file, false, true);
+}
 
 function contains(root, path) {
   return path.startsWith(root + sep);
@@ -191,10 +217,16 @@ export async function readLocalImage({ path, threadId, projectRoot, uploadClient
   }
 }
 
-async function readMacImage(file, assistant) {
-  const statPath = assistant ? previewStat : path => lstat(path, statOptions);
+async function readMacImage(file, assistant, clipboard = false) {
+  const statPath = assistant || clipboard ? previewStat : path => lstat(path, statOptions);
   const directories = await snapshotDirectories(file, statPath);
   const before = await statPath(file);
+  if (clipboard) {
+    const parent = directories.at(-1)[1];
+    const uid = BigInt(process.getuid());
+    if (parent.uid !== uid || (parent.mode & 0o077n) ||
+        before.uid !== uid || (before.mode & 0o077n) || !before.size) throw new Error();
+  }
   if (!eligibleFile(before, assistant ? maxPreviewBytes : maxImageBytes) ||
       (assistant && !before.size)) throw new Error();
 
@@ -208,6 +240,10 @@ async function readMacImage(file, assistant) {
       offset += bytesRead;
     }
     await verifyFile(handle, file, before, directories, statPath);
+    if (clipboard) {
+      const identity = [before.dev, before.ino, before.birthtimeNs, before.ctimeNs].join(':');
+      return { bytes: contents, identity };
+    }
     return contents;
   } finally {
     await handle.close();

@@ -1,3 +1,4 @@
+import {relayPort} from './relay-port.mjs';
 import {execFile} from 'node:child_process';
 import {isAbsolute, join} from 'node:path';
 import {promisify} from 'node:util';
@@ -7,7 +8,7 @@ const run=promisify(execFile);
 const dnsLabel='[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
 const magicDNS=new RegExp(`^${dnsLabel}\\.${dnsLabel}\\.ts\\.net$`);
 const port='10443';
-const relay='http://127.0.0.1:4327';
+const relay=`http://127.0.0.1:${relayPort}`;
 
 function cliPaths(platform){
   if(platform==='darwin')return [

@@ -21,6 +21,8 @@ const props = defineProps<{
   visible: boolean
   thread?: string
   host?: string
+  shared?: boolean
+  pushScope?:string
   pushGeneration?: string
   lastSend?: { total: number; relay?: number; first?: number }
 }>()
@@ -148,7 +150,7 @@ onBeforeUnmount(() => { ++request })
           <div><dt>工作区</dt><dd>{{ account?.workspace || '不可用' }}</dd></div>
         </dl>
 
-        <InboxPush v-if="pushGeneration" :key="pushGeneration" :generation="pushGeneration" :host="host" :open="open" />
+        <InboxPush :scope="pushScope" v-if="pushGeneration" :key="pushGeneration" :generation="pushGeneration" :host="host" :open="open" />
         <section aria-label="浏览器工具">
           <div class="usage-header"><h3>{{ host }} · 浏览器工具</h3>
             <button v-if="thread" type="button" class="account-refresh" :disabled="tools==='正在检查…'" @click="inspectTools">检查当前会话</button>

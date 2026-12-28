@@ -305,7 +305,7 @@ export function createOwnerHost({
       if (info.macEvidence && !await recheckMacIdle({
         home:user.homedir,instance:info.instance,host:{writerScope:macWriterScope,owners},
         macEvidence:info.macEvidence,witnesses:info.witnesses
-      })) return {requested:false,reason:'电脑刚有新的活动，已停止退出。请重新接管。'};
+      })) return {requested:false,changed:true,reason:'电脑刚有新的活动，已停止退出。请重新接管。'};
       if (!info.macEvidence && info.witnesses) return manual;
       if (await requestMacQuit(command, info.instance, user.uid, macApp, macDesktop)) {
         return { requested: true, reason: '已请求官方 ChatGPT Desktop 退出，正在核对退出状态。' };

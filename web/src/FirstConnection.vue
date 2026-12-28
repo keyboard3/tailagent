@@ -30,9 +30,9 @@ const networkTips:Record<string,string> = {
     : '当前仅本机可用。请按 README 的 Mac 远程访问步骤设置 MOBILE_TAILNET_HOST 后重启。',
   mismatch:'主机名与当前设备不符。请重新核对 Tailscale 账号和本机 DNS 名称，再按 README 启动私网入口。',
   'serve-missing':windows ? '未发现 HTTPS 路由。请检查启动终端是否需要启用 Serve，确认 10443 空闲后用 --tailscale 启动。'
-    : '请用 tailscale serve status 确认 10443 空闲。限制访问后，按 README 配置 HTTPS 路由到 http://127.0.0.1:4327。',
-  conflict:'10443 的路由不匹配。用 tailscale serve status 核对根路径是否独占并指向 http://127.0.0.1:4327。请保留其他服务的路由。',
-  occupied:'无法确认 10443 和本机 4327 可用。请用 tailscale serve status 核对已有路由，避免重复启动或覆盖其他服务。',
+    : '请用 tailscale serve status 确认 10443 空闲。限制访问后，按 README 配置 HTTPS 路由到 http://127.0.0.1:' + location.port + '。',
+  conflict:'10443 的路由不匹配。用 tailscale serve status 核对根路径是否独占并指向 http://127.0.0.1:' + location.port + '。请保留其他服务的路由。',
+  occupied:'无法确认 10443 和本机 ' + location.port + ' 可用。请用 tailscale serve status 核对已有路由，避免重复启动或覆盖其他服务。',
   funnel:'检测到 10443 已启用 Funnel。请立即检查公网暴露范围，关闭该端口的公网访问后再试。',
   tls:'HTTPS 证书未通过验证。请检查 Tailscale 的 HTTPS 设置和系统时间，确认证书签发后重试。',
   unreachable:'电脑无法访问自己的 HTTPS 入口。请核对 Serve 状态和 10443 访问权限，等待首次签发证书后重试。',

@@ -25,18 +25,24 @@ class RpcError extends Error {
 }
 
 async function socketUrl(socketPath) {
+  if (process.platform === 'win32' && typeof socketPath === 'object') {
+    const {bridgeConnection} = await import('./windows-shared-bridge.mjs');
+    return bridgeConnection(socketPath);
+  }
   if (typeof socketPath !== 'string' || !socketPath.startsWith('/')) throw unavailable();
   const path = await realpath(socketPath);
   const info = await stat(path);
   if (!info.isSocket() || info.uid !== process.getuid?.() || /[:?#%\\\x00-\x20\x7f]/.test(path)) {
     throw unavailable();
   }
-  return `ws+unix://localhost${path}:/rpc`;
+  return {url:`ws+unix://localhost${path}:/rpc`};
 }
 
 export function createTransport(socketPath, { timeoutMs = 4_000, historyOnly = false, sharedOnly = false, sharedEvents } = {}) {
   const methods = historyOnly ? historyMethods : sharedOnly
-    ? new Set(['thread/start', 'thread/settings/update', 'accountSession/list', 'project/list', 'thread/resume', 'turn/start', 'turn/steer', 'turn/interrupt']) : allowedMethods;
+    ? new Set(['thread/start', 'thread/settings/update', 'accountSession/list', 'mcpServerStatus/list', 'account/read', 'account/rateLimits/read',
+      'project/list', 'project/create',
+      'thread/name/set', 'thread/section/move', 'thread/resume', 'thread/revert', 'turn/start', 'turn/steer', 'turn/interrupt']) : allowedMethods;
   let current;
   let closed = false;
 
@@ -106,9 +112,10 @@ export function createTransport(socketPath, { timeoutMs = 4_000, historyOnly = f
 
   async function initialize(connection) {
     try {
-      const url = await socketUrl(socketPath);
+      const {url,createConnection} = await socketUrl(socketPath);
       if (current !== connection) throw unavailable();
       const ws = new WebSocket(url, {
+        createConnection,
         handshakeTimeout: timeoutMs,
         // History can carry Base64-encoded inline copies of uploaded images.
         maxPayload: (historyOnly ? 36 : 8) * 1024 * 1024,

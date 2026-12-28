@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { buildRoot } from '../src/install-root.mjs';
 
+import { relayPort } from '../src/relay-port.mjs';
+
 export const server = 'local.tailagent.codex-server';
 const web = 'local.tailagent.web', legacy = 'local.mobidesk-relay', health = 'local.tailagent.shared-health';
 const labels = [server, web, legacy, health];
@@ -54,7 +56,7 @@ export function manager(home, root = buildRoot, node = process.execPath) {
       return job;
     };
     const previous = old(relay);
-    const socket = join(home, '.codex/app-server-control/app-server-control.sock');
+    const socket = join(home, '.codex/app-server-control/tailagent.sock');
     const args = [binary, 'app-server', '--listen', 'unix://' + socket];
     if (before[server] && JSON.stringify(old(server).ProgramArguments) !== JSON.stringify(args))
       throw Error('A different Codex server is configured.');
@@ -66,6 +68,7 @@ export function manager(home, root = buildRoot, node = process.execPath) {
     }
     const common = { RunAtLoad: true, LimitLoadToSessionType: 'Aqua', Umask: 0o077, ThrottleInterval: 15 };
     const env = { PATH: '/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin', ...previous.EnvironmentVariables, HOME: home };
+    if (process.env.MOBILE_RELAY_PORT !== undefined) env.MOBILE_RELAY_PORT = String(relayPort);
     if (host) env.MOBILE_TAILNET_HOST = host;
     return {
       ...before,
@@ -76,6 +79,7 @@ export function manager(home, root = buildRoot, node = process.execPath) {
         ProgramArguments: ['/bin/sh', 'scripts/macos-shared-start.sh', node],
         StandardOutPath: join(dir, 'web.log'), StandardErrorPath: join(dir, 'web.err') }),
       [health]: encode({ ...common, Label: health, WorkingDirectory: root, StartInterval: 60,
+        EnvironmentVariables: { MOBILE_RELAY_PORT: env.MOBILE_RELAY_PORT ?? String(relayPort) },
         ProgramArguments: [node, 'scripts/macos-shared-ready.mjs', 'health', join(dir, 'health.txt')] })
     };
   }
@@ -127,12 +131,21 @@ export function manager(home, root = buildRoot, node = process.execPath) {
     }
     for (const label of labels) if (saved.installed[label]) launch('bootstrap', domain, file(label));
   }
-  return { configure, start, installed: () => Boolean(state()) };
+  function port() {
+    const saved = state();
+    if (!saved || process.env.MOBILE_RELAY_PORT !== undefined) return relayPort;
+    check(saved);
+    const job = decode(saved.installed[web] || saved.installed[legacy]);
+    const value = Number(job.EnvironmentVariables?.MOBILE_RELAY_PORT ?? relayPort);
+    if (!Number.isInteger(value) || value < 1 || value > 65535) throw Error('Invalid Relay port');
+    return value;
+  }
+  return { configure, start, port, installed: () => Boolean(state()) };
 }
 
 export async function status() {
   try {
-    const res = await fetch('http://127.0.0.1:4327/api/shared/status', {
+    const res = await fetch('http://127.0.0.1:' + manager(homedir()).port() + '/api/shared/status', {
       headers: { 'X-Mobile-Request': '1' }, signal: AbortSignal.timeout(6000), redirect: 'error'
     });
     if (res.ok) return (await res.json()).available === true ? 'shared' : 'desktop-disconnected';

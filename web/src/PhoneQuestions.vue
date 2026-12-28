@@ -7,6 +7,7 @@ import type { Question } from './QuestionCard.vue'
 const props = defineProps<{
   questions: Question[]
   replies: ReadonlyMap<string, ReadonlyMap<string, string>>
+  hideAnswered?: boolean
   current: boolean
   disabled: boolean
 }>()
@@ -32,8 +33,8 @@ function submit() {
 </script>
 
 <template>
-  <form class="phone-questions" :data-incomplete="current && open.some(row=>picks[row.key]) ? '' : undefined" @submit.prevent="submit">
-    <fieldset v-for="q in rows" :key="q.key" :disabled="disabled">
+  <form v-if="!hideAnswered || open.length" class="phone-questions" :data-incomplete="current && open.some(row=>picks[row.key]) ? '' : undefined" @submit.prevent="submit">
+    <fieldset v-for="q in (hideAnswered ? open : rows)" :key="q.key" :disabled="disabled">
       <legend>{{ q.title }}</legend>
       <p v-if="q.answered != null">已回答 · {{ q.answered }}</p>
       <template v-else-if="current">

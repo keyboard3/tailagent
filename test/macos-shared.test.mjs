@@ -23,7 +23,7 @@ test('macOS shared login jobs preserve absolute paths, support reinstall and cle
   service.configure('install');
   assert.equal(readdirSync(agents).length, 3);
   assert.equal(get(server).KeepAlive, true);
-  assert.equal(get(server).ProgramArguments.at(-1), 'unix://' + home + '/.codex/app-server-control/app-server-control.sock');
+  assert.equal(get(server).ProgramArguments.at(-1), 'unix://' + home + '/.codex/app-server-control/tailagent.sock');
   const web = get('local.tailagent.web');
   assert.equal(web.WorkingDirectory, join(home, 'project & code'));
   assert.equal(web.EnvironmentVariables.MOBILE_TAILNET_HOST, 'example.ts.net:10443');

@@ -439,3 +439,99 @@
   .phone-composer .owner-input textarea { min-height: 44px; line-height: 22px; padding-block: 11px; }
   .phone-model-options { display: flex; align-items: center; gap: 4px; min-width: 0; grid-column: 1 / -1; order: 1; }
 }
+
+.phone-group h3.unread-heading { display: flex; align-items: center; justify-content: space-between; margin-block: 0; }
+.unread-heading .phone-more { margin-inline-end: -9px; }
+
+.shared-chat .phone-message .markdown { font-size: 16px; line-height: 1.65; }
+@media (width > 700px) {
+  :root:not([data-theme="dark"]) .shared-chat .phone-message:not(.phone-message--user) .markdown {
+    color: #1b1e21;
+  }
+  :root:not([data-theme="dark"]) .shared-chat .phone-message .markdown a {
+    color: #006de5;
+    text-decoration: none;
+  }
+  :root:not([data-theme="dark"]) .shared-chat .phone-message .markdown a:is(:hover, :focus-visible) {
+    text-decoration: underline;
+  }
+  .shared-chat .phone-message .markdown > p + p { margin-top: 1em; }
+  .shared-chat .phone-message .markdown :is(ul, ol) {
+    padding-inline-start: 2em;
+    margin-block: 0;
+  }
+  .shared-chat .phone-message .markdown > p:has(+ :is(ul, ol)) { margin-bottom: .25em; }
+  .shared-chat .phone-message .markdown > :is(ul, ol) + p { margin-top: .5em; }
+}
+.shared-chat .phone-turn > .phone-message { margin-block: 19px; }
+.shared-chat .phone-message--user.phone-message { margin-bottom: 40px; }
+:root .shared-chat .phone-message--user .phone-user-bubble {
+  background: #e7f3ff;
+  color: #0c294f;
+  max-width: 70%;
+  padding: 10px 16px;
+  border-radius: 22px;
+  font-size: 16px;
+  line-height: 1.65;
+}
+.shared-chat .question-replies dt {
+  font-size: inherit;
+  color: inherit;
+  opacity: .66;
+  border: none;
+  padding: 0;
+}
+.shared-chat .question-replies dd { margin-top: 4px; font-weight: 400; }
+:root[data-theme="dark"] .shared-chat .phone-message--user .phone-user-bubble {
+  background: #173655;
+  color: #e0efff;
+}
+@media (width <= 700px) {
+  .shared-chat .phone-message .markdown { font-size: 15px; }
+  .shared-chat .phone-turn > .phone-message { margin-block: 14px; }
+  .shared-chat .phone-message--user.phone-message { margin-bottom: 24px; }
+  :root .shared-chat .phone-message--user .phone-user-bubble {
+    max-width: 90%;
+    padding: 8px 13px;
+    font-size: 15px;
+    border-radius: 18px;
+  }
+}
+.shared-actions {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  margin: 4px 0 0 -7px;
+  color: color-mix(in srgb, var(--ink) 48%, var(--base));
+}
+.shared-actions details { position: relative; }
+.shared-actions summary {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  list-style: none;
+  cursor: pointer;
+  border-radius: 8px;
+}
+.shared-actions summary::-webkit-details-marker { display: none; }
+.shared-actions summary:hover, .shared-actions .copy-answer:hover { color: var(--ink); background: var(--control-hover); }
+.shared-actions details button {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  z-index: 2;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--ink);
+  background: var(--base);
+  box-shadow: var(--lift);
+  white-space: nowrap;
+  cursor: pointer;
+  font-size: 14px;
+}
+@media (pointer: coarse) {
+  .shared-actions { margin-left: -14px; }
+  .shared-actions summary { width: 44px; height: 44px; }
+}

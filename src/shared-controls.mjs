@@ -38,28 +38,39 @@ export async function validateOptions(data, models) {
   return { model, effort, sandboxPolicy: policies.get(access), approvalPolicy: approval };
 }
 
-export function sharedControls({ client, identity, available, models, events, guard, recent }) {
+export function sharedControls({ client, identity, available, models, events, guard, recent, prepareInput }) {
   const loading = new Map();
+  let folders;
   async function authorize() {
     requireState(await available(), '共享连接已变化，请重新打开会话。');
   }
-  async function catalog() {
+  async function catalog(verifySession = async () => {}) {
     await authorize();
     const account = await identity(client);
     const verify = async () => {
+      await verifySession();
       await authorize();
       requireState(digest(await identity(client)) === digest(account), '账号已变化，请重新选择项目。');
     };
-    const manager = projectManager({ client, account, authorize: verify, alone: verify });
+    const key = digest([account, events.epoch]);
+    const manager = projectManager({
+      client, account, authorize: verify, alone: verify,
+      registry: folders?.key === key ? folders.registry : undefined
+    });
+    folders = { key, registry: manager.registry };
     const rows = [manager.temporary];
     for (const thread of await recent()) {
       const cwd = thread.cwd;
       if (typeof cwd !== 'string' || !isAbsolute(cwd) || !basename(cwd) || manager.isScratch(cwd) ||
           thread.attachedToThreadId != null || !await checked(cwd)) continue;
-      rows.push({ cwd, name: basename(cwd), parent: basename(dirname(cwd)), projectId: thread.projectId ?? null });
+      rows.push({ cwd, name: basename(cwd), parent: basename(dirname(cwd)), projectId: thread.projectId ?? null, source: thread.id });
     }
     rows.push(...await manager.catalog());
-    const choices = new Map(rows.map(r => [digest([account, r.projectId, r.cwd]), r]));
+    const choices = new Map();
+    for (const row of rows) {
+      const key = digest([account, row.projectId, row.cwd]);
+      if (!choices.has(key)) choices.set(key, row);
+    }
     return { manager, choices, verify };
   }
   async function options() {
@@ -67,17 +78,37 @@ export function sharedControls({ client, identity, available, models, events, gu
     const { models: items } = await models();
     await verify();
     return { models: items, projects: [...choices].map(([key, r]) => ({
-      key, name: r.name, parent: r.parent, temporary: !!r.temporary
+      key, name: r.name, parent: r.parent, temporary: !!r.temporary, source: r.source ?? ''
     })) };
   }
-  async function create(data) {
-    const { manager, choices, verify } = await catalog();
-    const project = choices.get(data.projectKey);
-    requireState(project && typeof data.text === 'string' && data.text.trim() && data.text.length <= 16000, '请确认项目和首条消息。');
-    const opts = await validateOptions(data, models);
-    if (project.temporary) await manager.prepareScratch();
+  async function manageProject(data, verifySession) {
+    const { manager, verify: check } = await catalog(verifySession);
+    await check();
+    const result = await manager.manage(data);
+    if (result.folders) return result;
+    const { choices, verify } = await catalog(verifySession);
+    const match = [...choices].find(([, row]) => row.cwd === result.cwd && row.projectId === result.projectId);
+    requireState(match, '项目已变化，请刷新列表。');
     await verify();
-    requireState(await checked(project.cwd), '项目目录不可用。');
+    const [key, { name, parent, source }] = match;
+    return { project: { key, name, parent, source: source ?? '' } };
+  }
+  async function create(data, verifySession = async () => {}) {
+    let project, opts, verify;
+    try {
+      const catalogView = await catalog(verifySession);
+      verify = catalogView.verify;
+      project = catalogView.choices.get(data.projectKey);
+      requireState(project && typeof data.text === 'string' && (data.text.trim() || data.files?.length) &&
+        data.text.length <= 16000, '请确认项目和首条消息。');
+      opts = await validateOptions(data, models);
+      if (project.temporary) await catalogView.manager.prepareScratch();
+      requireState(await checked(project.cwd), '项目目录不可用。');
+      await verify();
+    } catch (error) {
+      error.notDispatched = true;
+      throw error;
+    }
     const started = await client.request('thread/start', {
       cwd: project.cwd, projectId: project.projectId ?? undefined, ephemeral: false,
       model: opts.model, config: opts.effort ? { model_reasoning_effort: opts.effort } : undefined,
@@ -94,8 +125,15 @@ export function sharedControls({ client, identity, available, models, events, gu
     await verify();
     requireState((await guard(t.id)).ok, '新会话写锁状态已变化。');
     events.settings.set(t.id, view);
-    const result = await client.request('turn/start', { threadId: t.id, clientUserMessageId: data.clientId,
-      input: [{ type: 'text', text: data.text, text_elements: [] }] });
+    await verify();
+    const { input, upload } = await prepareInput(t.id, data);
+    try {
+      await verifySession();
+    } catch (error) {
+      await upload?.discard();
+      throw error;
+    }
+    const result = await client.request('turn/start', { threadId: t.id, clientUserMessageId: data.clientId, input });
     requireState(result?.turn?.id, '发送结果待核对，请刷新列表。');
     return t;
   }
@@ -126,5 +164,5 @@ export function sharedControls({ client, identity, available, models, events, gu
     }
     return view;
   }
-  return { options, create, subscribe, update, available };
+  return { options, create, subscribe, update, available, manageProject };
 }

@@ -73,7 +73,7 @@ async function fixture(t, { events = [opened, finished], owner = 11, goal, index
   };
   return {
     home, path, lock, locks, queuePath, queueWriter, stateStub, calls,
-    check: (diagnose = false) => checkDesktopIdle({ client, account, host, home, diagnose }),
+    check: (diagnose = false, requiredWriterPid) => checkDesktopIdle({ client, account, host, home, diagnose, requiredWriterPid }),
   };
 }
 
@@ -233,4 +233,10 @@ test('Mac explains an unindexed writer without suggesting an exit', async t => {
   assert.equal(result.idle, false);
   assert.match(result.reason, /缺少索引/);
   assert.doesNotMatch(result.reason, /synthetic|11111111|⌘Q|退出/);
+});
+
+test('a completed turn held by a different service prevents shared migration before Desktop exits',async t=>{
+  const f=await fixture(t,{owner:11});
+  assert.match((await f.check(false,12)).reason,/其他进程/);
+  assert.equal((await f.check(false,11)).idle,true);
 });

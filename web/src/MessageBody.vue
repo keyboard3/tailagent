@@ -12,6 +12,7 @@ const props = defineProps<{
   compact?: boolean
   pictures?: Item['assistantPreviews']
   threadId?: string
+  shared?: boolean
   generation?: string
   actions?: Suggestion[]
 }>()
@@ -132,7 +133,7 @@ async function handleMarkdownClick(event: MouseEvent) {
   <ul v-if="pictures?.length && threadId && generation" ref="thumbnails"
     class="sent-files sent-files--pictures assistant-pictures" aria-label="助手图片">
     <SentPicture v-for="picture in pictures" :key="threadId + ':' + generation + ':' + picture.token"
-      :thread-id="threadId" :generation="generation" :token="picture.token"
+      :thread-id="threadId" :shared="shared" :generation="generation" :token="picture.token"
       :name="picture.name" :source="picture.source" />
   </ul>
 </template>

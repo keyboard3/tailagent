@@ -2,10 +2,10 @@
 import { toRef } from 'vue'
 import { usePush } from './usePush'
 
-const props = defineProps<{ generation: string; host?: string; open: boolean }>()
+const props = defineProps<{ scope?:string; generation: string; host?: string; open: boolean }>()
 const { busy, message, preparation, showEnable, showDisable, enable, disable } = usePush({
   settingsOpen: toRef(props, 'open'),
-  headers: { 'X-Owner-Generation': props.generation, 'X-Mobile-Request': '1' },
+  headers: { ...(props.scope ? {'X-Mobile-Scope':props.scope} : {'X-Owner-Generation': props.generation}), 'X-Mobile-Request': '1' },
   host: props.host,
 })
 </script>

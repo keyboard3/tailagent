@@ -9,7 +9,7 @@ import {mobileServer} from '../src/http.mjs';
 await mkdir('.tmp',{recursive:true});
 const records=await mkdtemp('.tmp/smoke-');
 const key='x'.repeat(22);
-const id=randomUUID(), threads=[{id,canPin:true,pinned:false,projectKey:key,title:'测试跨端对话'.repeat(30),project:'Mobile'.repeat(15),updatedAt:Date.now()/1000}];
+const id=randomUUID(), threads=[{id,canPin:false,pinned:false,projectKey:key,title:'测试跨端对话'.repeat(30),project:'Mobile'.repeat(15),updatedAt:Date.now()/1000}];
 const turns=[{id:'a',status:'completed',items:[
   {id:'1',kind:'user',text:'这个项目目前的进展如何？'.repeat(90)},
   {id:'card',kind:'answer',text:'',questions:[

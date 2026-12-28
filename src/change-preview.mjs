@@ -1,5 +1,5 @@
 // Project recorded file edits only. Never read a path or invoke git to build a preview.
-const safePath = value => {
+export const safePath = value => {
   if (typeof value !== 'string' || /[\0-\x1f]/.test(value)) return ''
   const parts = value.replaceAll('\\','/').split('/').filter(Boolean)
   if (!parts.length || parts.some(p => /^(?:\.env(?:\..*)?|\.ssh|\.aws|\.gnupg|\.npmrc|\.git|auth\.json|credentials(?:\..*)?|id_(?:ed25519|rsa)|.*\.(?:pem|p12|key))$/i.test(p))) return ''

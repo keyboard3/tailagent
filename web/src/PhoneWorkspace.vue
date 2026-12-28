@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { editsAt } from './thread'
+import { editsAt, showPinAction } from './thread'
 import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import PlatformMenu from './PlatformMenu.vue'
 import WorkspaceHeading from './WorkspaceHeading.vue'
@@ -8,10 +8,12 @@ import { composerKeys, useSlowSend } from './composer'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, History, LoaderCircle, Menu,
-  MessageSquare, Monitor, RefreshCw, Square, X,
+  Ellipsis, MessageSquare, Monitor, RefreshCw, Square, X,
 } from 'lucide-vue-next'
 import { suggestionFor } from './suggestion'
 import PhoneQuestions from './PhoneQuestions.vue'
+import EditLastMessage from './EditLastMessage.vue'
+import SharedSteps from './SharedSteps.vue'
 import ToolActivity from './ToolActivity.vue'
 import PhoneActivity from './PhoneActivity.vue'
 import PhoneNew from './PhoneNew.vue'
@@ -33,7 +35,7 @@ import ChatImages from './ChatImages.vue'
 import SentPicture from './SentPicture.vue'
 import MessageBody from './MessageBody.vue'
 import CopyAnswer from './CopyAnswer.vue'
-import { projectLabel, questionReplies, questionReply, type QuestionChoice, titleOf, type Thread, type ThreadSettings, type Turn, type UnreadReply } from './thread'
+import { projectLabel, questionReplies, questionReply, type QuestionChoice, titleOf, type Thread, type SharedStep, type ThreadSettings, type Turn, type UnreadReply } from './thread'
 import { observeReply } from './observeReply'
 import './phone-workspace.css'
 
@@ -48,6 +50,7 @@ type PhoneRequest = {
   id: string
   attentionAccess?: 'view' | 'origin'
   kind: 'approval' | 'question'
+  desktopOnly?: boolean
   canAccept?: boolean
   canAcceptForSession?: boolean
   cancelOnly?: boolean
@@ -86,7 +89,8 @@ type Detail = {
   collaboration?: { device: string; project: string; state: string; revision: string; taskId: string; child?: string; report?: MacVerificationReport }
   desktop?: { phase: 'opening' | 'desktop' | 'waiting' | 'unknown'; canSend: boolean; message: string }
   turns: Turn[]
-  settings: ThreadSettings
+  settings: ThreadSettings & {version?:string;access?:string;approval?:string}
+  nextCursor?:string
   activityRevision?: number
   activeId: string | null
   unreadReply?: UnreadReply
@@ -95,7 +99,7 @@ type Detail = {
   uncertain?: boolean
 }
 type Pending = { clientId: string; draft: string; card?: boolean; reviewOf?: string; cleared?: boolean; accepted?: boolean; queued?: boolean; attachmentNames?: string[] }
-type Action = 'settings' | 'send' | 'steer' | 'interrupt' | 'answer' | 'desktop' | 'reclaim' | 'review'
+type Action = 'edit' | 'settings' | 'send' | 'steer' | 'interrupt' | 'answer' | 'desktop' | 'reclaim' | 'review'
 
 const props = defineProps<{
   base?: string
@@ -167,7 +171,8 @@ const cachedTurns = shallowRef<Turn[]>([])
 const draft = ref(restore('draft', selectedId.value))
 const needsReview = ref(false)
 const reviewDraft = ref('')
-const reviewTarget = ref(quickTarget && !jump.value && feed?.rows.value.some(row =>
+const shared = props.base === '/api/shared/workspace'
+const reviewTarget = ref(!shared && quickTarget && !jump.value && feed?.rows.value.some(row =>
   row.platform === 'codex' && row.scope === props.scope && row.id === quickTarget && row.reviewPending) ? quickTarget : '')
 watch(selectedId, () => { needsReview.value = false; reviewTarget.value = '' }, {flush:'sync'})
 watch(() => [selectedId.value, detail.value?.review?.turnId] as const, ([id, turn], previous) => {
@@ -179,7 +184,7 @@ function saveReviewDraft(text: string) {
   const turn = detail.value?.review?.turnId
   if (turn) store('review-' + turn, text, selectedId.value)
 }
-const direct = !props.base || props.base === '/api/owner'
+const direct = shared || !props.base || props.base === '/api/owner'
 const attachmentsFor = useOwnerAttachments()
 const attachments = computed(() => attachmentsFor(selectedId.value))
 const hasContent = computed(() => !!draft.value.trim() || attachments.value.state.items.length > 0)
@@ -198,6 +203,7 @@ const customAnswers = ref(new Set<string>())
 const listLoading = ref(true)
 const loading = ref(Boolean(selectedId.value))
 const syncError = ref('')
+const rechecking = ref(false)
 const listError = ref('')
 const modelsError = ref('')
 const actionError = ref('')
@@ -316,9 +322,9 @@ const groups = computed(() => {
   ].filter(group => group.name === '项目' ? projects.value.length : group.rows.length)
 })
 const replies = computed(() => questionReplies(detail.value?.turns ?? []))
-const desktop = computed(() => detail.value?.desktop)
+const desktop = computed(() => shared ? undefined : detail.value?.desktop)
 const latestTurn = computed(() => detail.value?.turns.at(-1))
-const pendingReviewId = computed(() => detail.value?.review?.state === 'pending' ? detail.value.review.turnId : undefined)
+const pendingReviewId = computed(() => !shared && detail.value?.review?.state === 'pending' ? detail.value.review.turnId : undefined)
 // Desktop progress arrives through history even if the Web client owns no active turn.
 const activeId = computed(() => detail.value?.activeId ??
   (desktop.value && latestTurn.value?.status === 'inProgress' ? latestTurn.value.id : null))
@@ -338,11 +344,11 @@ const reclaiming = ref(new Set<string>())
 const reclaimBusy = computed(() => reclaiming.value.has(selectedId.value))
 const desktopTooLong = computed(() => !!desktop.value && draft.value.length > 16000)
 const blockedNotice = computed(() => !uncertain.value && blocked.value !== desktop.value?.message && blocked.value)
-const ready = computed(() => !!detail.value && !detail.value.pendingControl && !loading.value && !syncError.value && !props.busy && !action.value && !reclaimBusy.value && !desktopSending.value && !checking.value && syncing.value !== selectedId.value)
+const ready = computed(() => !rechecking.value && !!detail.value && (shared || !detail.value.pendingControl) && !loading.value && !syncError.value && !props.busy && !action.value && !reclaimBusy.value && !desktopSending.value && !checking.value && syncing.value !== selectedId.value)
 const canSubmit = computed(() => ready.value && !blocked.value && !uncertain.value && !pending.value)
 const writeAllowed = computed(() => canSubmit.value && !desktop.value)
 const settingsAllowed = computed(() => writeAllowed.value && !activeId.value && !liveRequests.value.length)
-const showMacVerificationTemplate = computed(() => direct && props.host === 'Windows' &&
+const showMacVerificationTemplate = computed(() => !shared && direct && props.host === 'Windows' &&
   detail.value?.macVerificationSupported === true && settingsAllowed.value)
 const hasMacVerificationTemplate = computed(() => draft.value.includes(macVerificationHeading))
 const canHandoff = computed(() => desktopSupported.value && !detail.value?.desktopIneligible && settingsAllowed.value && !!latestTurn.value?.id &&
@@ -362,13 +368,14 @@ const composerHint = computed(() => desktop.value
   : activeId.value ? '追加给当前轮次…' : '给 Codex 发消息…')
 const sendLabel = computed(() => desktop.value ? '发送文字到桌面' : activeId.value ? '追加给当前轮次' : '发送消息')
 const syncLabel = computed(() => {
+  if (shared && props.busy) return '正在重新连接'
   if (syncError.value) return '连接中断'
-  if (detail.value?.pendingControl) return '正在核对'
+  if (!shared && detail.value?.pendingControl) return '正在核对'
   if (desktop.value) return desktop.value.phase === 'unknown' ? '待核对' : '桌面模式'
   if (awaitingEcho.value) {
     return connected.value ? '实时连接' : '同步中'
   }
-  if (!detail.value || checking.value) return '正在同步'
+  if (!detail.value || checking.value || rechecking.value) return '正在同步'
   if (uncertain.value) return '待核对'
   if (liveRequests.value.length) return '等待你处理'
   if (activeId.value) return connected.value ? '实时连接' : '同步中'
@@ -384,7 +391,7 @@ const chrome = useImmersiveConversation({
   timeline, header: phoneTop, footer: composerRegion,
 })
 const { immersive } = chrome
-const streamThread = computed(() => props.busy ? '' : selectedId.value)
+const streamThread = computed(() => shared || props.busy ? '' : selectedId.value)
 const { connected, message, activity } = usePhoneLive(streamThread, props.generation, async initial => {
   const id = selectedId.value
   if (initial && detailInFlight?.id === id) return
@@ -394,12 +401,41 @@ const { connected, message, activity } = usePhoneLive(streamThread, props.genera
 },props.base)
 const renderedTurns = computed(() => mergeLive(detail.value?.turns ?? cachedTurns.value,
   activeId.value === message.value?.turn ? message.value : undefined))
+function closeActions(event: FocusEvent) {
+  const details = event.currentTarget as HTMLDetailsElement
+  if (!details.contains(event.relatedTarget as Node | null)) details.open = false
+}
+function toggleProcess(id: string, event: MouseEvent) {
+  const details = (event.currentTarget as HTMLElement).closest('details')!
+  details.open = false
+  if (!expandedTurns.value.delete(id)) expandedTurns.value.add(id)
+  void nextTick(() => {
+    details.querySelector('summary')?.focus({preventScroll:true})
+    details.closest('.phone-turn')?.scrollIntoView({block:'start'})
+  })
+}
+const expandedTurns = ref(new Set<string>())
+watch(selectedId, () => expandedTurns.value.clear())
 const transcriptRows = computed(() => renderedTurns.value.map(turn => {
-  const compactTools = isNarrow.value && turn.id !== activeId.value && turn.activity?.total ? turn.activity : undefined
+  const result = shared && turn.status === 'completed' && turn.id !== activeId.value
+    ? turn.items.find(item => item.id === turn.finalId && item.kind === 'answer' && item.text.trim())
+    : undefined
+  const hasProcess = !!result && (!!turn.steps?.length || !!turn.edits?.files.length ||
+    turn.items.some(item => item.kind === 'progress' && item.text && !item.questions?.length))
+  const collapsed = hasProcess && !expandedTurns.value.has(turn.id)
+  const visibleItems = collapsed ? turn.items.filter(item =>
+    item.kind !== 'progress' || item.questions?.length || item.images?.length || item.assistantPreviews?.length ||
+    item.files?.length || item.automation) : turn.items
+  const steps = new Map<string | null, SharedStep[]>()
+  if (shared && !collapsed) for (const step of turn.steps ?? []) {
+    if (!steps.has(step.after)) steps.set(step.after, [])
+    steps.get(step.after)!.push(step)
+  }
+  const compactTools = !shared && isNarrow.value && turn.id !== activeId.value && turn.activity?.total ? turn.activity : undefined
   // Keep earlier answers' copy buttons beside their own text.
   const last = turn.items.at(-1)
   const footerAnswer = compactTools && last?.kind === 'answer' && last.text ? last : undefined
-  return { turn, compactTools, footerAnswer, finished: turn.id === finishedTurnId.value }
+  return { turn, visibleItems, result, hasProcess, collapsed, steps, compactTools, footerAnswer, finished: !shared && turn.id === finishedTurnId.value }
 }))
 watch([message, activity], () => { if (followLatest.value) void scrollLatest() })
 function checkOutput() {
@@ -471,7 +507,46 @@ function submitChoices(turn: string, itemId: string, choices: QuestionChoice[]) 
   void perform(activeId.value ? 'steer' : 'send', { text, clientId: submission.clientId, turnId: activeId.value }, submission)
 }
 
-const localRename = computed(() => !!desktop.value || !!activeId.value || !!selected.value?.running)
+const permissionDialog = ref<HTMLDialogElement>()
+const access = ref('')
+const approval = ref('')
+const confirmFull = ref(false)
+const permissionVersion = ref('')
+function openPermissions(){
+  if(!settingsAllowed.value||!detail.value?.settings.version)return
+  permissionVersion.value=detail.value.settings.version
+  access.value=approval.value=''
+  confirmFull.value=false
+  permissionDialog.value?.showModal()
+}
+function savePermissions(){
+  if(!settingsAllowed.value||permissionVersion.value!==detail.value?.settings.version||
+      (!access.value&&!approval.value)||(access.value==='danger-full-access'&&!confirmFull.value))return
+  permissionDialog.value?.close()
+  void perform('settings',{...(access.value&&{access:access.value,confirmFull:confirmFull.value}),
+    ...(approval.value&&{approval:approval.value})})
+}
+const older = ref<{id:string;turns:Turn[];cursor?:string}>()
+const loadingOlder = ref(false)
+const olderError = ref('')
+watch(selectedId,()=>{ older.value=undefined; olderError.value='' })
+async function loadOlder(){
+  const id=selectedId.value
+  const cursor=detail.value?.nextCursor
+  if(!cursor||loadingOlder.value)return
+  loadingOlder.value=true
+  olderError.value=''
+  try{
+    const page=await props.api(threadPath(id)+'?cursor='+encodeURIComponent(cursor)) as Detail
+    if(destroyed||id!==selectedId.value||detail.value?.nextCursor!==cursor)return
+    const turns=[...page.turns,...(older.value?.turns||[])]
+    older.value={id,turns,cursor:page.nextCursor}
+    const latest=detail.value.turns
+    detail.value={...detail.value,turns:[...turns.filter(t=>!latest.some(v=>v.id===t.id)),...latest],nextCursor:page.nextCursor}
+  }catch{if(id===selectedId.value)olderError.value='早期记录读取失败，请重试。'}
+  finally{loadingOlder.value=false}
+}
+const localRename = computed(() => (shared && !selected.value?.canPin) || !!desktop.value || !!activeId.value || !!selected.value?.running)
 async function renameThread(id: string, name: string) {
   if (localRename.value) {
     setPreference(id,{alias:name})
@@ -483,7 +558,7 @@ async function renameThread(id: string, name: string) {
   if (result?.state !== 'confirmed') throw Error('名称尚未确认，请刷新会话列表。')
 }
 async function togglePin(thread: Thread) {
-  if (pinning.value || checking.value || action.value) return
+  if (props.busy || pinning.value || checking.value || action.value || !showPinAction(thread)) return
   if (!thread.canPin || preferences.value.get(thread.id)?.pin !== undefined) {
     const original = sourceThreads.value.find(row=>row.id===thread.id)
     if (!original) return
@@ -506,6 +581,23 @@ async function togglePin(thread: Thread) {
     pinning.value = ''
   }
 }
+const olderThreads=ref<Thread[]>([])
+const listCursor=ref<string>()
+const loadingListPage=ref(false)
+async function loadNextPage(){
+  if(!listCursor.value||loadingListPage.value)return
+  loadingListPage.value=true
+  try{
+    const result=await props.api('/threads?cursor='+encodeURIComponent(listCursor.value))
+    if(destroyed)return
+    const known=new Set(sourceThreads.value.map(t=>t.id))
+    const rows:Thread[]=result.threads.filter((t:Thread)=>!known.has(t.id))
+    olderThreads.value.push(...rows)
+    listCursor.value=result.nextCursor
+    await readList(true)
+  }catch(e){listError.value=readableError(e,'无法读取更多会话。')}
+  finally{loadingListPage.value=false}
+}
 async function readList(force = false, refresh = false) {
   if (listInFlight && !force) {
     if (refresh) listQueued = true
@@ -515,7 +607,12 @@ async function readList(force = false, refresh = false) {
   const revision = ++listRevision
   listInFlight = true
   try {
-    const result = await props.api('/threads') as { threads: Thread[]; activityRevision?: number }
+    const result = await props.api('/threads') as { threads: Thread[]; activityRevision?: number; nextCursor?:string }
+    if(shared){
+      const recent=new Set(result.threads.map(t=>t.id))
+      result.threads.push(...olderThreads.value.filter(t=>!recent.has(t.id)))
+      if(!olderThreads.value.length)listCursor.value=result.nextCursor
+    }
     if (destroyed || revision !== listRevision) return
     for (const thread of result.threads) filterReceipt(thread.id, thread)
     listActivityRevision.value = result.activityRevision ?? 0
@@ -586,6 +683,11 @@ async function readThread(id: string, read: number, preview = false): Promise<bo
     // An idle poll can leave an unchanged, already verified view in place.
     // Explicit refreshes and writes always go through the full checks.
     if (known && result.unchanged) return true
+    if(shared&&older.value?.id===id){
+      const recent=result.turns
+      result.turns=[...older.value.turns.filter(t=>!recent.some(v=>v.id===t.id)),...recent]
+      result.nextCursor=older.value.cursor
+    }
     filterReceipt(id, result)
     const resume = !detail.value && !cachedTurns.value.length && !!restore('reading', id)
     cachedTurns.value = []
@@ -595,6 +697,7 @@ async function readThread(id: string, read: number, preview = false): Promise<bo
     detail.value = result
     if (!result.desktop) reclaimWaiting.value = false
     syncError.value = ''
+    if(!props.busy)rechecking.value=false
     const sent = pending.value
     if (sent && result.turns.some(turn => turn.items.some(item => item.clientId === sent.clientId))) {
       if (sent.reviewOf) store('review-' + sent.reviewOf, '', id)
@@ -995,7 +1098,8 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
   let rejected = false
   let openRequested = false
   try {
-    const result = await props.api(threadPath(id), { action: kind, ...payload, expectedTurnId })
+    const result = await props.api(threadPath(id), { action: kind, ...payload, expectedTurnId,
+      ...(shared && kind==='settings' ? {version:detail.value?.settings.version} : {}) })
     if (destroyed) return
     if (kind === 'review') {
       if (result?.state !== 'confirmed') throw Error('验收结果待核对，请刷新原会话。')
@@ -1024,7 +1128,7 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
         actionError.value = result.message || '消息未发送，草稿已保留。'
         return
       }
-      if (result?.state !== 'accepted') throw new Error('没有收到提交回执。')
+      if (result?.state !== 'accepted') throw new Error(result?.message || '没有收到提交回执。')
       if (submission.attachmentNames) attachmentsFor(id).clear()
       lastSend.value = { total: Math.round(performance.now() - started), relay: result.relayMs }
       if (kind === 'send' && result.turnId) {
@@ -1091,6 +1195,12 @@ function agree(turn: string, item: string, text: string) {
   const submission = { clientId: requestClientId(), draft: text, card: true }
   void perform('send', { text: submission.draft, clientId: submission.clientId, turnId: null }, submission)
 }
+function resend(turn: Turn, itemId: string, text: string) {
+  if (!shared || !settingsAllowed.value || latestTurn.value?.id !== turn.id ||
+      latestTurn.value.editItemId !== itemId || draft.value || attachments.value.state.items.length) return
+  const submission = { clientId: requestClientId(), draft: text }
+  void perform('edit', { text, clientId: submission.clientId, editItemId: itemId, confirmReplace: true }, submission)
+}
 function send() {
   if (!canSend.value) return
   const files = attachments.value.state.items.map(item => item.file)
@@ -1098,7 +1208,7 @@ function send() {
     ...(files.length ? { attachmentNames: files.map(file => file.name) } : {}) }
   void perform(activeId.value ? 'steer' : 'send', {
     text: submission.draft, clientId: submission.clientId, turnId: activeId.value,
-    ...(!activeId.value && !desktop.value && detail.value?.reviewSupported && needsReview.value ? {review:true} : {}),
+    ...(!shared && !activeId.value && !desktop.value && detail.value?.reviewSupported && needsReview.value ? {review:true} : {}),
     ...(desktop.value ? { desktop: true } : {}),
     ...(files.length ? { files } : {}),
   }, submission)
@@ -1124,7 +1234,7 @@ function manualAnswer(request: PhoneRequest) {
   return request.questions?.some(q => !q.options?.length || customAnswers.value.has(answerKey(request, q)))
 }
 function mayRespond(request:PhoneRequest,accept=true){
-  return writeAllowed.value && !!activeId.value && !jump.value && !expiredJump.value &&
+  return !request.desktopOnly && writeAllowed.value && !!activeId.value && !jump.value && !expiredJump.value &&
     liveRequests.value.includes(request) && !answerHolds.value.some(h=>h.requestId===request.id) &&
     (!request.attentionAccess||(!accept&&request.attentionAccess==='origin'))
 }
@@ -1160,6 +1270,11 @@ function refreshActivity() {
   void readList(false, true)
   void readDetail(true)
 }
+watch(() => props.busy, busy => {
+  if(!shared)return
+  rechecking.value=!!selectedId.value
+  if(!busy)refreshActivity()
+})
 watch(() => props.activityRevision, () => {
   if (!document.hidden) refreshActivity()
 })
@@ -1184,6 +1299,50 @@ function replyKey(id: string, reply: UnreadReply) {
 function filterReceipt(id: string, snapshot: { unreadReply?: UnreadReply }) {
   if (snapshot.unreadReply && receipts.has(replyKey(id, snapshot.unreadReply))) delete snapshot.unreadReply
 }
+function applyRead(id: string, reply: UnreadReply) {
+  receipts.add(replyKey(id, reply))
+  const thread = sourceThreads.value.find(t => t.id === id)
+  if (thread && sameReply(thread.unreadReply, reply)) delete thread.unreadReply
+  if (id === selectedId.value && detail.value && sameReply(detail.value.unreadReply, reply)) {
+    delete detail.value.unreadReply
+  }
+}
+const batchReading = ref(false)
+const batchNotice = ref('')
+async function readGroup(rows: Thread[]) {
+  if (!shared || props.busy || batchReading.value) return
+  const targets = rows.flatMap(row => {
+    const current = row.id === selectedId.value ? currentActivity.value : undefined
+    const reply = current ? current.unreadReply : row.unreadReply
+    return reply ? [{ id: row.id, turnId: reply.turnId, itemId: reply.itemId }] : []
+  })
+  if (!targets.length || !window.confirm(`将当前列表中的 ${targets.length} 条未读回复标为已读？不会处理审批。`)) return
+  batchReading.value = true
+  batchNotice.value = ''
+  let cleared = 0
+  const queue = targets.values()
+  async function worker() {
+    for (const {id, ...reply} of queue) {
+      if (destroyed || props.busy) break
+      try {
+        const result = await props.api(threadPath(id) + '/read', reply)
+        if (destroyed) return
+        if (result.cleared) {
+          applyRead(id, reply)
+          cleared++
+        }
+      } catch { /* Leave unconfirmed replies visible for another attempt. */ }
+    }
+  }
+  try {
+    await Promise.all([worker(), worker()])
+    if (!destroyed) {
+      if (cleared < targets.length) batchNotice.value = `已标记 ${cleared} 条，另有 ${targets.length - cleared} 条已变化或未能确认，请核对列表。`
+      refreshActivity()
+      void readList(true)
+    }
+  } finally { batchReading.value = false }
+}
 watch(() => {
   const reply = unreadTarget.value
   return reply && replyKey(selectedId.value, reply)
@@ -1202,12 +1361,7 @@ watch(() => {
       if (destroyed) return
       // A snapshot started before this receipt can still show the same unread reply.
       if (result.cleared === true) {
-        receipts.add(key)
-        const thread = threads.value.find(t => t.id === id)
-        if (thread && sameReply(thread.unreadReply, reply)) delete thread.unreadReply
-        if (id === selectedId.value && detail.value && sameReply(detail.value.unreadReply, reply)) {
-          delete detail.value.unreadReply
-        }
+        applyRead(id, reply)
       }
       refreshActivity()
     } catch {
@@ -1259,7 +1413,7 @@ onMounted(() => {
     const full = pollCount % 15 === 0
     if (fast || (pollCount % 3 === 0 && (desktop.value || pending.value?.queued || !connected.value)) || full)
       void readDetail(false, !full && !fast && !!desktop.value?.canSend && !pending.value && !syncError.value)
-    if (pollCount % 15 === 0) void readList()
+    if (pollCount % (shared ? 5 : 15) === 0) void readList()
     if (modelsError.value && pollCount % 15 === 0) void readModels()
   }, 1000)
 })
@@ -1281,13 +1435,35 @@ onBeforeUnmount(() => {
     :class="{ 'phone-mobile-thread': mobileThread, 'phone-reading': immersive, 'phone-submitting': desktopSending || pending?.accepted }"
     @pointerdown.capture="chrome.onPointerDown" @focusin="chrome.onFocus" @focusout="chrome.onBlur"
     @compositionstart="chrome.onCompositionStart" @compositionend="chrome.onCompositionEnd" @keydown="onKey">
-    <div ref="phoneTop" class="phone-top" :inert="immersive">
+    <dialog v-if="shared" ref="permissionDialog" class="mode-panel" aria-label="执行权限与审批">
+      <form @submit.prevent="savePermissions">
+        <h2>执行权限与审批</h2>
+        <p>当前设置 {{ detail?.settings.access }} · {{ detail?.settings.approval }}</p>
+        <label>执行权限
+          <select v-model="access" @change="confirmFull=false">
+            <option value="">沿用当前设置</option><option value="read-only">只读</option>
+            <option value="workspace-write">工作区写入</option><option value="danger-full-access">完全访问</option>
+          </select>
+        </label>
+        <label>审批策略
+          <select v-model="approval">
+            <option value="">沿用当前设置</option><option value="on-request">按需审批</option>
+            <option value="untrusted">非受信命令需审批</option><option value="never">不请求审批</option>
+          </select>
+        </label>
+        <p v-if="access==='danger-full-access'"><label><input v-model="confirmFull" type="checkbox">我确认允许该会话完全访问电脑文件和网络。</label></p>
+        <p v-if="permissionVersion!==detail?.settings.version">桌面设置已变化，请重新打开设置。</p>
+        <button type="button" class="mode-alt" @click="permissionDialog?.close()">取消</button>
+        <button class="mode-action" :disabled="!settingsAllowed||permissionVersion!==detail?.settings.version||(!access&&!approval)||(access==='danger-full-access'&&!confirmFull)">保存</button>
+      </form>
+    </dialog>
+    <div ref="phoneTop"  class="phone-top" :inert="immersive">
       <header class="phone-header">
         <button ref="menuButton" class="phone-icon phone-menu" type="button" aria-label="最近会话"
           aria-controls="phone-navigation" :aria-expanded="drawerOpen" @click="toggleDrawer">
           <X v-if="drawerOpen" :size="21" /><Menu v-else :size="21" />
         </button>
-        <WorkspaceHeading web :full-access="detail?.fullAccess" :context="host"
+        <WorkspaceHeading web :shared="shared" :full-access="detail?.fullAccess" :context="host"
           :title="selected ? titleOf(selected) : !selectedId ? (creating ? '新建会话' : '会话工作区') : undefined" />
         <template v-if="selectedId && (!isNarrow || !drawerOpen)">
           <button v-if="liveRequests.length" class="phone-request-link" type="button" @click="showRequests">
@@ -1304,7 +1480,7 @@ onBeforeUnmount(() => {
             <span class="phone-sync-dot" aria-hidden="true"></span><span class="phone-sync-label">{{ syncLabel }}</span><RefreshCw :size="14" aria-hidden="true" />
           </button>
         </template>
-        <button class="phone-release" type="button" aria-label="全部交还电脑" title="全部交还电脑" :disabled="busy || !!action" @click="emit('release', selectedId || undefined)">
+        <button v-if="!shared" class="phone-release" type="button" aria-label="全部交还电脑" title="全部交还电脑" :disabled="busy || !!action" @click="emit('release', selectedId || undefined)">
           <Monitor :size="16" aria-hidden="true" /><span>全部交还电脑</span>
         </button>
       </header>
@@ -1329,12 +1505,19 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <nav class="phone-thread-list" aria-label="会话">
+        <p v-if="batchNotice" class="phone-list-note" role="status">{{ batchNotice }}</p>
         <p v-if="listError" class="phone-list-note" role="status">{{ listError }}</p>
         <p v-else-if="listLoading" class="phone-list-note" role="status">正在读取会话…</p>
         <p v-else-if="!threads.length" class="phone-list-note">暂无最近会话。</p>
         <p v-if="pinError" class="phone-list-note" role="alert">{{ pinError }}</p>
         <section v-for="group in groups" :key="group.name" class="phone-group" :data-group="group.name">
-          <h3>{{ group.name }}</h3>
+          <h3 v-if="shared && group.name === '未读回复'" class="unread-heading">
+            {{ group.name }}
+            <button type="button" class="phone-more" :disabled="busy || batchReading" @click="readGroup(group.rows)">
+              {{ batchReading ? '正在标记…' : '全部已读（' + group.rows.length + '）' }}
+            </button>
+          </h3>
+          <h3 v-else>{{ group.name }}</h3>
           <template v-if="group.name === '项目'">
             <div v-for="p in projectRows" :key="p.key" class="phone-folder">
               <div class="phone-folder-bar">
@@ -1373,22 +1556,23 @@ onBeforeUnmount(() => {
               </span>
               <time v-if="thread.updatedAt">{{ localDate(thread.updatedAt) }}</time>
             </button>
-            <PinButton :thread="{...thread,canPin:true}" :busy="!!pinning || !!action || checking" :waiting="pinning === thread.id" @toggle="togglePin(thread)" />
+            <PinButton :thread="{...thread,canPin:true}" :busy="busy || !!pinning || !!action || checking" :waiting="pinning === thread.id" @toggle="togglePin(thread)" />
           </div>
           <button v-if="group.name === '已置顶' && group.rows.length > 5" type="button" class="phone-more" @click="showPins = !showPins">
             {{ showPins ? '收起置顶' : '查看全部 ' + group.rows.length + ' 条置顶' }}
           </button>
         </section>
+        <button v-if="shared&&listCursor" type="button" class="phone-more" :disabled="busy||loadingListPage" @click="loadNextPage">加载更多会话</button>
       </nav>
       <PhoneAccount :last-send="lastSend" :api="api" :visible="!isNarrow || drawerOpen" :thread="selectedId" :host="host"
-        :push-generation="direct ? generation : undefined">
+        :shared="shared" :push-scope="shared ? scope : undefined" :push-generation="direct ? generation : undefined">
           <QuickSwitch :items="threads" :current="selectedId" :previous="previousId" :storage="storageKey('quick')" :open-request="openRequest" :open-review="openReview"
           :ready="!!detail" :disabled="busy || !!action || checking || !!listError" @select="select" />
       </PhoneAccount>
     </aside>
 
     <main class="phone-main" :aria-label="selected ? titleOf(selected) : undefined" :inert="isNarrow && drawerOpen">
-      <PhoneNew v-if="creating" :can-choose-access="canChooseAccess" ref="newPage" :key="newDraft.id" :sources="newDraft.sources" :api="api" :models="models" :models-loading="modelsLoading" :previous="previousId" :busy="busy"
+      <PhoneNew v-if="creating" :shared="shared" :can-choose-access="canChooseAccess" ref="newPage" :key="newDraft.id" :sources="newDraft.sources" :api="api" :models="models" :models-loading="modelsLoading" :previous="previousId" :busy="busy"
         :store="newDraft.store" :restore="newDraft.restore" :new-id="requestClientId" :direct="direct" :attachments="attachmentsFor(newDraft.id)"
         :notice="newNotice" @open="created" />
       <div v-else-if="!selectedId" class="phone-empty">
@@ -1401,9 +1585,12 @@ onBeforeUnmount(() => {
           @touchstart.passive="chrome.onTouchStart" @touchmove.passive="chrome.onTouchMove"
           @touchend.passive="chrome.onTouchEnd" @touchcancel.passive="chrome.onTouchCancel"
           @wheel.passive="chrome.onWheel" @click="chrome.onTimelineClick">
-          <div class="phone-transcript">
+          <div class="phone-transcript" :class="{ 'shared-chat': shared }">
+            <button v-if="shared&&detail?.nextCursor" class="phone-secondary" :disabled="busy||loadingOlder" @click="loadOlder">
+              {{ loadingOlder ? '正在读取…' : olderError || '加载更早的消息' }}
+            </button>
             <div v-if="loading && !detail && !cachedTurns.length" class="phone-empty">
-              <LoaderCircle class="phone-spin" :size="25" aria-hidden="true" /><p role="status">正在读取会话…</p>
+              <img class="launch-mark" src="/mark.svg?v=2" alt="" width="44" height="44" style="width:44px;height:44px" /><p role="status">正在读取会话…</p>
             </div>
             <div v-else-if="!detail && syncError" class="phone-empty">
               <p>暂时无法打开这段会话。</p>
@@ -1412,55 +1599,69 @@ onBeforeUnmount(() => {
             <div v-else-if="detail && !detail.turns.length && !pending && !liveRequests.length" class="phone-empty">
               <MessageSquare :size="25" aria-hidden="true" /><p>这段会话还没有可见消息。</p>
             </div>
-            <section v-for="{ turn, compactTools, footerAnswer, finished } in transcriptRows" :key="turn.id" class="phone-turn">
-              <ChangePreview v-if="turn.id !== pendingReviewId && editsAt(turn,null)" :edits="editsAt(turn,null)!" />
-              <template v-for="item in turn.items" :key="item.id">
-              <article class="phone-message" :data-message="item.id"
+            <section v-for="{ turn, visibleItems, result, hasProcess, collapsed, steps, compactTools, footerAnswer, finished } in transcriptRows" :key="turn.id" class="phone-turn">
+              <ChangePreview v-if="!collapsed && turn.id !== pendingReviewId && editsAt(turn,null)" :edits="editsAt(turn,null)!" />
+              <SharedSteps v-if="steps.has(null)" :steps="steps.get(null)" />
+              <template v-for="item in visibleItems" :key="item.id">
+              <article v-if="!shared || item.text || !item.questions?.length || item.questions.some(q => !replies.get(q.key)?.has(q.title)) || item.images?.length || item.files?.length || item.missingImages" class="phone-message" :data-message="item.id"
                 :data-unread-reply="unreadTarget?.turnId === turn.id && unreadTarget?.itemId === item.id ? '' : undefined"
                 :class="['phone-message--' + item.kind, { 'phone-streaming': activeMessage?.id === item.id }]">
                 <p v-if="item.automation" class="phone-byline">自动化提醒</p>
-                <p v-else-if="item.kind === 'progress' && (!item.text || item.questions?.length)" class="phone-byline">进度</p>
+                <p v-else-if="!shared && item.kind === 'progress' && (!item.text || item.questions?.length)" class="phone-byline">进度</p>
                 <span v-else-if="item.kind === 'user' || item.kind === 'answer'" class="sr-only">{{ item.kind === 'user' ? '你' : 'Codex' }}</span>
                 <dl v-if="item.replies?.length" class="phone-user-bubble question-replies">
                   <template v-for="(reply, index) in item.replies" :key="index">
                     <dt>{{ reply.question }}</dt><dd>{{ reply.answer }}</dd>
                   </template>
                 </dl>
-                <details v-else-if="item.kind === 'progress' && item.text && !item.questions?.length" class="phone-progress-note" :open="turn.id === activeId">
+                <details v-else-if="!shared && item.kind === 'progress' && item.text && !item.questions?.length" class="phone-progress-note" :open="turn.id === activeId">
                   <summary><ChevronRight :size="14" />进度<span>{{ item.text.slice(0, 72) }}</span></summary>
                   <MessageBody :text="item.text" :pictures="direct ? item.assistantPreviews : undefined"
-                    :thread-id="selectedId" :generation="props.generation" />
+                    :thread-id="selectedId" :shared="shared" :generation="props.generation" />
                 </details>
                 <MessageBody v-else-if="item.text" :class="{ 'phone-user-bubble': item.kind === 'user' }"
                   :text="item.text" :compact="item.kind === 'user'"
                   :actions="settingsAllowed && turn.id === detail?.turns.at(-1)?.id && suggestion?.itemId === item.id ? suggestion.actions : undefined"
                   @agree="agree(turn.id, item.id, $event)"
                   :pictures="direct && item.kind !== 'user' ? item.assistantPreviews : undefined"
-                  :thread-id="selectedId" :generation="props.generation" />
-                <PhoneQuestions v-if="item.questions?.length" :questions="item.questions" :replies="replies"
+                  :thread-id="selectedId" :shared="shared" :generation="props.generation" />
+                <PhoneQuestions v-if="item.questions?.length" :hide-answered="shared" :questions="item.questions" :replies="replies"
                   :current="turn.id === detail?.turns.at(-1)?.id && turn.items.at(-1)?.id === item.id && !liveRequests.length"
                   :disabled="!writeAllowed" @submit="submitChoices(turn.id, item.id, $event)" />
-                <ChatImages v-if="direct && item.images?.length" :thread-id="selectedId" :scope="scope" :images="item.images" />
-                <CopyAnswer v-if="item.kind === 'answer' && item.text && item !== footerAnswer" :text="item.text" />
+                <p v-if="shared && item.missingImages" class="phone-byline">有 {{ item.missingImages }} 张粘贴图片已失效或无法读取</p>
+                <ChatImages v-if="direct && item.images?.length" :thread-id="selectedId" :scope="scope" :shared-generation="shared ? generation : undefined" :images="item.images" />
+                <EditLastMessage v-if="shared && turn.id === latestTurn?.id && turn.editItemId === item.id && item.kind === 'user' && !activeId"
+                  :text="item.text" :disabled="!settingsAllowed || !!draft || !!attachments.state.items.length"
+                  @resend="resend(turn, item.id, $event)" />
+                <div v-if="shared && item.kind === 'answer' && item.text && !item.questions?.length" class="shared-actions">
+                  <CopyAnswer :text="item.text" icon-only />
+                  <details v-if="item === result && hasProcess" @keydown.esc="($event.currentTarget as HTMLDetailsElement).open = false"
+                    @focusout="closeActions">
+                    <summary aria-label="更多操作" title="更多操作"><Ellipsis :size="16" aria-hidden="true" /></summary>
+                    <button type="button" @click="toggleProcess(turn.id, $event)">{{ collapsed ? '查看执行过程' : '收起执行过程' }}</button>
+                  </details>
+                </div>
+                <CopyAnswer v-else-if="!shared && item.kind === 'answer' && item.text && item !== footerAnswer" :text="item.text" />
                 <ul v-if="item.files?.length" class="sent-files" aria-label="已发文件"
                   :class="{ 'sent-files--pictures': direct && item.files.some((_, index) => item.uploadPreviews?.[index]) }">
                   <template v-for="(file, index) in item.files" :key="index">
                     <SentPicture v-if="direct && item.uploadPreviews?.[index]"
                       :key="selectedId + ':' + props.generation + ':' + item.uploadPreviews[index]"
-                      :thread-id="selectedId" :generation="props.generation" :token="item.uploadPreviews[index]" :name="file" />
+                      :thread-id="selectedId" :shared="shared" :generation="props.generation" :token="item.uploadPreviews[index]" :name="file" />
                     <li v-else class="sent-file"><FileText :size="15" />{{ file }}</li>
                   </template>
                 </ul>
               </article>
-              <ChangePreview v-if="turn.id !== pendingReviewId && editsAt(turn,item.id)" :edits="editsAt(turn,item.id)!" />
+              <SharedSteps v-if="steps.has(item.id)" :steps="steps.get(item.id)" />
+              <ChangePreview v-if="!collapsed && turn.id !== pendingReviewId && editsAt(turn,item.id)" :edits="editsAt(turn,item.id)!" />
               </template>
               <div v-if="compactTools" class="phone-turn-tools">
                 <ToolActivity :activity="compactTools" />
                 <p v-if="finished" class="phone-finished"><Check :size="14" /> 已完成</p>
                 <CopyAnswer v-if="footerAnswer" :text="footerAnswer.text" compact />
               </div>
-              <ToolActivity v-else-if="turn.activity?.total && !(desktop && turn.id === activeId)" :activity="turn.activity" />
-              <TaskReview v-if="!desktop && detail?.review?.turnId===turn.id && latestTurn?.id===turn.id" :key="turn.id"
+              <ToolActivity v-else-if="!shared && turn.activity?.total && !(desktop && turn.id === activeId)" :activity="turn.activity" />
+              <TaskReview v-if="!desktop && !shared && detail?.review?.turnId===turn.id && latestTurn?.id===turn.id" :key="turn.id"
                 :review="detail.review" :turn="turn" :disabled="!settingsAllowed"
                 :unconfirmed="pending?.reviewOf===turn.id" :model-value="reviewDraft" @update:model-value="saveReviewDraft"
                 @accept="decideReview" @return="decideReview" />
@@ -1474,10 +1675,10 @@ onBeforeUnmount(() => {
               <div class="phone-user-bubble phone-echo">{{ [pending.draft, ...(pending.attachmentNames ?? [])].filter(Boolean).join('\n') }}</div>
               <span class="phone-byline" role="status">{{ pending.queued ? '已入队' : pending.accepted ? '已受理，等待同步' : desktopSending ? '正在发送…' : '尚未确认送达' }}</span>
             </article>
-            <PhoneActivity v-if="activeId" :key="activeId" :activity="desktop ? latestTurn?.activity : activity?.turn === activeId ? activity : undefined" :started="observedAt" :updates="progressCount"
-              :connected="connected && !syncError" :waiting="!!liveRequests.length" :stopping="action === 'interrupt'"
+            <PhoneActivity v-if="activeId" :key="activeId" :activity="desktop || shared ? latestTurn?.activity : activity?.turn === activeId ? activity : undefined" :started="observedAt" :updates="shared ? 0 : progressCount"
+              :connected="(shared ? !busy : connected) && !syncError" :polling="shared" :inline-running="shared && latestTurn?.steps?.some(step => step.state === 'running')" :waiting="!!liveRequests.length" :stopping="action === 'interrupt'"
               :effort="detail?.settings?.reasoningEffort" :latest="activeMessage" />
-            <section v-if="detail?.collaboration && !liveRequests.some(r => r.collaboration)" class="phone-requests" aria-label="Mac 协作">
+            <section v-if="!shared && detail?.collaboration && !liveRequests.some(r => r.collaboration)" class="phone-requests" aria-label="Mac 协作">
               <details class="phone-request mac-result" :key="detail.collaboration.taskId">
                 <summary role="status">Mac 协作 · {{ detail.collaboration.device }} · {{ detail.collaboration.state }}</summary>
                 <template v-if="detail.collaboration.report">
@@ -1510,7 +1711,8 @@ onBeforeUnmount(() => {
                 <p v-else-if="request.attentionAccess==='origin'" class="phone-request-type">仅发起协作的浏览器可批准。这里仍可拒绝。</p>
                 <p v-if="request.kind === 'approval'" style="white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext">{{ request.detail }}</p>
                 <MessageBody v-else-if="request.detail" :text="request.detail" />
-                <template v-if="request.kind === 'approval'">
+                <p v-if="request.desktopOnly">请在电脑上的 Codex 中处理。</p>
+                <template v-else-if="request.kind === 'approval'">
                   <div class="phone-request-actions">
                     <button class="phone-secondary" type="button" :disabled="!mayRespond(request,false)" @click="respond(request, false)">{{ request.cancelOnly ? '取消执行' : '拒绝' }}</button>
                     <button v-if="direct && request.canAcceptForSession" class="phone-secondary" type="button" :disabled="!mayRespond(request)" @click="respond(request, true, true)">本次会话允许</button>
@@ -1581,7 +1783,7 @@ onBeforeUnmount(() => {
               <span id="mac-verification-template-help">仅填入草稿，由主模型决定是否调用</span>
             </div>
             <form class="phone-composer workspace-composer" @submit.prevent="send">
-              <label v-if="detail?.reviewSupported && !desktop && !activeId && (hasContent || needsReview)" class="phone-review-option">
+              <label v-if="!shared && detail?.reviewSupported && !desktop && !activeId && (hasContent || needsReview)" class="phone-review-option">
                 <input v-model="needsReview" type="checkbox" :disabled="!settingsAllowed" />完成后验收
               </label>
               <OwnerAttachments :direct="direct && !desktop" :key="selectedId" :thread-id="selectedId" :draft="attachments"
@@ -1589,15 +1791,18 @@ onBeforeUnmount(() => {
                 <textarea :value="draft" :placeholder="composerHint" aria-label="会话草稿" rows="2"
                   v-on="sendKeys" @input="rememberDraft(($event.target as HTMLTextAreaElement).value)"></textarea>
               </OwnerAttachments>
+              <small v-if="shared && detail && !detail.settings?.version && !activeId" class="phone-note">会话设置尚未加载，请在电脑上打开此会话后刷新。</small>
               <div class="phone-tools">
                 <QuickSwitch v-if="isNarrow && !drawerOpen" :items="threads" :current="selectedId" :previous="previousId"
                   :storage="storageKey('quick')" :ready="!!detail" :disabled="busy || !!action || checking || !!listError"
                   :open-request="openRequest" :open-review="openReview" @select="select" />
                 <div class="phone-model-options">
                   <PhonePicker :models="models" :model="detail?.settings?.model ?? ''"
-                    :effort="detail?.settings?.reasoningEffort ?? ''" :disabled="!settingsAllowed"
-                    :has-model-action="canHandoff" @model="changeModel" @effort="changeEffort">
+                    :effort="detail?.settings?.reasoningEffort ?? ''" :disabled="!settingsAllowed || (shared && !detail?.settings?.version)"
+                    :has-model-action="canHandoff || shared" @model="changeModel" @effort="changeEffort">
                     <template #model-action="{ close }">
+                      <button v-if="shared" type="button" class="phone-handoff" :disabled="!settingsAllowed||!detail?.settings.version"
+                        @click="close(); openPermissions()">执行权限与审批</button>
                       <button v-if="desktopSupported && detail?.turns.length" type="button" class="phone-handoff"
                         :disabled="!canHandoff" @click="close(); perform('desktop', {})">
                         <Monitor :size="18" aria-hidden="true" />

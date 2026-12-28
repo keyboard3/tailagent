@@ -1,4 +1,8 @@
+import { sharedSteps } from './shared-steps.mjs';
+import { desktopActivity } from './owner-activity.mjs';
+import { browserInventory } from './browser-tools.mjs';
 import { createSharedEvents } from './shared-events.mjs';
+import { ownerAccount } from './owner-account.mjs';
 import { sharedControls } from './shared-controls.mjs';
 import { setThreadName, threadName } from './thread-name.mjs';
 import { createHash } from 'node:crypto';
@@ -6,7 +10,7 @@ import { changePreview } from './change-preview.mjs'
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { withFiles, showAttachments } from './attachment-text.mjs';
-import { createImageRegistry, imageKeyPattern, messageImageSources } from './images.mjs';
+import { createImageRegistry, imageKeyPattern, messageImageSources, desktopClipboard } from './images.mjs';
 import { createReplyFeed } from './replies.mjs';
 import { createRolloutWatch } from './rollout-watch.mjs';
 import { activeStatus, createTaskFeed } from './tasks.mjs';
@@ -289,6 +293,20 @@ function publicItem(item, status, lastMessage, automation) {
   }
 }
 
+function editableMessage(turn) {
+  if (turn?.status !== 'completed' || turn.error || turn.hidden || turn.restricted || !finalReplyId(turn.items)) return;
+  const users = turn.items.filter(item => item?.type === 'userMessage');
+  if (users.length !== 1) return;
+  const [user] = users;
+  if (!user.id || user.hidden || user.restricted || !visibleMessage(user) || !Array.isArray(user.content) || user.content.length !== 1) return;
+  const [part] = user.content;
+  if (part?.type !== 'text' || typeof part.text !== 'string' || !part.text.trim() ||
+      part.text_elements?.length || part.textElements?.length || parseQuestionReplies(part.text) ||
+      part.text.includes('[Codex Mobile 文件附件]') || part.text.includes('# Files mentioned by the user:') ||
+      heartbeatInput(user, turnHeartbeat(lastVisibleAgentMessage(turn), turn.status))) return;
+  return user;
+}
+
 export function finalReplyId(items) {
   const item = lastVisibleAgentMessage({ items });
   if (!item?.id || typeof item.id !== 'string' || !item.id.isWellFormed() ||
@@ -298,7 +316,7 @@ export function finalReplyId(items) {
   if (entry?.kind === 'answer' && !entry.automation && (entry.text.trim() || entry.questions?.length)) return item.id;
 }
 
-export async function publicTurn(turn, publishImage, threadId) {
+export async function publicTurn(turn, publishImage, threadId, workspace = false) {
   const status = statuses.has(turn.status) ? turn.status : 'unknown';
   const items = [];
   const seen = new Set();
@@ -315,9 +333,11 @@ export async function publicTurn(turn, publishImage, threadId) {
       }
       continue;
     }
-    await showAttachments(entry, threadId);
+    const clipboard = workspace && item.type === 'userMessage' ? desktopClipboard(item) : undefined;
+    if (clipboard) entry.text = clipboard.text;
+    else await showAttachments(entry, threadId);
     const images = [];
-    for (const source of messageImageSources(item, entry)) {
+    for (const source of messageImageSources(item, entry, clipboard)) {
       const image = await publishImage(turn.id, item.id, source);
       if (image) {
         if (!images.some(existing => existing.url === image.url)) images.push(image);
@@ -325,6 +345,7 @@ export async function publicTurn(turn, publishImage, threadId) {
       }
     }
     if (images.length) entry.images = images;
+    if (clipboard && images.length < clipboard.paths.length) entry.missingImages = clipboard.paths.length - images.length;
     if (item.type === 'imageGeneration' && !images.length) continue;
     items.push(entry);
     seen.add(item.id);
@@ -350,6 +371,7 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
   }));
   const controls = sharedAvailable && sharedGuard && sharedControls({
     client: sharedTransport, identity, available: sharedAvailable, models: loadModels, events: sharedEvents, guard: sharedGuard,
+    prepareInput,
     recent: async () => (await threadPage({ limit: 100, useStateDbOnly: true })).data.filter(isOrdinary)
   });
   const sending = new Set();
@@ -546,14 +568,14 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
       }));
   }
 
-  async function readReply(id, earliest, imageContext) {
+  async function readReply(id, earliest, imageContext, headOnly = false) {
     let cursor = null;
     const seenCursors = new Set();
     let projectRead;
     const project = () => (projectRead ??= imageProject(imageContext, modelTransport)
       .catch(() => ({ root: null, cwd: null })));
-    for (let index = 0; index < replyPageLimit; index += 1) {
-      const { data, nextCursor } = await turnPage(id, cursor, replyTurnLimit, replyHistoryTransport);
+    for (let index = 0; index < (headOnly ? 1 : replyPageLimit); index += 1) {
+      const { data, nextCursor } = await turnPage(id, cursor, headOnly ? 1 : replyTurnLimit, replyHistoryTransport);
       for (const turn of data) {
         if (!turn.id || turn.status !== 'completed' || turn.error != null ||
             (turn.itemsView != null && turn.itemsView !== 'full')) continue;
@@ -565,7 +587,7 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
           if (typeof item?.id !== 'string' || !item.id ||
               (item.type !== 'agentMessage' && item.type !== 'imageGeneration')) continue;
           const at = Math.max(completedAt, Number.isSafeInteger(item.completedAtMs) ? item.completedAtMs : 0);
-          if (at < earliest || at <= 0) continue;
+          if (!headOnly && (at < earliest || at <= 0)) continue;
           const entry = publicItem(item, turn.status, lastMessage, automation);
           if (entry?.kind !== 'answer') continue;
           if (item.type === 'imageGeneration') {
@@ -591,6 +613,45 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
   }
 
   const replies = createReplyFeed({ listThreads: listReplyThreads, readReply });
+  let sharedFeed;
+  async function sharedReplies() {
+    const key = JSON.stringify([await identity(sharedTransport), sharedEvents.epoch]);
+    if (sharedFeed?.key !== key) {
+      sharedFeed = { key, read: createReplyFeed({
+        listThreads: listReplyThreads,
+        readReply
+      }) };
+    }
+    return sharedFeed.read();
+  }
+
+  let pageCache;
+  const pageReads = Array(4).fill(Promise.resolve());
+  let lane = 0;
+  async function pageReplies(threads) {
+    const key = JSON.stringify([await identity(sharedTransport), sharedEvents.epoch]);
+    if (pageCache?.key !== key) pageCache = { key, entries: new Map() };
+    const { entries } = pageCache;
+    const pending = threads.map(thread => {
+      const cached = entries.get(thread.id);
+      if (cached && cached.updatedAt === thread.updatedAt && cached.until > Date.now()) return cached.result;
+      const entry = { updatedAt: thread.updatedAt, until: Infinity };
+      const slot = lane++ % pageReads.length;
+      entry.result = pageReads[slot].then(async () => {
+        await readScope(thread.id, false);
+        const reply = await readReply(thread.id, 0, undefined, true);
+        entry.until = Date.now() + 2000;
+        return reply && { thread, ...reply };
+      }).catch(() => {
+        entry.until = 0;
+      });
+      pageReads[slot] = entry.result;
+      entries.set(thread.id, entry);
+      if (entries.size > 512) entries.delete(entries.keys().next().value);
+      return entry.result;
+    });
+    return (await Promise.all(pending)).filter(Boolean);
+  }
 
   async function listTaskThreads() {
     let cursor = null;
@@ -721,7 +782,49 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
     return state;
   }
 
-  async function sharedAction(value, data) {
+  async function replaceLatest(id, turnId, itemId, params, verify) {
+    const conflict = () => failure(409, '只能编辑空闲会话的最后一轮纯文本消息，请刷新核对。');
+    if (!verify || !itemId) throw conflict();
+    const current = await checkShared(id, 'start', turnId, params.clientUserMessageId);
+    if (!current || current.unloaded) throw conflict();
+    await verify();
+    // Re-read the tip immediately before revert. Other Desktop clients do not share our write lock.
+    const before = await turnPage(id, null, 2);
+    const user = editableMessage(before.data[0]);
+    if (!user || user.id !== itemId || before.data[0].id !== turnId ||
+        user.content[0].text === params.input[0].text || (!before.data[1] && before.nextCursor)) throw conflict();
+    const previous = before.data[1]?.id;
+    const uncertain = {state:'unknown', message:'未确认编辑结果，旧答复可能已移除。请刷新核对，勿重复提交。'};
+    const removed = {state:'rejected', message:'旧轮次已移除，但修改后的消息没有发出。请核对会话和草稿。'};
+    let reverted = false;
+    try {
+      const result = await sharedTransport.request('thread/revert', {threadId:id, beforeTurnId:turnId});
+      if (result?.thread?.id !== id) return uncertain;
+      reverted = true;
+      await readScope(id, false);
+      const thread = await readThread(id);
+      if (!thread || thread.attachedToThreadId != null || thread.status?.type !== 'idle' ||
+          thread.canAcceptDirectInput !== true || !(await sharedGuard(id)).ok) return removed;
+      const queue = await queuePage(id);
+      if (queue.data.length || queue.nextCursor !== null) return removed;
+      await verify();
+      const after = await turnPage(id, null, 1);
+      if (after.data[0]?.id !== previous || (!previous && after.nextCursor)) return removed;
+    } catch (error) {
+      if (reverted) return removed;
+      if (error?.dispatched === false || Number.isInteger(error?.rpcCode))
+        throw failure(409, '共享服务未接受编辑，请刷新会话。');
+      return uncertain;
+    }
+    try {
+      const response = await sharedTransport.request('turn/start', params);
+      return response?.turn?.id ? {state:'accepted'} : uncertain;
+    } catch (error) {
+      return error?.dispatched === false || Number.isInteger(error?.rpcCode) ? removed : uncertain;
+    }
+  }
+
+  async function sharedAction(value, data, verify = async () => {}) {
     const id = threadId(value);
     if (sending.has(id)) throw failure(409, busy);
     if (data.action === 'pending' || data.action === 'answer') {
@@ -730,12 +833,16 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
       if (latest?.status !== 'inProgress' || latest.id !== data.turnId || !(await sharedGuard(id)).ok)
         throw failure(409, '审批已结束或共享连接已变化。');
       if (data.action === 'pending') return { requests: sharedEvents.list(id, latest) };
+      await verify();
       return sharedEvents.answer(id, latest, data);
     }
     if (!['settings','update'].includes(data.action)) throw failure(400, '无效共享操作。');
     sending.add(id);
     try {
-      const check = () => checkShared(id, 'start', data.turnId);
+      const check = async () => {
+        await checkShared(id, 'start', data.turnId);
+        await verify();
+      };
       await check();
       if (data.action === 'settings') {
         const current = await controls.subscribe(id, true);
@@ -748,13 +855,14 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
     }
   }
 
-  async function interrupt(value, turnId) {
+  async function interrupt(value, turnId, verify) {
     const id = threadId(value);
     if (sending.has(id)) throw failure(409, busy);
     if (sending.size >= 16) throw failure(503, unavailable);
     sending.add(id);
     try {
       await checkShared(id, 'interrupt', turnId);
+      await verify?.();
       await query('turn/interrupt', { threadId: id, turnId }, sharedTransport);
       return { state: 'accepted' };
     } finally {
@@ -762,7 +870,7 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
     }
   }
 
-  async function loadHistory(id, cursor, currentOnly = false) {
+  async function loadHistory(id, cursor, currentOnly = false, verify) {
     const { scope, pin } = await readScope(id);
     if (currentOnly && scope !== 'current') throw failure(404, '该会话不属于当前账号。');
     const { data, nextCursor } = await turnPage(id, cursor);
@@ -778,7 +886,7 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
       } else {
         const latest = cursor ? (await turnPage(id, null, 1)).data[0] : data[0];
         if (scope === 'current' && sharedGuard) shared = await sharedState(id, latest, readMetadata);
-        reason = shared ? '' : latest?.status === 'completed'
+        reason = shared ? '' : currentOnly ? '暂时无法确认共享连接或当前轮次。' : latest?.status === 'completed'
           ? await writeRestriction(id, latest, await queuePage(id), pin, readMetadata)
           : '须确认最近一轮已完成后才能发送。';
         if (!reason && pin) {
@@ -800,7 +908,22 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
     };
     const turns = [];
     for (const turn of unique.values()) {
-      const view = await publicTurn(turn, publishImage, id);
+      const workspace = currentOnly && !!verify;
+      const view = await publicTurn(turn, publishImage, id, workspace);
+      if (workspace) {
+        const finalId = turn.status === 'completed' && finalReplyId(turn.items);
+        if (finalId && view.items.some(item => item.id === finalId)) view.finalId = finalId;
+        if (!cursor && turn === data[0] && view.finalId && !shared?.active && shared?.turnId === turn.id) {
+          const user = editableMessage(turn);
+          if (user && view.items.some(item => item.id === user.id && item.text === user.content[0].text)) view.editItemId = user.id;
+        }
+        const steps = sharedSteps(turn, view.items);
+        if (steps.length) view.steps = steps;
+      }
+      if (currentOnly && scope === 'current' && !cursor && turn === data[0] && turn.status === 'inProgress') {
+        const activity = desktopActivity(turn);
+        if (activity) view.activity = activity;
+      }
       const edits = scope === 'current' && changePreview(turn, view.items);
       if (edits) view.edits = edits;
       turns.unshift(view);
@@ -812,10 +935,13 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
       const waiting = latest.status === 'inProgress' && thread?.status?.type === 'active' &&
         !thread.attachedToThreadId && (shared || (await sharedGuard(id)).ok);
       if (waiting || (shared && !shared.unloaded)) {
+        await verify?.();
         const current = await controls.subscribe(id).catch(() => null);
         if (current && page.shared) {
           page.settings = { model: current.model, reasoningEffort: current.effort };
           page.shared.access = current.access;
+          page.shared.approval = current.approval;
+          page.shared.version = current.version;
         }
         if (waiting) {
           const keys = sharedEvents.list(id, latest).map(r => r.key);
@@ -827,8 +953,8 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
     return page;
   }
 
-  async function loadImage(id, reference) {
-    await readScope(id);
+  async function loadImage(id, reference, currentOnly) {
+    await readScope(id, !currentOnly);
     const { turnId, itemId } = reference;
     const response = await query('thread/items/read', { threadId: id, turnId, itemIds: [itemId] }, historyTransport);
     const record = response?.data?.length === 1 ? response.data[0] : null;
@@ -840,7 +966,8 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
       const thread = await readThread(id).catch(() => null);
       return imageProject(thread).catch(() => ({ root: null, cwd: null }));
     };
-    const image = await images.read(reference, messageImageSources(item, entry), project);
+    const clipboard = currentOnly && item.type === 'userMessage' ? desktopClipboard(item) : undefined;
+    const image = await images.read(reference, messageImageSources(item, entry, clipboard), project);
     if (!image) throw failure(404, imageUnavailable);
     return image;
   }
@@ -866,12 +993,43 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
     return { state: 'unknown', message: '暂未确认投递结果，请在会话历史中核对。' };
   }
 
+  async function prepareInput(id, { clientId, text, files }) {
+    if (files !== undefined) validateFiles(files);
+    const upload = files?.length ? await uploadStore.save(id, clientId, files) : undefined;
+    const images = [];
+    const documents = [];
+    for (const { name, path, image } of upload?.attachments ?? []) {
+      if (image) images.push({ type: 'localImage', path });
+      else documents.push({ name, path });
+    }
+    const body = documents.length ? withFiles(text, documents) : text;
+    const input = body.trim() ? [{ type: 'text', text: body, text_elements: [] }, ...images] : images;
+    return { input, upload };
+  }
+
   return {
     shared: controls && {
       available: controls.available,
+      account: async authorize => ownerAccount({ client: sharedTransport, account: await identity(sharedTransport), authorize }),
+      async browserTools(id, verify) {
+        await readScope(id, false);
+        const thread = await readThread(id);
+        if (!['active', 'idle'].includes(thread?.status?.type)) return { state: 'unknown', count: 0 };
+        await verify();
+        const page = await sharedTransport.request('mcpServerStatus/list', {
+          threadId: id, detail: 'toolsAndAuthOnly', limit: 16
+        });
+        return browserInventory(page);
+      },
+      replies: sharedReplies,
+      pageReplies,
+      manageProject: controls.manageProject,
+      identity: () => identity(sharedTransport),
+      get epoch() { return sharedEvents.epoch; },
+      get pending() { return sharedEvents.pending; },
       options: controls.options,
-      async create(data) {
-        const thread = await controls.create(data);
+      async create(data, verify) {
+        const thread = await controls.create(data, verify);
         return { thread: threadSummary(thread) };
       },
       action: sharedAction
@@ -962,7 +1120,7 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
       }
       return result;
     },
-    async rename(value, nextName) {
+    async rename(value, nextName, verify) {
       const id = threadId(value);
       const name = threadName(nextName);
       async function currentThread() {
@@ -976,19 +1134,20 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
       renaming.add(id);
       try {
         if ((await currentThread()).name === name) return { state: 'confirmed', name };
-        const restriction = await verifyDesktop(id);
+        const restriction = verify ? (await sharedGuard(id)).ok ? '' : unavailable : await verifyDesktop(id);
         if (restriction) throw failure(409, restriction);
         const thread = await currentThread();
         if (thread.name === name) return { state: 'confirmed', name };
         if (thread.status?.type !== 'notLoaded') throw failure(409, '该会话正在使用，请稍后再修改名称。');
+        await verify?.();
         return await setThreadName(name,
-          () => transport.request('thread/name/set', { threadId: id, name }),
+          () => (verify ? sharedTransport : transport).request('thread/name/set', { threadId: id, name }),
           async () => (await currentThread()).name);
       } finally {
         renaming.delete(id);
       }
     },
-    async pin(value, pinned) {
+    async pin(value, pinned, verify) {
       const id = threadId(value);
       if (typeof pinned !== 'boolean') throw failure(400, '置顶状态无效。');
       if (movingSections.has(id)) throw failure(409, '该会话正在更新置顶状态。');
@@ -996,13 +1155,14 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
       movingSections.add(id);
       try {
         if (await readMovablePinState(id) === pinned) return { state: 'confirmed', pinned };
-        const restriction = await verifyDesktop(id);
+        const restriction = verify ? (await sharedGuard(id)).ok ? '' : unavailable : await verifyDesktop(id);
         if (restriction) throw failure(409, restriction);
         // Recheck after the guard. The server move does not accept an expected section.
         if (await readMovablePinState(id) === pinned) return { state: 'confirmed', pinned };
+        await verify?.();
 
         try {
-          await transport.request('thread/section/move', { threadId: id, sectionId: pinned ? pinnedSection : null });
+          await (verify ? sharedTransport : transport).request('thread/section/move', { threadId: id, sectionId: pinned ? pinnedSection : null });
         } catch (error) {
           if (error?.dispatched === false && error.statusCode) throw error;
           if (error?.dispatched === false || error?.rpcCode === -32601) throw failure(503, unavailable);
@@ -1015,15 +1175,15 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
         movingSections.delete(id);
       }
     },
-    async history(value, cursor, { currentOnly = false } = {}) {
+    async history(value, cursor, { currentOnly = false, verify } = {}) {
       const id = threadId(value);
       const page = inputCursor(cursor);
       // Every request must recheck cross-account access, even while a previous read is pending.
-      const key = allowedPins ? Symbol() : JSON.stringify([id, page]);
+      const key = allowedPins || currentOnly ? Symbol() : JSON.stringify([id, page]);
       const pending = historyReads.get(key);
       if (pending) return pending;
       if (historyReads.size >= 32) throw failure(503, unavailable);
-      const reading = loadHistory(id, page, currentOnly);
+      const reading = loadHistory(id, page, currentOnly, verify);
       historyReads.set(key, reading);
       try {
         return await reading;
@@ -1047,16 +1207,16 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
         }
       };
     },
-    async image(value, key) {
+    async image(value, key, { currentOnly = false } = {}) {
       const id = threadId(value);
       if (typeof key !== 'string' || !imageKeyPattern.test(key)) throw failure(404, imageUnavailable);
       const reference = images.reference(id, key);
       if (!reference) throw failure(404, imageUnavailable);
-      const requestKey = allowedPins ? Symbol() : key;
+      const requestKey = allowedPins || currentOnly ? Symbol() : key;
       const pending = imageReads.get(requestKey);
       if (pending) return pending;
       if (imageReads.size >= 16) throw failure(503, unavailable);
-      const reading = loadImage(id, reference);
+      const reading = loadImage(id, reference, currentOnly);
       imageReads.set(requestKey, reading);
       try {
         return await reading;
@@ -1065,7 +1225,7 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
       }
     },
     interrupt,
-    async send(value, { clientId, text, files, expectedTurnId, sharedAction } = {}) {
+    async send(value, { clientId, text, files, expectedTurnId, sharedAction, editItemId } = {}, verify) {
       const id = threadId(value);
       if (files !== undefined) validateFiles(files);
       if (typeof clientId !== 'string' || !clientIdPattern.test(clientId) ||
@@ -1078,6 +1238,9 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
       let upload;
       let retainUpload = false;
       try {
+        const editing = sharedAction === 'edit';
+        if (editing && (files !== undefined || !verify || !editItemId)) throw failure(400, '无效编辑请求。');
+        if (editing) sharedAction = 'start';
         if (sharedAction !== undefined && !['start', 'steer'].includes(sharedAction)) {
           throw failure(400, '无效共享操作。');
         }
@@ -1086,27 +1249,27 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
           ? (initial && 'current')
           : await checkSubmission(id, clientId, undefined, expectedTurnId);
         if (!scope) return { state: 'accepted' };
-        if (files?.length) upload = await uploadStore.save(id, clientId, files);
-
-        const images = [];
-        const documents = [];
-        for (const { name, path, image } of upload?.attachments ?? []) {
-          if (image) images.push({ type: 'localImage', path });
-          else documents.push({ name, path });
-        }
-        const body = documents.length ? withFiles(text, documents) : text;
-        const input = body.trim() ? [{ type: 'text', text: body, text_elements: [] }, ...images] : images;
+        if (files?.length) await verify?.();
+        const prepared = await prepareInput(id, { clientId, text, files });
+        upload = prepared.upload;
+        const { input } = prepared;
         if (sharedAction) {
           let state = upload ? await checkShared(id, sharedAction, expectedTurnId, clientId) : initial;
           if (state?.unloaded) {
+            await verify?.();
             const resumed = await query('thread/resume', { threadId: id, excludeTurns: true }, sharedTransport);
             if (resumed?.thread?.id !== id) throw failure(409, '未恢复原会话。');
             state = await checkShared(id, sharedAction, expectedTurnId, clientId);
             if (state?.unloaded) throw failure(409, '会话仍未加载。');
           }
+          await verify?.();
           retainUpload = true;
           if (!state) return { state: 'accepted' };
           const params = { threadId: id, clientUserMessageId: clientId, input };
+          if (editing) {
+            retainUpload = false;
+            return await replaceLatest(id, expectedTurnId, editItemId, params, verify);
+          }
           if (state.active) params.expectedTurnId = state.turnId;
           try {
             const response = await sharedTransport.request('turn/' + sharedAction, params);

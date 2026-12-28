@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { editsAt } from './thread'
+import { editsAt, showPinAction } from './thread'
 import PlatformMenu from './PlatformMenu.vue'
 import WorkspaceHeading from './WorkspaceHeading.vue'
 import { useProjectPreview } from './projectPreview'
@@ -828,7 +828,7 @@ async function renameThread(id: string, name: string) {
   if (selected.value?.id === id) selected.value = { ...selected.value, title: name }
 }
 async function togglePin(thread: Thread) {
-  if (!thread.canPin || pinBusy.value) return
+  if (!showPinAction(thread) || pinBusy.value) return
   pinBusy.value = true
   stopListStream()
   pinActionId.value = thread.id

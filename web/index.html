@@ -3,28 +3,34 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-    <meta name="theme-color" content="#f7f9f9" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#212121" media="(prefers-color-scheme: dark)" />
     <style>
-      #startup { position: fixed; inset: 0; background: #f7f9f9; color: #172322; font: 16px system-ui, sans-serif; }
-      #startup header { display: flex; align-items: center; gap: 11px; padding: calc(17px + env(safe-area-inset-top)) 16px; min-height: 44px; }
-      #startup img { border-radius: 12px; }
-      #startup strong { font-size: 18px; letter-spacing: -.45px; }
-      #startup small { display: block; margin-top: 4px; font-size: 11px; opacity: .7; }
-      #startup section { text-align: center; font-size: 14px; margin-top: 22vh; animation: startup-help .2s 6s both; }
-      #startup a { display: inline-block; padding: 12px; color: inherit; }
+      #startup { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; background: #fff; color: #1b1e21; font: 14px system-ui, sans-serif; text-align: center; }
+      .launch-mark { display: block; width: 72px; height: 72px; border-radius: 24%; box-shadow: 0 2px 7px #13245612; }
+      .launch-title { margin: 18px 0 0; font-size: 21px; font-weight: 600; letter-spacing: -.6px; }
+      .launch-caption { margin: 8px 0 0; color: #71717a; font-size: 14px; }
+      #startup section { position: absolute; inset: auto 16px calc(32px + env(safe-area-inset-bottom)); animation: startup-help .2s 6s both; }
+      #startup a { display: inline-block; padding: 12px; color: #3577dc; text-decoration: none; }
       @keyframes startup-help { from { visibility: hidden; opacity: 0; } to { visibility: visible; opacity: 1; } }
-      @media (prefers-color-scheme: dark) { #startup { background: #191d1f; color: #edf1f1; } }
+      @media (prefers-reduced-motion: no-preference) {
+        .launch-mark { animation: breathe-mark 1.8s ease-in-out infinite alternate; }
+        @keyframes breathe-mark { to { opacity: .8; transform: translateY(-2px); } }
+      }
+      @media (prefers-color-scheme: dark) { #startup { background: #212121; color: #efefef; } #startup .launch-caption { color: #aeaeae; } }
     </style>
     <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="apple-touch-icon" href="/icon-180.png" />
+    <link rel="apple-touch-icon" href="/icon-180.png?v=2" />
     <meta name="apple-mobile-web-app-title" content="TailAgent" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <title>TailAgent</title>
-    <link rel="icon" href="/mark.svg" type="image/svg+xml" />
+    <link rel="icon" href="/mark.svg?v=2" type="image/svg+xml" />
   </head>
   <body>
     <div id="startup" role="status">
-      <header><img src="/mark.svg" alt="" width="37" height="37"><strong>TailAgent<small>个人自托管</small></strong></header>
+      <img class="launch-mark" src="/mark.svg?v=2" alt="" width="72" height="72" />
+      <strong class="launch-title">TailAgent</strong>
+      <p class="launch-caption">正在启动…</p>
       <section>连接时间较长，请检查与 Relay 的连接。<br><a href="/?reload=1">重新加载</a></section>
     </div>
     <div id="app"></div>

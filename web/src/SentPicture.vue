@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { FileText, RotateCw, X, ZoomIn, ZoomOut } from 'lucide-vue-next'
 
-const props = defineProps<{ threadId: string; token: string; generation: string; name: string; source?: string }>()
+const props = defineProps<{ shared?:boolean; threadId: string; token: string; generation: string; name: string; source?: string }>()
 const item = ref<HTMLLIElement>()
 const dialog = ref<HTMLDialogElement>()
 const visible = ref(false)
@@ -38,7 +38,7 @@ watchEffect(onCleanup => {
     if (url.value) URL.revokeObjectURL(url.value)
     url.value = ''
   })
-  const path = '/api/owner/threads/' + threadId + '/images/' + token
+  const path = (props.shared ? '/api/shared/workspace' : '/api/owner') + '/threads/' + threadId + '/images/' + token + (props.shared ? '?generation='+encodeURIComponent(generation) : '')
   void fetch(path, {
     headers: { 'X-Mobile-Request': '1', 'X-Owner-Generation': generation },
     credentials: 'same-origin', mode: 'same-origin', cache: 'no-store', redirect: 'error', signal

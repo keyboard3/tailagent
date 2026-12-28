@@ -18,7 +18,7 @@ function describe({ method, params: p }, turn) {
     if (!Array.isArray(choices) || !choices.some(v => v === 'decline' || v === 'cancel')) return;
     const content = [p.cwd, p.command, reason, p.environmentId, p.networkApprovalContext, p.additionalPermissions]
       .filter(Boolean).map(v => typeof v === 'string' ? v : JSON.stringify(v, null, 2)).join('\n');
-    return { title: '允许执行命令？', detail: content, canAccept: Boolean(p.command && p.cwd && choices.includes('accept')) };
+    return { title: '允许执行命令？', detail: content, ...(!choices.includes('decline') && {cancelOnly:true}), canAccept: Boolean(p.command && p.cwd && choices.includes('accept')) };
   }
   if (method === 'item/fileChange/requestApproval') {
     const changes = turn.items.find(i => i.type === 'fileChange' && i.id === p.itemId)?.changes;
@@ -33,7 +33,8 @@ function describe({ method, params: p }, turn) {
 export function createSharedEvents() {
   const requests = new Map();
   const settings = new Map();
-  function reset() { requests.clear(); settings.clear(); }
+  let epoch = randomUUID();
+  function reset() { requests.clear(); settings.clear(); epoch = randomUUID(); }
   function receive(message, reply) {
     const { id, method, params: p } = message;
     if (!p || typeof p.threadId !== 'string') return;
@@ -97,5 +98,5 @@ export function createSharedEvents() {
     await entry.reply(result);
     return { state: 'submitted' };
   }
-  return { receive, reset, list, answer, settings };
+  return { receive, reset, list, answer, settings, get pending() { return requests.size; }, get epoch() { return epoch; } };
 }

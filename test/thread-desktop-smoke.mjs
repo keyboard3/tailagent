@@ -56,6 +56,7 @@ async function scene(mode) {
         {kind:'command',total:4,running:0,failed:0},{kind:'edit',total:1,running:0,failed:0}
       ]}
     }else{
+      thread.pinned=false
       thread.canPin=false
       detail.activeId='before'
       detail.turns[0].status='inProgress'

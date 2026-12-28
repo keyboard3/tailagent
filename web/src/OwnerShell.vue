@@ -29,7 +29,14 @@ function rememberDisconnect(value:boolean){
 const base=device?'/api/owner/via/'+device.id:'/api/owner'
 const split=computed(()=>splitCodex&&!device&&!state.value?.platformOverview)
 const namespace=(scope:string)=>device?device.id+':'+scope:scope
+const sharedBase='/api/shared/workspace'
+const shared=computed(()=>!device&&state.value?.sharedWorkspace===true)
+const workspace=ref<{scope:string;generation:string;available:boolean;host?:string}>()
+const startup=ref('')
+const startupBlockers=ref<Blocker[]>([])
+const sharedReady=ref(false)
 type Status = {
+  sharedWorkspace?:boolean
   delegated?:boolean; role?:'read'|'control';platformOverview?:boolean
   platforms?:boolean; canChooseAccess?:boolean; threadDesktop?:boolean; host:string; mode:'desktop'|'waiting'|'phone'|'blocked'; generation:string
   local:boolean; paired:boolean; claimed?:boolean; workspace?:boolean; trusted:boolean; changing:boolean; scope?:string; activeCount?:number; activityRevision?:number
@@ -48,6 +55,7 @@ const windows = !device&&document.documentElement.hasAttribute('data-windows')
 const state=ref<Status>()
 if(!device)watch(state,s=>emit('restricted',!s||(!s.paired&&s.mode!=='desktop'&&!(s.workspace&&s.trusted))),{immediate:true})
 function canEnterWorkspace(status?:Status){
+  if(!device&&status?.sharedWorkspace)return !!workspace.value
   if(status?.mode!=='phone'||!status.scope||status.role==='read')return false
   if(device)return status.delegated===true&&status.role==='control'
   // The original ticket remains valid even without a shared browser identity.
@@ -67,7 +75,7 @@ const releasing=ref(false)
 let interval:number|undefined, read=0, checking=false, destroyed=false
 const platform = ref<Platform>('codex')
 const initialScanPending = ref(!!props.initialPlatform && props.initialPlatform !== 'codex')
-const openingJump = computed(() => !!props.initialPlatform && !disconnected.value &&
+const openingJump = computed(() => !shared.value && !!props.initialPlatform && !disconnected.value &&
   (!state.value || (initialScanPending.value && state.value.platforms)))
 const installed = ref<External[]>([])
 const platformScope = ref('')
@@ -90,6 +98,7 @@ function choose(name: Platform, alias = '') {
     initialNew.value = false
   }
   platform.value = name
+  if(name==='codex'&&shared.value)void refresh(true)
   if (platformScope.value) localSet('mobidesk:active:' + platformScope.value, name)
 }
 async function scan() {
@@ -265,9 +274,17 @@ function close(){
   dialogOpen.value=false
 }
 provide('ownerControl',reactive({open,openNew,host:label,waiting,direct,pendingControl,ready:computed(()=>!!state.value)}))
-async function api(path:string,body?:Record<string,unknown>):Promise<any>{
+async function workspaceApi(path:string,body?:Record<string,unknown>){
+  const current=workspace.value
+  if(!current||!sharedReady.value||disconnected.value){
+    if(path==='/threads'&&body)return {state:'rejected',message:'正在重新连接，尚未发送。'}
+    throw Error('正在重新连接，请稍后再试。')
+  }
+  return api(path,body,current.generation)
+}
+async function api(path:string,body?:Record<string,unknown>,generation?:string):Promise<any>{
   const headers:Record<string,string>={'X-Mobile-Request':'1'}
-  if(state.value)headers['X-Owner-Generation']=state.value.generation
+  if(generation||state.value)headers['X-Owner-Generation']=generation||state.value!.generation
   let requestBody: BodyInit | undefined
   if(body){
     const { files, ...payload } = body
@@ -285,13 +302,17 @@ async function api(path:string,body?:Record<string,unknown>):Promise<any>{
   const abort=new AbortController()
   const timer=setTimeout(()=>abort.abort(),body?65000:35000)
   try{
-    const res=await fetch(base+path,{method:body?'POST':'GET',cache:'no-store',credentials:'same-origin',
+    const res=await fetch((generation?sharedBase:base)+path,{method:body?'POST':'GET',cache:'no-store',credentials:'same-origin',
       redirect:'error',headers,body:requestBody,signal:abort.signal})
+    if((path==='/status'||generation)&&(res.status===403||res.status===401))workspace.value=undefined
     const data=await res.json()
     if(!res.ok){
-      if(path!=='/status'&&!busy.value&&(res.status===403||res.status===409))void refresh()
+      if(generation&&res.status===409){
+        sharedReady.value=false
+        void refresh(true)
+      }else if(path!=='/status'&&!busy.value&&(res.status===403||res.status===409))void refresh()
       const threadWrite=/^\/threads\/[0-9a-f-]{36}$/.test(path)&&(body?.action==='send'||body?.action==='steer')
-      if(data?.state==='rejected'&&(threadWrite||(!path.startsWith('/platforms/')&&requestBody instanceof FormData)))return data
+      if(data?.state==='rejected'&&(threadWrite||(generation&&path==='/threads')||(!path.startsWith('/platforms/')&&requestBody instanceof FormData)))return data
       throw new Error(data.message||'请刷新后核对控制状态。')
     }
     if (data?.state === 'accepted' && (body?.action === 'send' || body?.action === 'steer')) {
@@ -304,6 +325,42 @@ async function api(path:string,body?:Record<string,unknown>):Promise<any>{
     throw e
   }finally{clearTimeout(timer)}
 }
+async function refreshShared(id:number){
+  const options={headers:{'X-Mobile-Request':'1'},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)} as const
+  try{
+    const response=await fetch('/api/shared/status',options)
+    if(response.status===403||response.status===401)workspace.value=undefined
+    if(!response.ok)throw Error('无法读取 Codex 启动状态。')
+    const status=await response.json()
+    if(destroyed||id!==read)return
+    startupBlockers.value=!status.available&&Array.isArray(status.startup?.blockers)?status.startup.blockers:[]
+    if(!status.available){
+      startup.value=status.startup?.phase==='ready'?'桌面连接已断开，正在重新检查。':
+        status.startup?.message||'正在等待 Codex 连接。'
+      sharedReady.value=false
+      return
+    }
+    const result=await fetch(sharedBase+'/status',options)
+    const next=await result.json()
+    if(destroyed||id!==read)return
+    if(!result.ok||!next.available||!next.scope||!next.generation){
+      if(result.status===403||result.status===401)workspace.value=undefined
+      throw Error(next.message||'请在电脑上检查 Codex 登录状态。')
+    }
+    if(workspace.value&&workspace.value.scope!==next.scope){
+      resume.value=undefined
+      initialId.value=undefined
+      phoneSelected.value=undefined
+    }
+    workspace.value=next
+    sharedReady.value=true
+    startup.value=''
+  }catch(e){
+    if(destroyed||id!==read)return
+    sharedReady.value=false
+    startup.value=e instanceof Error?e.message:'无法连接 Codex。'
+  }
+}
 async function refresh(force=false){
   if(destroyed||(!force&&(busy.value||checking||document.hidden)))return
   checking=true
@@ -312,6 +369,12 @@ async function refresh(force=false){
     const fresh=await api('/status') as Status
     if(destroyed||id!==read)return
     if(device&&!fresh.delegated)throw Error('无法核对副端授权。')
+    if(!device&&fresh.sharedWorkspace){
+      state.value=fresh
+      disconnected.value=false
+      if(platform.value==='codex')await refreshShared(id)
+      return fresh
+    }
     const joined=canEnterWorkspace(fresh)&&!canEnterWorkspace(state.value)
     const changed=!!state.value&&(state.value.generation!==fresh.generation||disconnected.value)
     if(state.value&&state.value.generation!==fresh.generation)resume.value=undefined
@@ -408,15 +471,16 @@ onMounted(async()=>{
   let ticks=0
   interval=window.setInterval(()=>{
     ticks++
-    if(automaticWaiting.value||ticks%3===0)void refresh()
+    if(shared.value||automaticWaiting.value||ticks%3===0)void refresh()
   },2000)
   document.addEventListener('visibilitychange',visibility)
 })
 onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updatedTimer);document.removeEventListener('visibilitychange',visibility)})
 </script>
 <template>
-  <main v-if="openingJump" class="control-landing" role="status">
-    <LoaderCircle class="spinning" :size="24" />
+  <main v-if="openingJump" class="control-landing launch-screen" role="status">
+    <img src="/mark.svg?v=2" class="launch-mark" alt="" width="72" height="72" />
+    <strong class="launch-title">TailAgent</strong>
     <h1>正在打开会话</h1>
   </main>
   <main v-else-if="device&&!state" class="control-landing">
@@ -424,13 +488,35 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
     <p>{{disconnected?'副端离线、执行端尚未更新或授权已失效。不会自动重发消息。':'正在核对副端连接…'}}</p>
     <button class="mode-alt" @click="emit('home')">返回本机</button><button class="mode-alt" @click="emit('devices')">设备管理</button>
   </main>
-  <main v-else-if="state?.restoring" class="control-landing" role="status">
-    <LoaderCircle class="spinning" :size="24" />
+  <main v-else-if="!shared && state?.restoring" class="control-landing launch-screen" role="status">
+    <img src="/mark.svg?v=2" class="launch-mark" alt="" width="72" height="72" />
+    <strong class="launch-title">TailAgent</strong>
     <h1>正在恢复 Web 主控</h1>
     <p>正在核对账号和会话归属，桌面任务会继续运行。</p>
   </main>
   <PlatformWorkspace v-else-if="platform !== 'codex' && platformScope && state?.platforms" :key="platform + platformScope"
     :name="platform" :scope="platformScope" :api="api" :resume="resume" :remote="!!device" />
+  <PhoneWorkspace v-else-if="shared && workspace" :key="workspace.generation+':'+workspace.scope"
+    :host="workspace.host || label" :scope="workspace.scope" :generation="workspace.generation" :base="sharedBase"
+    :api="workspaceApi" :resume="resume" :busy="!sharedReady||disconnected" :initial-id="initialId"
+    @refresh="refresh()" @selected="id=>phoneSelected=id||undefined" />
+  <main v-else-if="shared || (!device&&!state)" class="control-landing launch-screen" role="status">
+    <img src="/mark.svg?v=2" class="launch-mark" alt="" width="72" height="72" />
+    <strong class="launch-title">TailAgent</strong>
+    <h1>{{ disconnected ? '正在重新连接' : '正在连接 Codex' }}</h1>
+    <p v-if="startup">{{ startup }}</p>
+    <ul v-if="startupBlockers.length" class="handoff-blockers" aria-label="等待原因">
+      <li v-for="(item,index) in startupBlockers" :key="index">
+        <strong v-if="item.kind==='task'||item.kind==='automation'">{{item.title||'任务进行中'}} {{elapsed(item.elapsedSeconds)}}</strong>
+        <span v-else>{{lockDetails(item)}}</span>
+      </li>
+    </ul>
+    <p v-else-if="startup||disconnected">请在电脑上检查 Codex 登录状态和 Relay 启动日志。</p>
+    <div class="launch-options" :class="{ immediate: startup || disconnected }">
+      <button class="mode-action" @click="refresh(true)">重新检查</button>
+      <PlatformMenu />
+    </div>
+  </main>
   <RemoteLibrary v-else-if="device&&state&&(state.mode==='desktop'||state.role==='read')" :key="state.generation" :name="device.name"
     :api="api" :initial-thread="remoteThread||initialId" :control="state.role==='control'" :resume="resume"
     :scope="namespace(state.scope||state.generation)" @take="open" @home="emit('home')"
@@ -478,11 +564,15 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
   </main>
   <WindowsSession v-else-if="windows" :handoff="desktopReturn" @handoff-complete="finishDesktopReturn" />
   <App v-else :desktop-generation="state?.generation" :handoff-returning="!!desktopReturn" :handoff-thread-id="desktopReturn?.threadId" @handoff-complete="finishDesktopReturn" />
-  <div v-if="(notice&&!waiting||disconnected||error&&!automaticWaiting)&&!dialogOpen" class="owner-toast" role="status">
+  <div v-if="shared&&workspace&&platform==='codex'&&(!sharedReady||disconnected)" class="owner-toast" role="status">
+    正在重新连接。{{ startup }}
+    <button @click="refresh(true)">重试</button>
+  </div>
+  <div v-else-if="!shared&&(notice&&!waiting||disconnected||error&&!automaticWaiting)&&!dialogOpen" class="owner-toast" role="status">
     {{disconnected?'无法核对主控状态':error||notice}}
     <button v-if="disconnected" @click="refresh()">重试</button><button v-else @click="notice='';error=''" aria-label="关闭提示"><X :size="16"/></button>
   </div>
-  <div v-else-if="reconnect&&state?.mode==='desktop'&&direct&&platform==='codex'&&!dialogOpen" class="owner-toast" role="status">
+  <div v-else-if="!shared&&reconnect&&state?.mode==='desktop'&&direct&&platform==='codex'&&!dialogOpen" class="owner-toast" role="status">
     Web 主控已结束
     <button :disabled="pendingControl" @click="open()">重新接管</button>
     <button aria-label="关闭接管提示" @click="rememberDisconnect(false)"><X :size="16"/></button>
@@ -490,7 +580,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
   <div v-else-if="(updateMessage||justUpdated)&&!dialogOpen" class="owner-toast web-update" role="status">
     <Check v-if="justUpdated" :size="15"/>{{updateMessage||'已自动更新网页'}}
   </div>
-  <dialog ref="dialog" class="mode-panel" aria-labelledby="mode-title" @cancel="busy && $event.preventDefault()" @close="dialogOpen=false">
+  <dialog v-if="!shared" ref="dialog" class="mode-panel" aria-labelledby="mode-title" @cancel="busy && $event.preventDefault()" @close="dialogOpen=false">
     <div class="mode-top">
       <h2 id="mode-title">{{blockedHandoff?(state?.phase==='checking'?'正在重新检测':'接管暂时受阻'):releasing?'正在交还电脑':initialNew&&!held?'接管后新建会话':'设备控制'}}</h2>
       <button class="icon-button" :aria-label="blockedHandoff?'关闭等待原因':'关闭设备控制'" :disabled="busy" @click="close()"><X :size="19"/></button>
@@ -580,4 +670,8 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
 .owner-toast {position:fixed;bottom:12px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 24px);box-sizing:border-box;background:var(--raised);padding:8px 14px;border:1px solid var(--line);border-radius:14px;font-size:13px;z-index:20}
 .owner-toast button {flex-shrink:0;border:0;color:var(--green);background:transparent}
 .web-update {bottom:auto;top:calc(8px + env(safe-area-inset-top));pointer-events:none;color:var(--muted)}
+.control-landing.launch-screen { min-height: 100dvh; box-sizing: border-box; }
+.launch-screen h1 { font-size: 14px; font-weight: 400; margin: 8px 0 0; color: var(--muted); }
+.launch-options { display: grid; justify-items: center; gap: 16px; }
+.launch-options:not(.immediate) { position: absolute; top: calc(50% + 88px); animation: startup-help .15s 5s both; }
 </style>

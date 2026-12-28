@@ -1,4 +1,4 @@
-import { createECDH, ECDH, randomUUID } from 'node:crypto';
+import { createHash, createECDH, ECDH, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, rename, unlink, writeFile } from 'node:fs/promises';
 import { Agent } from 'node:https';
@@ -270,6 +270,21 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
     }
   }
 
+  const shared = gateway.shared;
+  async function sharedSession() {
+    if (!await shared.available()) throw failure(503, '共享连接暂不可用。');
+    const { userId, accountId, sessionId } = await shared.identity();
+    if (![userId, accountId, sessionId].every(value => typeof value === 'string' && value))
+      throw failure(403, '无法确认当前登录账号。');
+    const scope = createHash('sha256').update(JSON.stringify([userId, accountId])).digest('base64url');
+    return { scope, sessionId, epoch: shared.epoch };
+  }
+
+  async function sameSession(session) {
+    const current = await sharedSession();
+    return current.scope === session.scope && current.sessionId === session.sessionId && current.epoch === session.epoch;
+  }
+
   async function handle(body, channel = { desktopScope: 'mac' }) {
     const web = Object.hasOwn(channel, 'ownerScope');
     const field = web ? 'ownerScope' : 'desktopScope';
@@ -286,6 +301,8 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
     const { endpoint, keys } = subscription;
     return serialize(async () => {
       if (closed) throw failure(503, 'Web Push 已停止。');
+      if (shared && (web || (await sharedSession()).scope !== scope))
+        throw failure(403, '请刷新页面并重新核对当前账号。');
       const current = devices.get(endpoint);
       if (current && (current.subscription.keys.auth !== keys.auth || current.subscription.keys.p256dh !== keys.p256dh))
         throw failure(409, 'Web Push 订阅密钥不匹配。');
@@ -293,6 +310,8 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
         if (current) await commit(endpoint);
         return { subscribed: false };
       }
+      // Old Mac subscriptions identified only the machine. Only an explicit
+      // subscribe can bind those endpoints to the new account.
       if (action === 'sync' && current?.[field] !== scope) return { subscribed: false };
       if (!current && devices.size >= deviceLimit) throw failure(429, 'Web Push 订阅设备已达上限。');
       if (subscription.expirationTime !== null && subscription.expirationTime <= now) {
@@ -330,7 +349,7 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
   }
 
   const inboxRetries = new WeakMap();
-  async function deliverWaiting(subscription, field, scope, waiting, observed) {
+  async function deliverWaiting(subscription, field, scope, waiting, observed, session) {
     const { endpoint } = subscription;
     const web = field === 'ownerScope';
     const seen = web ? 'ownerSeen' : 'desktopSeen';
@@ -347,6 +366,7 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
     const keep = key => active.has(key) || (!web && !observed.has(key.split(':')[0]));
     for (const [key, retry] of delays) if (retry.field === field && !keep(key)) delays.delete(key);
     await serialize(async () => {
+      if (session && !await sameSession(session)) return;
       const device = current();
       if (!device || closed) return;
       const retained = device[seen].filter(keep);
@@ -354,8 +374,9 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
     });
     for (const [key, kind] of waiting) {
       const task = await serialize(async () => {
+        if (session && !await sameSession(session)) return;
         const device = current();
-        if (!device || closed || (owner && owner.mode !== mode) || device[seen].includes(key)) return;
+        if (!device || closed || (!session && owner && owner.mode !== mode) || device[seen].includes(key)) return;
         const retry = delays.get(key);
         if (retry?.after > Date.now()) return;
         const eventId = retry?.eventId ?? randomUUID();
@@ -380,7 +401,7 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
     }
   }
 
-  async function deliver(subscription, latest, now, scope) {
+  async function deliver(subscription, latest, now, scope, session) {
     const { endpoint } = subscription;
     const delayed = retries.get(subscription) ?? new Map();
     retries.set(subscription, delayed);
@@ -389,9 +410,11 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
       // Hand off the send immediately after checking the current state, then release
       // the state queue so foreground sync and unsubscribe can proceed during I/O.
       const task = await serialize(async () => {
+        if (session && !await sameSession(session)) return;
         const device = devices.get(endpoint);
         if (closed || device?.subscription !== subscription || device.desktopScope !== scope ||
-            (owner && owner.mode !== 'desktop') || !shouldSend(device, reply)) return;
+            (!session && owner && owner.mode !== 'desktop') || !shouldSend(device, reply)) return;
+        if (session && device.recent.get(reply.threadId)?.turnId === reply.turnId) return;
         const retry = delayed.get(reply.threadId);
         const attempts = retry?.key === replyKey(reply) ? retry.attempts : 0;
         if (attempts && retry.after > now) return;
@@ -437,6 +460,15 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
       });
       if (closed || !devices.size) return;
       const subscribed = [...devices.values()];
+      if (shared) {
+        const session = await sharedSession();
+        const targets = subscribed.filter(d => d.desktopScope === session.scope);
+        if (targets.length) await Promise.allSettled([
+          pollDesktop(gateway, targets, session.scope, session),
+          pollReplies(shared, targets, session.scope, session)
+        ]);
+        return;
+      }
       if (owner?.mode === 'phone') {
         if (!subscribed.some(device => device.ownerScope)) return;
         const snapshot = await owner.pushRequests();
@@ -464,10 +496,10 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
     }
   }
 
-  async function pollDesktop(api, targets, scope) {
+  async function pollDesktop(api, targets, scope, session) {
     if (!api.list) return;
     const page = await api.list(null);
-    if (page.attentionUnavailable || (scope !== 'mac' && page.scope !== scope)) return;
+    if (page.attentionUnavailable || (!session && scope !== 'mac' && page.scope !== scope)) return;
     const waiting = new Map(), observed = new Set();
     for (const { id, attention, running, sharedPin, attentionUnknown } of page.threads) {
       if (!uuid.test(id) || sharedPin || attentionUnknown) continue;
@@ -477,21 +509,25 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
       }
       if (waiting.size >= recentLimit) break;
     }
-    await Promise.allSettled(targets.map(d => deliverWaiting(d.subscription, 'desktopScope', scope, waiting, observed)));
+    await Promise.allSettled(targets.map(d => deliverWaiting(d.subscription, 'desktopScope', scope, waiting, observed, session)));
   }
 
-  async function pollReplies(api, targets, scope) {
+  async function pollReplies(api, targets, scope, session) {
     const page = await api.replies();
-    if (scope !== 'mac' && page.scope !== scope) return;
+    if (!session && scope !== 'mac' && page.scope !== scope) return;
     const now = Date.now();
     const latest = new Map();
     for (const item of page.replies) {
       const reply = replyFrom({ ...item, threadId: item.thread?.id }, now);
       if (reply && reply.at >= now - day && (latest.get(reply.threadId)?.at ?? 0) < reply.at) latest.set(reply.threadId, reply);
     }
-    await Promise.allSettled(targets.map(d => deliver(d.subscription, latest, now, scope)));
+    await Promise.allSettled(targets.map(d => deliver(d.subscription, latest, now, scope, session)));
   }
 
   schedule();
-  return { publicKey: vapid.publicKey, handle, close() { closed = true; schedule(); } };
+  return {
+    publicKey: vapid.publicKey, handle,
+    ...(shared && { sharedScope: async () => (await sharedSession()).scope }),
+    close() { closed = true; schedule(); }
+  };
 }

@@ -17,7 +17,8 @@ function windowsNodeReady(){
 }
 
 function macCheck(){
-  const socket=join(homedir(),'.codex','app-server-control','app-server-control.sock');
+  const socket=join(homedir(),'.codex','app-server-control',
+    process.argv.includes('--mac-shared-login')?'tailagent.sock':'app-server-control.sock');
   return runCheck({socket,probe:probeDaemon,inspect:inspectDesktop});
 }
 

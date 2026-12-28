@@ -230,7 +230,7 @@ async function explainBlocked(context) {
   ];
 }
 
-export async function checkDesktopIdle({ client, account, host, instance, home = homedir(), observe, diagnose = false }) {
+export async function checkDesktopIdle({ client, account, host, instance, requiredWriterPid, home = homedir(), observe, diagnose = false }) {
   const opened = [];
   let context;
   try {
@@ -253,6 +253,10 @@ export async function checkDesktopIdle({ client, account, host, instance, home =
     const queueVersion = queueRevision(queue);
     const first = await lockEntries(root);
     const held = await lockHolders(host, first, deadline);
+    if (requiredWriterPid !== undefined) {
+      requireEvidence(Number.isSafeInteger(requiredWriterPid) && requiredWriterPid > 0 &&
+        [...held.values()].every(pids => pids.every(pid => pid === requiredWriterPid)), 'writer');
+    }
     if (diagnose && held.size) context = {root, platform:host.platform, held, account, instance};
     const state = held.size ? await attach('state') : null;
     const goals = held.size ? await attach('goals') : null;

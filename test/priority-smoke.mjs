@@ -15,6 +15,9 @@ const status = { mode: 'phone', host: 'Mac', generation: randomUUID(), scope: 'm
 const threads = ['原置顶', '未读置顶', '运行中', '历史记录', '问答'].map((title, i) =>
   ({ title, id: randomUUID(), pinned: i < 2, updatedAt: Date.now() / 1000 }))
 const [pin, unread, running, history, question] = threads
+running.canPin = false
+pin.canPin = true
+pin.sharedPin = true
 const turns = new Map(threads.map(t => [t.id, []]))
 const reads = []
 let stale
@@ -45,6 +48,10 @@ async function open(mobile) {
       const row = threads.find(t => path.split('/')[2] === t.id)
       if (req.method() !== 'GET') {
         assert.equal(req.method(), 'POST')
+        if (path === '/threads/' + running.id) {
+          assert.deepEqual(req.postDataJSON(), { action: 'pin', pinned: true })
+          return await route.fulfill({ status: 409, json: { message: '会话仍在执行，请等待本轮结束。' } })
+        }
         assert.equal(path, '/threads/' + row.id + '/read')
         assert.deepEqual(req.postDataJSON(), row.unreadReply)
         if (row === question) stale = { ...row, activityRevision: status.activityRevision }
@@ -75,6 +82,9 @@ const rowIn = (page, group, row) => page.locator(`[data-group="${group}"] [data-
 try {
   const desktop = await open(false)
   const mobile = await open(true)
+  assert.equal(await mobile.locator('.phone-row .pin-button').count(), 1)
+  await mobile.getByRole('button', { name: '置顶：运行中', exact: true }).click()
+  await mobile.getByText('会话仍在执行，请等待本轮结束。').waitFor()
   assert.deepEqual(reads, [])
   await rowIn(mobile, '未读回复', unread).click()
   await mobile.getByText('这条回复会恢复到原来的置顶位置').waitFor()

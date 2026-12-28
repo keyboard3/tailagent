@@ -51,17 +51,42 @@ export function releaseStore(root,base=read(join(root,'.mobidesk-revision'))){
   return {base,current,path,save,webOnly}
 }
 
+async function sharedWorkspaceReady(get){
+  const base='/api/shared/workspace'
+  const status=await get(base+'/status')
+  if(!status.ok)return false
+  const {available,scope,generation}=await status.json()
+  if(available!==true||typeof scope!=='string'||!scope.trim()||
+     typeof generation!=='string'||!generation.trim())return false
+  const list=await get(base+'/threads',generation)
+  if(!list.ok)return false
+  const {threads}=await list.json()
+  return Array.isArray(threads)&&threads.every(thread=>typeof thread?.id==='string'&&!!thread.id.trim())
+}
+
 export async function probeRelease(dir,{origin='http://127.0.0.1:4327',attempts=10}={}){
   const index=readFileSync(join(dir,'dist','index.html'),'utf8')
   const js=index.match(/src="(\/assets\/index-[\w-]+\.js)"/)?.[1]
   if(!js)return false
-  const get=path=>fetch(origin+path,{headers:{'X-Mobile-Request':'1'},redirect:'error',signal:AbortSignal.timeout(2500)})
+  // The Windows manager probes loopback before checking the private route.
+  // Keep conversation data on loopback, even during remote verification.
+  const local=['127.0.0.1','localhost','[::1]'].includes(new URL(origin).hostname)
   for(let i=0;i<attempts;i++){
     try{
+      const signal=AbortSignal.timeout(2500)
+      const get=(path,generation)=>fetch(origin+path,{
+        headers:{'X-Mobile-Request':'1',...(generation&&{'X-Owner-Generation':generation})},
+        redirect:'error',signal
+      })
       const [page,asset,status,management]=await Promise.all([get('/'),get(js),get('/api/owner/status'),get('/api/owner/maintenance')])
       if(page.ok&&asset.ok&&status.ok&&management.ok&&(await management.json()).managed===true&&(await page.text()).includes(js)&&
-        Buffer.from(await asset.arrayBuffer()).equals(readFileSync(join(dir,'dist',js)))&&
-        typeof (await status.json()).generation==='string')return true
+        Buffer.from(await asset.arrayBuffer()).equals(readFileSync(join(dir,'dist',js)))){
+        const owner=await status.json()
+        if(typeof owner.generation==='string'){
+          const shared=local&&owner.host==='Windows'&&owner.sharedWorkspace===true
+          if(!shared||await sharedWorkspaceReady(get))return true
+        }
+      }
     }catch{}
     if(i+1<attempts)await delay(500)
   }

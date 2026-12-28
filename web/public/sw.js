@@ -26,7 +26,7 @@ self.addEventListener('push', event => {
     if (!title || typeof eventId !== 'string' || !threadIdPattern.test(eventId)) return
     event.waitUntil((async () => {
       await self.registration.showNotification(title, {
-        icon: '/icon-192.png',
+        icon: '/icon-192.png?v=2',
         tag: 'inbox-' + eventId,
         data: { eventId },
       })
@@ -39,7 +39,7 @@ self.addEventListener('push', event => {
   event.waitUntil((async () => {
     // Visible notifications are required even when a tab is open.
     await self.registration.showNotification('有新回复', {
-      icon: '/icon-192.png',
+      icon: '/icon-192.png?v=2',
       tag: 'reply-' + threadId,
       data: { threadId, turnId: data.turnId, itemId: data.itemId },
     })

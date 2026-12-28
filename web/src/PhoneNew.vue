@@ -18,6 +18,7 @@ const props = defineProps<{
   store: (key: string, value: string) => void
   newId: () => string
   direct: boolean
+  shared?: boolean
   canChooseAccess?: boolean
   modelsLoading: boolean
   attachments: OwnerAttachmentDraft
@@ -26,6 +27,9 @@ const emit = defineEmits<{ open: [thread: string] }>()
 const text = ref(props.restore('new-text'))
 const pending = ref(props.restore('new-pending'))
 const useDefaultPermissions = ref(false)
+const access=ref('')
+const approval=ref('')
+const confirmFull=ref(false)
 const fullAccess = computed(() => props.direct && props.canChooseAccess && !!current.value && !useDefaultPermissions.value)
 const reviewSupported = ref(false)
 const needsReview = ref(false)
@@ -105,8 +109,13 @@ function chooseModel(value: string) {
 }
 watch([() => props.models, () => props.modelsLoading, pending], ([catalog, loadingModels, key]) => {
   if (key || loadingModels) return
+  if(props.shared&&!model.value)return
   const saved = catalog.find(m => m.id === model.value && m.efforts.length)
   if (saved) return chooseModel(saved.id)
+  if(props.shared){
+    model.value=effort.value=''
+    return
+  }
   const preferred = catalog.find(m => m.id === 'gpt-6.3-astra' && m.efforts.includes('low'))
     ?? catalog.find(m => m.id === 'gpt-6.3' && m.efforts.includes('low'))
   model.value = preferred?.id ?? ''
@@ -158,6 +167,12 @@ function handle(result: any) {
     timer = window.setTimeout(check, 1600)
   }
 }
+function recoverDraft() {
+  if (!props.shared || saving.value || !pending.value) return
+  if (!window.confirm('原请求仍可能送达。请先在电脑上核对会话列表。恢复草稿不会自动发送，重新发送可能产生重复会话。')) return
+  window.clearTimeout(timer)
+  handle({state:'rejected',message:'已恢复草稿。请先核对原请求的结果。'})
+}
 async function check() {
   window.clearTimeout(timer)
   if (!pending.value || gone || saving.value) return
@@ -170,6 +185,7 @@ async function check() {
   }
 }
 async function submit() {
+  if (access.value==='danger-full-access'&&!confirmFull.value)return
   if (locked.value || props.modelsLoading || !hasContent.value || props.attachments.state.preparing || !current.value) return
   const key = props.newId()
   pending.value = key
@@ -181,7 +197,9 @@ async function submit() {
   saving.value = true
   try {
     const result = await props.api('/threads', { clientId: key, projectKey: project.value, text: text.value,
-      ...(reviewSupported.value && needsReview.value ? { review: true } : {}),
+      ...(access.value ? {access:access.value,confirmFull:confirmFull.value} : {}),
+      ...(approval.value ? {approval:approval.value} : {}),
+      ...(!props.shared && reviewSupported.value && needsReview.value ? { review: true } : {}),
       ...(props.direct && props.canChooseAccess && fullAccess.value ? { accessMode: 'full' } : {}),
       ...(props.attachments.state.items.length ? { files: props.attachments.state.items.map(item => item.file) } : {}),
       ...(model.value ? { model: model.value, effort: effort.value } : {}) })
@@ -221,7 +239,18 @@ defineExpose({canReload:()=>!useDefaultPermissions.value&&!working.value&&!loadi
           :show-access="direct && canChooseAccess && !!current" :full-access="fullAccess"
           @model="chooseModel" @effort="effort = $event" @access="useDefaultPermissions = !$event" />
       </div>
-      <p v-if="modelsLoading" role="status">正在读取可用模型…</p>
+      <div v-if="shared" class="session-settings">
+        <label>执行权限<select v-model="access" :disabled="locked" @change="confirmFull=false">
+          <option value="">桌面默认</option><option value="read-only">只读</option>
+          <option value="workspace-write">工作区写入</option><option value="danger-full-access">完全访问</option>
+        </select></label>
+        <label>审批策略<select v-model="approval" :disabled="locked">
+          <option value="">桌面默认</option><option value="on-request">按需审批</option>
+          <option value="untrusted">非受信命令需审批</option><option value="never">不请求审批</option>
+        </select></label>
+        <label v-if="access==='danger-full-access'"><input v-model="confirmFull" type="checkbox">我确认允许该会话完全访问电脑文件和网络。</label>
+      </div>
+      <p v-if="modelsLoading"  role="status">正在读取可用模型…</p>
       <p v-if="fullAccess" class="access-risk" role="status">本次会话可访问电脑上的文件和网络，执行命令无需逐次确认。仅对可信任务开启。</p>
       <button v-if="!loading && !choices.length" class="phone-secondary" type="button" @click="load"><RefreshCw :size="15" />刷新项目</button>
     </div>
@@ -230,9 +259,10 @@ defineExpose({canReload:()=>!useDefaultPermissions.value&&!working.value&&!loadi
         <div v-if="!saving && (pending || error)" class="phone-notice" role="status">
           <p>{{ pending ? '首条消息结果待确认。' : error }}</p>
           <button v-if="pending && !saving" type="button" class="phone-secondary" @click="check">核对结果</button>
+          <button v-if="shared && pending && !saving" type="button" class="phone-secondary" @click="recoverDraft">已手动核对，恢复草稿</button>
         </div>
         <form class="phone-composer" @submit.prevent="submit">
-          <label v-if="reviewSupported" class="phone-review-option">
+          <label v-if="!shared&&reviewSupported" class="phone-review-option">
             <input v-model="needsReview" type="checkbox" :disabled="locked" />完成后验收
           </label>
           <OwnerAttachments :direct="direct" :draft="attachments" thread-id="" :disabled="locked">
@@ -242,7 +272,7 @@ defineExpose({canReload:()=>!useDefaultPermissions.value&&!working.value&&!loadi
           </OwnerAttachments>
           <div class="phone-tools">
             <button class="phone-send" type="submit" aria-label="创建并发送"
-              :disabled="locked || modelsLoading || !current || !hasContent || attachments.state.preparing">
+              :disabled="(access==='danger-full-access'&&!confirmFull) || locked || modelsLoading || !current || !hasContent || attachments.state.preparing">
               <LoaderCircle v-if="saving" class="phone-spin" :size="20" /><ArrowUp v-else :size="20" />
             </button>
           </div>

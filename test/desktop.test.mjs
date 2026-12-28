@@ -118,3 +118,21 @@ test('only the bundled shared server supplies a trusted writer PID', async () =>
   assert.equal((await inspect({ daemonExecutable: bundledCodex })).serverPid, 300);
   assert.equal((await inspect({})).serverPid, undefined);
 });
+
+test('managed service requires the unique official listener, not merely a matching path', async () => {
+  const { verifyManagedListener } = await import('../src/desktop.mjs');
+  const rows = [header, row('a100', '0', 300, socketPath, true), row('a102','0',100,'/system/private',true)];
+  const options = {
+    resolvePath: async path => {
+      assert.equal(path, socketPath);
+      return path;
+    },
+    run: async (file, args) => file.endsWith('netstat') ? rows.join('\n')
+      : args.includes('-p') ? bundledCodex + ' app-server --listen unix://' + socketPath
+      : '300 1 ' + bundledCodex
+  };
+  assert.equal(await verifyManagedListener(socketPath, 300, options), true);
+  assert.equal(await verifyManagedListener(socketPath, 301, options), false);
+  rows.push(row('a101', '0', 301, socketPath, true));
+  assert.equal(await verifyManagedListener(socketPath, 300, options), false);
+});

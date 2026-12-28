@@ -1,0 +1,229 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { createSharedWorkspace, hasPendingShared } from '../src/shared-workspace.mjs';
+
+async function fixture(t, platform) {
+  const records = await mkdtemp(join(tmpdir(), 'shared-workspace-'));
+  t.after(() => rm(records, { recursive: true, force: true }));
+  const id = randomUUID(), turnId = randomUUID(), itemId = randomUUID();
+  const account = { userId: 'user', accountId: 'account', sessionId: 'session' };
+  const shared = {
+    available: async () => true,
+    identity: async () => account,
+    epoch: randomUUID(),
+    pageReplies: async () => [{ thread: { id }, turnId, itemId }]
+  };
+  const gateway = {
+    shared,
+    list: async () => ({ threads: [{ id }, { id: randomUUID(), sharedPin: true }] }),
+    history: async () => ({
+      turns: [{ id: turnId, items: [{ images: [{ url: '/api/threads/' + id + '/images/key' }] }] }],
+      shared: { turnId, version: 'settings', active: false }
+    })
+  };
+  const request = createSharedWorkspace({ gateway, records, platform });
+  const { generation } = await request('/status', undefined, { method: 'GET' });
+  const call = (path, body) => request(path, body, { generation, method: body ? 'POST' : 'GET' });
+  return { gateway, shared, account, id, turnId, itemId, call, request, records, generation };
+}
+
+test('Windows submissions keep only uncertain delivery pending and never resend a client ID', async t => {
+  const { gateway, call, request, records, id, turnId, itemId } = await fixture(t, 'win32');
+  await call('/threads/' + id + '/read', { turnId, itemId });
+  for (const state of ['accepted', 'rejected', 'notDispatched', 'unknown']) {
+    const body = { action: 'send', clientId: randomUUID(), text: 'hello', expectedTurnId: turnId };
+    const path = '/threads/' + id;
+    let calls = 0;
+    gateway.send = async () => {
+      calls++;
+      assert.equal(request.busy(), true);
+      assert.equal(await hasPendingShared(records), true);
+      if (state === 'notDispatched') throw Object.assign(new Error(), { notDispatched: true });
+      return { state };
+    };
+    assert.equal((await call(path, body)).state, state === 'notDispatched' ? 'rejected' : state);
+    assert.equal(request.busy(), false);
+    assert.equal(await hasPendingShared(records), state === 'unknown');
+    assert.equal((await call(path, body)).state, 'unknown');
+    assert.equal(calls, 1);
+  }
+});
+
+test('Windows creation persists the receipt before clearing the pending marker', async t => {
+  const { records, shared, call, id } = await fixture(t, 'win32');
+  const body = { clientId: randomUUID(), text: 'hello' };
+  shared.create = async () => {
+    assert.equal(await hasPendingShared(records), true);
+    return { thread: { id } };
+  };
+  const accepted = { state: 'accepted', threadId: id };
+  assert.deepEqual(await call('/threads', body), accepted);
+  assert.equal(await hasPendingShared(records), false);
+  assert.deepEqual(await call('/creations/' + body.clientId), accepted);
+  shared.create = async () => { throw Error('disconnected'); };
+  assert.equal((await call('/threads', { ...body, clientId: randomUUID() })).state, 'unknown');
+  assert.equal(await hasPendingShared(records), true);
+});
+
+test('busy covers overlapping writes through final authorization and releases on errors', async t => {
+  const { request, shared, generation, id, turnId } = await fixture(t);
+  const gate = Promise.withResolvers();
+  const reached = Promise.withResolvers();
+  let checks = 0;
+  shared.action = async () => {};
+  const answer = request('/threads/' + id, { action: 'answer', expectedTurnId: turnId, turnId }, {
+    method: 'POST', generation,
+    async authorize() {
+      if (++checks === 2) {
+        reached.resolve();
+        await gate.promise;
+      }
+    }
+  });
+  assert.equal(request.busy(), true);
+  await reached.promise;
+  await assert.rejects(request('/projects', {}, { method: 'POST', generation: 'stale' }));
+  assert.equal(request.busy(), true);
+  gate.resolve();
+  await answer;
+  assert.equal(request.busy(), false);
+});
+
+test('shared reads check account and connection on both sides of a snapshot', async t => {
+  const { gateway, shared, account, call, id } = await fixture(t);
+  const page = await call('/threads/' + id);
+  assert.equal(page.settings.version, 'settings');
+  const image = page.turns[0].items[0].images[0].url.slice('/api/shared/workspace'.length);
+  gateway.image = async () => { account.userId = 'changed'; return { bytes: Buffer.from('a') }; };
+  await assert.rejects(call(image), { statusCode: 409 });
+  account.userId = 'user';
+  shared.epoch = randomUUID();
+  await assert.rejects(call('/threads'), { statusCode: 409 });
+});
+
+test('shared submission passes only explicit shared action and never retries unknown results', async t => {
+  const { gateway, call, id, turnId } = await fixture(t);
+  const body = { action: 'send', clientId: randomUUID(), text: 'hello', expectedTurnId: turnId };
+  const calls = [];
+  gateway.send = async (threadId, data, verify) => {
+    await verify();
+    calls.push([threadId, data.sharedAction]);
+    return { state: 'unknown' };
+  };
+  await Promise.all([call('/threads/' + id, body), call('/threads/' + id, body)]);
+  assert.deepEqual(calls, [[id, 'start']]);
+  await assert.rejects(call('/threads/' + id, { ...body, action: 'desktop' }), { statusCode: 404 });
+});
+
+test('shared read receipts clear only the matching visible reply', async t => {
+  const { call, id, turnId, itemId } = await fixture(t);
+  const { threads } = await call('/threads');
+  assert.equal(threads.length, 1);
+  assert.deepEqual(threads[0].unreadReply, { turnId, itemId });
+  const path = '/threads/' + id + '/read';
+  assert.equal((await call(path, { turnId, itemId: 'stale' })).cleared, false);
+  assert.equal((await call(path, { turnId, itemId })).cleared, true);
+  assert.equal((await call('/threads')).threads[0].unreadReply, undefined);
+});
+
+test('paged reply lookup reads just the latest turn regardless of age and caches per account', async t => {
+  const { createGateway } = await import('../src/gateway.mjs');
+  const id = randomUUID();
+  let account = 'first';
+  let reads = 0;
+  const transport = {
+    close() {},
+    async request(method, params) {
+      if (method === 'thread/list') return {
+        data: [{ id, ephemeral: false, source: 'vscode', archived: false }], nextCursor: null
+      };
+      assert.equal(method, 'thread/turns/list');
+      assert.equal(params.limit, 1);
+      reads++;
+      return { data: [{ id: 'old', status: 'completed', completedAt: 1,
+        items: [{ type: 'agentMessage', id: 'answer', text: account, phase: 'final_answer' }] }], nextCursor: null };
+    }
+  };
+  const gateway = createGateway({ transport, sharedAvailable: async () => true,
+    sharedGuard: async () => ({ ok: true }), identity: async () => ({ userId: account }) });
+  t.after(() => gateway.close());
+  const lookup = () => gateway.shared.pageReplies([{ id, updatedAt: 1 }]);
+  assert.equal((await lookup())[0]?.turnId, 'old');
+  await lookup();
+  assert.equal(reads, 1);
+  account = 'second';
+  await lookup();
+  assert.equal(reads, 2);
+});
+
+test('creation receipts distinguish rejected validation from uncertain delivery', async t => {
+  const { call, shared } = await fixture(t);
+  for (const state of ['rejected', 'unknown']) {
+    const clientId = randomUUID();
+    let calls = 0;
+    shared.create = async () => {
+      calls++;
+      throw Object.assign(new Error(), { notDispatched: state === 'rejected' });
+    };
+    const body = { clientId, text: 'hello' };
+    assert.equal((await call('/threads', body)).state, state);
+    assert.equal((await call('/creations/' + clientId)).state, state);
+    await call('/threads', body);
+    assert.equal(calls, 1);
+  }
+});
+
+test('shared browser tool inspection checks workspace generation and current request authorization', async t => {
+  const { shared, call, id } = await fixture(t);
+  let inspected = 0;
+  shared.browserTools = async (threadId, verify) => {
+    await verify();
+    assert.equal(threadId, id);
+    inspected++;
+    return { state: 'available', count: 1 };
+  };
+  const route = '/threads/' + id + '/browser-tools';
+  assert.equal((await call(route)).count, 1);
+  shared.epoch = randomUUID();
+  await assert.rejects(call(route), {statusCode:409});
+  assert.equal(inspected, 1);
+});
+
+test('Mac no longer offers review actions and cannot send stale review feedback', async t => {
+  const {call, gateway, id, turnId} = await fixture(t);
+  let sends=0;
+  gateway.send=async()=>{ sends++; return {state:'accepted'}; };
+  const path='/threads/'+id;
+  assert.equal((await call('/threads')).threads[0].reviewPending, undefined);
+  assert.equal((await call(path)).review, undefined);
+  await assert.rejects(call(path,{action:'review',decision:'accept',expectedTurnId:turnId}));
+  const feedback=await call(path,{action:'send',text:'feedback',clientId:randomUUID(),reviewOf:turnId,expectedTurnId:turnId});
+  assert.equal(feedback.state,'rejected');
+  assert.equal(sends,0);
+});
+
+test('editing requires explicit replacement confirmation and consumes the request once',async t=>{
+  const {gateway,call,id,turnId}=await fixture(t);
+  const body={action:'edit',text:'replacement',expectedTurnId:turnId,editItemId:'u',clientId:randomUUID()};
+  const path='/threads/'+id;
+  let writes=0;
+  gateway.send=async(threadId,data,verify)=>{
+    await verify();
+    assert.equal(threadId,id);
+    assert.equal(data.sharedAction,'edit');
+    assert.equal(data.editItemId,'u');
+    assert.equal(data.expectedTurnId,turnId);
+    writes++;
+    return {state:'accepted'};
+  };
+  assert.equal((await call(path,body)).state,'rejected');
+  assert.equal(writes,0);
+  const confirmed={...body,clientId:randomUUID(),confirmReplace:true};
+  assert.equal((await call(path,confirmed)).state,'accepted');
+  assert.equal((await call(path,confirmed)).state,'unknown');
+  assert.equal(writes,1);
+});

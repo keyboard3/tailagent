@@ -1,0 +1,300 @@
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile, access, readdir, unlink } from 'node:fs/promises';
+import { join } from 'node:path';
+import { validateFiles } from './uploads.mjs';
+
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('base64url');
+const rejected = { state: 'rejected', message: '未创建会话，请重新确认项目和设置。' };
+const unknown = { state: 'unknown', message: '操作结果待核对，请刷新会话。' };
+const pendingPrefix = 'shared-pending-';
+
+export async function hasPendingShared(records) {
+  try {
+    return (await readdir(records)).some(name => name.startsWith(pendingPrefix));
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+function requireState(value, message, statusCode = 409) {
+  if (!value) throw Object.assign(new Error(message), { statusCode, publicMessage: message });
+}
+
+function requestView({ key, questions, title, detail, canAccept, desktopOnly, cancelOnly }) {
+  return {
+    id: key, kind: questions ? 'question' : 'approval', title, detail: detail ?? '',
+    canAccept: !desktopOnly && canAccept, desktopOnly, cancelOnly,
+    questions: questions?.map(q => ({
+      id: q.id, question: q.question, other: q.isOther, options: q.options
+    }))
+  };
+}
+
+export function createSharedWorkspace({ gateway, records, platform = process.platform }) {
+  const shared = gateway.shared;
+  let writes = 0;
+  async function status() {
+    const unavailable = { host: platform === 'win32' ? 'Windows' : 'Mac', available: false, canChooseAccess: false };
+    try {
+      if (!await shared.available()) return unavailable;
+      const account = await shared.identity();
+      const scope = digest([account.userId, account.accountId]);
+      return {
+        ...unavailable, available: true, scope,
+        generation: digest([scope, account.sessionId, shared.epoch])
+      };
+    } catch {
+      return unavailable;
+    }
+  }
+
+  async function detail(id, cursor, generation, verify) {
+    const page = await gateway.history(id, cursor, { currentOnly: true, verify });
+    const { shared: state, turns, nextCursor, settings, approvals } = page;
+    const requests = approvals
+      ? (await shared.action(id, { action: 'pending', turnId: approvals.turnId })).requests.map(requestView)
+      : [];
+    for (const turn of turns) {
+      for (const item of turn.items) {
+        for (const image of item.images ?? []) {
+          image.url = '/api/shared/workspace' + image.url.slice('/api'.length) + '?generation=' + generation;
+        }
+      }
+    }
+    return {
+      turns, nextCursor, requests,
+      activeId: state?.active ? state.turnId : approvals?.turnId ?? null,
+      blocked: state ? '' : page.reason || '暂时无法确认共享会话可写。',
+      fullAccess: state?.access === 'danger-full-access',
+      settings: { ...settings, version: state?.version, access: state?.access, approval: state?.approval }
+    };
+  }
+
+  async function transcript(id, verify) {
+    const turns = [];
+    const cursors = new Set();
+    const seen = new Set();
+    let cursor;
+    let bytes = 0;
+    do {
+      requireState(!cursors.has(cursor) && cursors.size < 500, '无法完整读取会话。');
+      cursors.add(cursor);
+      await verify();
+      const page = await gateway.history(id, cursor, { currentOnly: true, verify });
+      for (const turn of page.turns.toReversed()) {
+        if (seen.has(turn.id)) continue;
+        seen.add(turn.id);
+        const items = turn.items.filter(item => item.kind === 'user' || item.kind === 'answer');
+        bytes += Buffer.byteLength(JSON.stringify(items));
+        requireState(bytes <= 16 * 1024 * 1024, '会话超过 16 MB，无法完整复制。');
+        turns.push({ id: turn.id, items });
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    return { turns: turns.reverse(), complete: true };
+  }
+
+  function readPath(scope, id, reply) {
+    return join(records, digest(['read', scope, id, reply.turnId, reply.itemId]));
+  }
+
+  async function markUnread(scope, threads) {
+    const replies = await shared.pageReplies(threads);
+    const latest = new Map(replies.map(reply => [reply.thread.id, reply]));
+    await Promise.all(threads.map(async thread => {
+      const reply = latest.get(thread.id);
+      if (!reply) return;
+      try {
+        await access(readPath(scope, thread.id, reply));
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        thread.unreadReply = { turnId: reply.turnId, itemId: reply.itemId };
+      }
+    }));
+  }
+
+  async function markRead(scope, id, body, verify) {
+    const replies = await shared.pageReplies([{ id }]);
+    const reply = replies.find(row => row.thread.id === id &&
+      row.turnId === body?.turnId && row.itemId === body?.itemId);
+    if (!reply) return { cleared: false };
+    await verify();
+    await mkdir(records, { recursive: true, mode: 0o700 });
+    await writeFile(readPath(scope, id, reply), '', { flag: 'wx', mode: 0o600, flush: true }).catch(error => {
+      if (error.code !== 'EEXIST') throw error;
+    });
+    return { cleared: true };
+  }
+
+  async function submit(id, body, scope, verify) {
+    requireState(body && typeof body === 'object' && !Array.isArray(body), '无效操作。', 400);
+    const { clientId, text, files, expectedTurnId, action } = body;
+    requireState(typeof clientId === 'string' && uuid.test(clientId), '无效请求标识。', 400);
+    const key = digest([scope, clientId]);
+    const receipt = join(records, key);
+    await mkdir(records, { recursive: true, mode: 0o700 });
+    try {
+      await writeFile(receipt, '', { flag: 'wx', mode: 0o600, flush: true });
+    } catch (error) {
+      if (error.code === 'EEXIST') return unknown;
+      throw error;
+    }
+    try {
+      if (action === 'edit') requireState(id && body.confirmReplace === true && files === undefined &&
+        typeof body.editItemId === 'string' && !!body.editItemId, '请确认替换最后一轮纯文本消息。', 400);
+      requireState(!body.desktop && !body.accessMode && !body.review && !body.reviewOf, '此操作暂不可用。', 400);
+      requireState(typeof text === 'string' && (text.trim() || files?.length), '请填写消息或添加附件。', 400);
+      if (files !== undefined) validateFiles(files);
+    } catch (error) {
+      if (id) return { state: 'rejected', message: error.message };
+      await writeFile(receipt, 'rejected', { flush: true });
+      return rejected;
+    }
+    const pending = platform === 'win32' ? join(records, pendingPrefix + key) : null;
+    if (pending) {
+      try {
+        await writeFile(pending, '', { flag: 'wx', mode: 0o600, flush: true });
+      } catch (error) {
+        if (error.code === 'EEXIST') return unknown;
+        throw error;
+      }
+    }
+    let outcome;
+    try {
+      if (id) {
+        outcome = await gateway.send(id, {
+          text, files, clientId, expectedTurnId, ...(action === 'edit' ? {sharedAction:'edit', editItemId:body.editItemId}
+            : {sharedAction:action === 'send' ? 'start' : 'steer'})
+        }, verify);
+      } else {
+        const { thread } = await shared.create({
+          clientId, text, files, projectKey: body.projectKey, model: body.model, effort: body.effort,
+          access: body.access, approval: body.approval, confirmFull: body.confirmFull
+        }, verify);
+        const threadId = thread?.id;
+        if (typeof threadId !== 'string' || !uuid.test(threadId)) return unknown;
+        outcome = { state: 'accepted', threadId };
+      }
+    } catch (error) {
+      if (error?.notDispatched !== true) return unknown;
+      outcome = id ? { state: 'rejected', message: error.message } : rejected;
+    }
+    if (outcome?.state !== 'accepted' && outcome?.state !== 'rejected') {
+      return outcome?.state === 'unknown' ? outcome : unknown;
+    }
+    try {
+      if (!id) await writeFile(receipt, outcome.threadId ?? 'rejected', { flush: true });
+      if (pending) await unlink(pending);
+    } catch {
+      return unknown;
+    }
+    return outcome;
+  }
+
+  async function dispatch(path, query, method, body, session, verify) {
+    const { scope, generation } = session;
+    const cursor = query.get('cursor') || undefined;
+    if (method === 'GET') {
+      if (path === '/models') return gateway.models();
+      if (path === '/account') return shared.account(verify);
+      if (path === '/projects') {
+        const { projects } = await shared.options();
+        return { projects: projects.filter(p => !p.temporary), temporary: projects.find(p => p.temporary),
+          manage: true };
+      }
+      if (path === '/threads') {
+        const page = await gateway.list(cursor);
+        const threads = page.threads.filter(t => !t.sharedPin);
+        await markUnread(scope, threads);
+        return { threads, nextCursor: page.nextCursor };
+      }
+      const creation = path.match(/^\/creations\/([\w-]+)$/);
+      if (creation && uuid.test(creation[1])) {
+        const receipt = join(records, digest([scope, creation[1]]));
+        const threadId = await readFile(receipt, 'utf8').catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+        if (threadId === 'rejected') return rejected;
+        if (threadId && uuid.test(threadId)) return { state: 'accepted', threadId };
+        return unknown;
+      }
+    }
+    if (method === 'POST' && path === '/projects') return shared.manageProject(body, verify);
+    if (method === 'POST' && path === '/threads') return submit(null, body, scope, verify);
+    const extra = path.match(/^\/threads\/([\w-]+)\/(transcript|read|browser-tools)$/);
+    if (extra && uuid.test(extra[1])) {
+      if (method === 'GET' && extra[2] === 'browser-tools') return shared.browserTools(extra[1], verify);
+      if (method === 'GET' && extra[2] === 'transcript') return transcript(extra[1], verify);
+      if (method === 'POST' && extra[2] === 'read') return markRead(scope, extra[1], body, verify);
+    }
+    const match = path.match(/^\/threads\/([\w-]+)(?:\/images\/([\w-]+))?$/);
+    requireState(match && uuid.test(match[1]), '共享操作暂不可用。', 404);
+    const [, id, image] = match;
+    if (method === 'GET') {
+      if (image) {
+        requireState(query.get('generation') === generation, '图片已失效。');
+        return gateway.image(id, image, { currentOnly: true });
+      }
+      const result = await detail(id, cursor, generation, verify);
+      if (!cursor) {
+        const thread = { id };
+        await markUnread(scope, [thread]);
+        result.unreadReply = thread.unreadReply;
+      }
+      return result;
+    }
+    requireState(method === 'POST' && !image && body && typeof body === 'object', '无效操作。', 400);
+    const { action, expectedTurnId: turnId } = body;
+    if (action === 'rename') return gateway.rename(id, body.name, verify);
+    if (action === 'pin') return gateway.pin(id, body.pinned, verify);
+    requireState(typeof turnId === 'string' && uuid.test(turnId), '当前轮次已变化，请刷新会话。');
+    if (action === 'send' || action === 'steer' || action === 'edit') return submit(id, body, scope, verify);
+    if (action === 'interrupt') return gateway.interrupt(id, turnId, verify);
+    if (action === 'settings') requireState(body.version, '会话尚未加载设置，请在桌面打开后刷新。');
+    if (action === 'settings') return shared.action(id, { ...body, action: 'update', turnId }, verify);
+    if (action === 'answer') {
+      requireState(body.turnId === turnId && !body.forSession, '请在桌面核对请求。');
+      await shared.action(id, {
+        action, turnId, key: body.requestId, accept: body.accept, answers: body.answers
+      }, verify);
+      return { state: 'accepted' };
+    }
+    requireState(false, '共享操作暂不可用。', 404);
+  }
+
+  async function handle(route, body, ctx) {
+    const { pathname, searchParams } = new URL(route, 'http://localhost');
+    const session = await status();
+    if (ctx.method === 'GET' && pathname === '/status') return session;
+    const generation = pathname.includes('/images/') ? searchParams.get('generation') : ctx.generation;
+    const verify = async () => {
+      await ctx.authorize?.();
+      const current = await status();
+      requireState(current.available && current.generation === generation, '共享连接或账号已变化，请重新打开工作区。');
+    };
+    try {
+      requireState(session.available && session.generation === generation, '共享连接或账号已变化，请重新打开工作区。');
+      await ctx.authorize?.();
+    } catch (error) {
+      if (ctx.method === 'POST' && pathname === '/threads') error.notDispatched = true;
+      throw error;
+    }
+    const result = await dispatch(pathname, searchParams, ctx.method, body, session, verify);
+    await verify();
+    return result;
+  }
+
+  async function request(route, body, ctx) {
+    if (ctx.method !== 'POST') return handle(route, body, ctx);
+    writes++;
+    try {
+      return await handle(route, body, ctx);
+    } finally {
+      writes--;
+    }
+  }
+  request.busy = () => writes > 0;
+  return request;
+}

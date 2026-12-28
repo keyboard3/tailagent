@@ -188,3 +188,19 @@ export async function inspectDesktop(socketPath, {
     return { mode: 'unknown', reason: '无法读取或核对 macOS 进程及套接字状态。' };
   }
 }
+
+export async function verifyManagedListener(socketPath, pid, { run = runCommand, resolvePath = realpath } = {}) {
+  const target = await resolvePath(socketPath);
+  const sockets = parseSockets(await run('/usr/sbin/netstat', ['-anv', '-f', 'unix']));
+  const listeners = [];
+  for (const socket of sockets.values()) {
+    // netstat exposes the bound address. Do not resolve unrelated system sockets.
+    if (socket?.listening && (socket.path === target || socket.path === socketPath)) listeners.push(socket);
+  }
+  if (listeners.length !== 1 || listeners[0].pid !== String(pid)) return false;
+  const processes = parseProcesses(await run('/bin/ps', ['-ww', '-axo', 'pid=,ppid=,comm=']));
+  const server = processes.get(String(pid));
+  if (server?.executable !== bundledCodex || server.parent !== '1') return false;
+  const command = await run('/bin/ps', ['-ww', '-p', String(pid), '-o', 'command=']);
+  return command.trim() === bundledCodex + ' app-server --listen unix://' + socketPath;
+}

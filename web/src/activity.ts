@@ -37,10 +37,10 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
     if(id)forgetDevice(id)
     publish()
   }
-  async function get(path:string,generation?:string){
+  async function get(path:string,generation?:string,root='/api/owner'){
     const headers:Record<string,string>={'X-Mobile-Request':'1'}
     if(generation)headers['X-Owner-Generation']=generation
-    const res=await fetch('/api/owner'+path,{headers,cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000)})
+    const res=await fetch(root+path,{headers,cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000)})
     if(!res.ok)throw Error('unavailable')
     return res.json()
   }
@@ -76,8 +76,9 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
         if(n!==version)return
         if(!s.generation||s.changing||!['phone','desktop'].includes(s.mode)||
           (peer?(!s.delegated||s.role!==peer.role):(!(s.trusted||s.local)||s.delegated)))throw Error('scope')
-        const desktop=!peer&&s.mode==='desktop'
-        const codex=desktop||peer||s.mode==='phone'&&(s.workspace||s.paired)
+        const shared=!peer&&s.sharedWorkspace===true
+        const desktop=!peer&&!shared&&s.mode==='desktop'
+        const codex=shared||desktop||peer||s.mode==='phone'&&(s.workspace||s.paired)
         const external=s.platforms&&s.platformOverview&&(!peer||s.role==='control')
         if(peer&&s.role==='read')notes.add(host+' 只读 · 仅 Codex')
         if(peer&&!s.platformOverview)notes.add(host+' 更新后可同步更多进度')
@@ -85,16 +86,18 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
           const key=device+'/'+platform
           if(platform==='codex'?!codex:!external){sources.delete(key);publish();return}
           try{
+            const workspace=shared&&platform==='codex'?await get('/status',undefined,'/api/shared/workspace'):undefined
+            if(workspace&&!workspace.available)throw Error('unavailable')
             const data=await (platform==='codex'&&desktop?desktopList(s.generation):
-              get(base+(platform==='codex'?'/threads':'/platforms/'+platform),s.generation))
+              get(base+(platform==='codex'?'/threads':'/platforms/'+platform),workspace?.generation||s.generation,workspace?'/api/shared/workspace':undefined))
             if(n!==version)return
-            const scope=platform==='codex'&&!desktop?(s.scope||s.generation):data.scope
+            const scope=platform==='codex'&&!desktop?(workspace?.scope||s.scope||s.generation):data.scope
             const list:SourceRow[]=platform==='codex'?data.threads:data.rows
             if(!scope||!Array.isArray(list)||peer&&Number(peer.until)<=Date.now())throw Error('expired')
             if(data.attentionUnavailable===true||list.some(r=>!r.sharedPin&&r.attentionUnknown))
               notes.add(host+' 部分待办状态未知')
             const previous=new Map(sources.get(key)?.map(r=>[rowKey(r),r]))
-            const canReview=s.mode==='phone'&&platform==='codex'&&s.role!=='read'&&(!peer||s.role==='control')
+            const canReview=!shared&&s.mode==='phone'&&platform==='codex'&&s.role!=='read'&&(!peer||s.role==='control')
             const next=list.filter(r=>r.id&&!r.sharedPin).map(r=>{
               const {attentionTarget,attentionAccess,reviewPending,...summary}=r
               const row:ActivityRow={...summary,platform,device,host,scope:device?device+':'+scope:scope,
@@ -102,10 +105,10 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
                 attention:attentionFor(platform,r.attention),request:undefined,access:undefined}
               if(row.attention){
                 if(peer?.role==='read')row.access='仅查看'
-                else if(s.mode==='desktop'||platform==='hermes')row.access='需在电脑处理'
+                else if(desktop||platform==='hermes')row.access='需在电脑处理'
                 else if(attentionAccess&&attentionAccess!=='origin')row.access='仅查看'
                 else if(typeof attentionTarget==='string'&&/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(attentionTarget)){
-                  row.request={id:r.id,requestId:attentionTarget,scope:row.scope,generation:s.generation}
+                  row.request={id:r.id,requestId:attentionTarget,scope:row.scope,generation:workspace?.generation||s.generation}
                   row.access=attentionAccess==='origin'?'仅发起浏览器可批准':'手机可处理'
                 }else row.access='打开会话核对'
               }

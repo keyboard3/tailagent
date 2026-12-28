@@ -34,7 +34,7 @@ async function readBody(req, limit) {
   return Buffer.concat(chunks,size);
 }
 
-async function parseUpload(body, contentType, ownerPath) {
+async function parseUpload(body, contentType, ownerPath, shared=false) {
   if(ownerPath?.startsWith('/api/owner/platforms/'))return parsePlatformUpload(body,contentType);
   let form;
   try { form=await new Response(body,{headers:{'Content-Type':contentType}}).formData(); }
@@ -50,6 +50,7 @@ async function parseUpload(body, contentType, ownerPath) {
     const creating=ownerPath==='/api/owner/threads';
     const allowed=creating?['clientId','text','projectKey','model','effort','accessMode','review']:
       ['clientId','text','action','turnId','expectedTurnId','review'];
+    if (shared && creating) allowed.push('access','approval','confirmFull');
     if(Object.keys(data).some(key=>!allowed.includes(key))||
         (data.review!==undefined&&(data.review!==true||(!creating&&data.action!=='send')))||
         (!creating&&!['send','steer'].includes(data.action)))return;
@@ -71,6 +72,8 @@ function json(res, status, body) {
 
 export function mobileServer(gateway, {
   owner,
+  workspace,
+  startup,
   identifyOwner,
   connectionOptions,
   deviceOptions,
@@ -82,7 +85,7 @@ export function mobileServer(gateway, {
     throw new Error('无效的 Tailscale 主机名或端口');
   if (diagnostics && (gateway || push || tailnetHost)) throw new Error('诊断模式仅限本机，不能接入业务服务。');
   if (windows && diagnostics) throw new Error('Windows 不支持此诊断模式。');
-  const windowsEvents=windows && createWindowsStreams();
+  const windowsEvents=windows && !workspace && createWindowsStreams();
   const identify=identifyOwner??createServeIdentity(tailnetHost);
   const devices=owner&&tailnetHost&&createDevices({owner,windows,host:tailnetHost,...deviceOptions});
   const subscribe = !windows && !diagnostics && createHistoryStreams(gateway,interval);
@@ -228,7 +231,7 @@ export function mobileServer(gateway, {
       let api=gateway;
       let scope;
       let streamOptions;
-      if (windows) {
+      if (windows && !workspace) {
         if (!push && (path==='/sw.js' || pushRoute)) return fail(403,'通知服务暂不可用。');
         if (!pushRoute && path.startsWith('/api/')) {
           const reading=req.method==='GET';
@@ -261,7 +264,13 @@ export function mobileServer(gateway, {
             (req.method==='POST' && (h.origin!==origin || h['x-mobile-request']!=='1' ||
             h['content-type']?.split(';')[0]!=='application/json'))) return fail(403,'请直接访问本站通知设置。');
         let channel
-        if(webPush){
+        if(workspace){
+          const desktopScope=h['x-mobile-scope']
+          if(webPush || h['x-mobile-request']!=='1' || !desktopScope ||
+              (remote && !(await identify(req,true))) || desktopScope!==await push.sharedScope())
+            return fail(403,'请刷新页面并重新核对当前账号。')
+          channel={desktopScope}
+        }else if(webPush){
           if(!owner?.pushScope)return fail(403,'请先核对主控状态。')
           const principal=remote?await identify(req,true):undefined
           channel={ownerScope:await owner.pushScope({local,principal,generation:h['x-owner-generation']})}
@@ -285,12 +294,64 @@ export function mobileServer(gateway, {
           return fail([400,403,409,429].includes(error.statusCode)?error.statusCode:503,'通知设置未能保存。');
         }
       }
-      if (!windows && gateway?.shared && path.startsWith('/api/shared/')) {
+      if ((!windows || workspace) && gateway?.shared && path.startsWith('/api/shared/')) {
         const target=path.slice('/api/shared/'.length);
-        if (h['x-mobile-request']!=='1' || h['x-mobidesk-link']!==undefined)
+        const picture=workspace && req.method==='GET' &&
+          /^workspace\/threads\/[0-9a-f-]{36}\/images\/[\w-]{32}$/.test(target) &&
+          /^[\w-]{43}$/.test(searchParams.get('generation')??'');
+        if ((!picture && h['x-mobile-request']!=='1') || h['x-mobidesk-link']!==undefined)
           return fail(403,'请直连共享服务。');
+        const principal=workspace && remote ? await identify(req,req.method==='POST') : undefined;
+        if (workspace && remote && !principal?.key)
+          return fail(403,'请使用同账号的直连设备。');
         if (req.method==='GET' && target==='status')
-          return json(res,200,{available:await gateway.shared.available()});
+          return json(res,200,{available:await gateway.shared.available(),startup:startup?.status()});
+        if (workspace && target.startsWith('workspace/')) {
+          const route=path.slice('/api/shared/workspace'.length);
+          const post=req.method==='POST';
+          if (!post && req.method!=='GET') return fail(405,'操作不可用。');
+          const authorize=async()=>{
+            if (res.destroyed || (remote && !await principal.recheck()))
+              throw Object.assign(new Error('设备授权已变化。'),{statusCode:403});
+          };
+          let input;
+          if (post) {
+            ownerMultipart=true;
+            const type=h['content-type']?.split(';')[0];
+            const multipart=type==='multipart/form-data' && /^\/threads(?:\/[0-9a-f-]{36})?$/.test(route);
+            if (h.origin!==origin || (!multipart && type!=='application/json'))
+              return fail(403,'请使用本站工作区。');
+            if (multipart) {
+              if (uploading>=uploadConcurrency) return fail(429,'附件上传繁忙，请稍后重试。');
+              uploading++;
+              uploadSlot=true;
+            }
+            const bytes=await readBody(req,multipart?uploadBodyLimit:420000);
+            if (!bytes) return fail(413,'请求过大。');
+            if (multipart) input=await parseUpload(bytes,h['content-type'],'/api/owner'+route,true);
+            else try { input=JSON.parse(bytes.toString()); } catch { return fail(400,'请求格式错误。'); }
+            if (!input || typeof input!=='object' || Array.isArray(input) || (!multipart && Object.hasOwn(input,'files')))
+              return fail(400,'无效操作。');
+            await authorize();
+          }
+          const query=new URL(req.url,origin).search;
+          ownerMultipart=false;
+          const result=await workspace(route+query,input,{
+            authorize,
+            method:req.method,generation:h['x-owner-generation']??searchParams.get('generation'),
+            stream:!post && route.endsWith('/live')?res:undefined
+          }).catch(error=>{
+            if (error.notDispatched) ownerMultipart=true;
+            throw error;
+          });
+          if (res.headersSent || res.destroyed) return;
+          if (!post && Buffer.isBuffer(result?.bytes)) {
+            res.writeHead(200,{'Content-Type':result.mime,'Content-Length':result.bytes.length});
+            return res.end(result.bytes);
+          }
+          return json(res,200,result);
+        }
+        if (workspace) return fail(410,'请刷新页面并使用共享工作区。');
         if (req.method!=='POST' || h.origin!==origin || h['content-type']?.split(';')[0]!=='application/json')
           return fail(403,'请使用本站共享面板。');
         const bytes=await readBody(req,65536);
@@ -314,6 +375,8 @@ export function mobileServer(gateway, {
           return fail(400,'无效会话或轮次。');
         return json(res,200,await gateway.shared.action(target,input));
       }
+      if (workspace && path.startsWith('/api/'))
+        return fail(410,'请刷新页面并使用共享工作区。');
       const cursor=searchParams.get('cursor') || undefined;
       if (cursor?.length > 4096) return fail(400,'无效分页参数。');
       if (req.method === 'GET') {

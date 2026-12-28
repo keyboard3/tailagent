@@ -78,7 +78,7 @@ export async function readHistoryPolicy(file=localPath('web-history.json')){
   return true
 }
 
-export function createOwnerMode({host=createOwnerHost(),gateway,recovery,currentAccountOnly=false,makeClient=createOwnerClient,
+export function createOwnerMode({sharedWorkspace=false,host=createOwnerHost(),gateway,recovery,currentAccountOnly=false,makeClient=createOwnerClient,
     verify=identity,makeSession=createOwnerSession,now=Date.now,env=userEnv(),cwd=homedir(),handoff={},
     receipts=checkReceipts,releaseReadiness={},platforms=createPlatforms()}={}){
   let mode='desktop',generation=randomUUID(),session,client,scope='',ticket,bound
@@ -105,7 +105,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,current
     const visible=mine||local||trusted
     const auto=mode==='waiting'&&!!job
     const shared=workspace(ctx)
-    return {mode,generation,local,paired:mine,claimed:mine&&(localClaim||!!principalKey),platformOverview:true,
+    return {mode,generation,local,...(sharedWorkspace&&{sharedWorkspace:true}),paired:mine,claimed:mine&&(localClaim||!!principalKey),platformOverview:true,
       ...(mode==='phone'&&visible&&{currentAccountOnly:session?.currentAccountOnly!==false}),
       workspace:shared,trusted,canChooseAccess:shared,...(shared&&threadDesktop&&{threadDesktop:true}),
       ...(restoring&&{restoring:true}),
@@ -412,6 +412,8 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,current
       }
       finally{activeCalls--}
     }
+    // Also applies to delegated device calls, which bypass the HTTP router.
+    if(sharedWorkspace)throw problem('Codex 已改用共享工作区，请刷新页面。',410)
     if(['/claim','/unpair','/take','/recheck','/cancel','/release'].includes(path)){
       check(data&&typeof data==='object','请求缺少交接信息。',400)
       return transition(path,data,ctx)

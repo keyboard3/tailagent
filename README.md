@@ -12,14 +12,14 @@ Self-host TailAgent on Windows or macOS and connect your phone’s browser over 
 | :---: | :---: | :---: |
 | <img src="docs/assets/phone-inbox.png" width="280" alt="Inbox with a question about recipe search, an installation approval and a dark mode change awaiting review"> | <img src="docs/assets/phone-question.png" width="280" alt="Codex asks whether searching for tomato should match ingredients as well as recipe names"> | <img src="docs/assets/phone-review.png" width="280" alt="Two changed files and three passing checks, with buttons to request changes or accept the work"> |
 
-*Screenshots use simulated Codex conversations under Web control. TailAgent is an unofficial, self-hosted beta for one person. The interface is in Simplified Chinese. The project is independent of OpenAI.*
+*Screenshots show simulated conversations from the legacy Web control mode. TailAgent is an unofficial, self-hosted beta for one person. The interface is in Simplified Chinese. The project is independent of OpenAI.*
 
 ## Follow a task from your phone
 
-1. **Take control.** Select **接管电脑** in the sidebar. TailAgent checks that tasks are idle and requests a normal desktop shutdown. Web control starts only after the app exits and session write locks clear. Under Web control you can start threads, choose a model, steer a run or interrupt it. [How handoff works](docs/guide.md#codex-handoff)
+1. **Open a conversation.** On Windows and Mac, open or create a thread once Desktop and Relay share the same App Server.
 2. **Respond to requests.** Tap the bottom-left button to open **会话与进度** (inbox). Questions and approvals from authorized hosts come first. Tap a request marked **手机可处理** to open it without submitting a response. [Notifications](docs/guide.md#windows-and-mac-notifications) are optional.
-3. **Review the result.** Select **完成后验收** when sending a task. Once it finishes successfully, open **待验收** to inspect the final reply, recorded edits and available checks. Choose **确认完成** to accept or **退回修改** to send feedback. Reading the reply leaves the decision pending. [Review limits](docs/guide.md#review-results)
-4. **Return to your desk.** When work finishes, select **全部交还电脑** and confirm to end Web control for all browsers. If the desktop app is not running, TailAgent tries to reopen it. Start it manually if that fails. On Windows you can also [hand back a single thread](docs/guide.md#hand-one-thread-back-to-windows).
+3. **Review the result.** Open the thread from **未读回复** (unread replies). To inspect the process, choose **更多操作 → 查看执行过程**. Send feedback in the same thread.
+4. **Return to your desk.** Continue in Desktop without transferring control. The shared workspace has no separate acceptance step.
 
 ## Quick start
 
@@ -47,11 +47,13 @@ npm.cmd run build
 npm.cmd run doctor
 ```
 
-Once the desktop connects and port 10443 is free, run `npm.cmd start -- --tailscale`. The private route closes when the process exits. For local use or troubleshooting, run `npm.cmd start` instead. Next, [connect your phone](#connect-a-phone).
+Use your existing [interactive login task](WINDOWS.md#windows-管理器与系统更新) if installed. For a first manual launch, run `node src/main.mjs --windows-shared-login` in the same interactive session. For phone access, append `--tailscale` if port 10443 is free. The private route closes when the manual process exits.
+
+**If Codex is running independently, the launcher waits for idle tasks, requests a normal quit and reopens the app with the shared connection.** Save work in other windows first. Once connected, [connect your phone](#connect-a-phone).
 
 ### macOS
 
-Use Node.js 20.19+ and npm. Open `/Applications/ChatGPT.app` as usual with its local Codex daemon running under the same user. Other installation paths and standalone apps are unverified.
+Use Node.js 22.22+ and npm. Open `/Applications/ChatGPT.app` as usual with its local Codex daemon running under the same user. Other installation paths and standalone apps are unverified.
 
 ```sh
 npm ci --ignore-scripts
@@ -59,15 +61,15 @@ npm run build
 npm run doctor
 ```
 
-When Desktop and Relay share the bundled App Server (`shared`), eligible threads for the current account support sending, steering and stopping the current turn without a takeover. Writes require a verified server and writer lock check. In independent mode, write access is checked per thread. If the daemon is unavailable, check the desktop app and keep existing write locks intact. For local use, run `npm start`.
+The Mac workspace requires Desktop and Relay to share the bundled App Server. Writes pause when the connection or writer lock cannot be verified. With an existing shared connection, run `npm start`. Manual Relay startup leaves Desktop running. Re-enable notifications for the current account if your previous subscription was machine-only.
 
 On a local or verified same-account direct connection, create shared chats from the sidebar. While a chat is idle, select the model below the composer to change the model, reasoning effort, sandbox or approval policy. Unchanged settings follow Desktop. Full access requires explicit confirmation. Review commands, file changes and turn-scoped permissions in the browser. Handle secret inputs and incomplete requests in Desktop.
 
 **Optional shared startup at macOS login**
 
-After building, run `npm run shared:install` from a stable installation directory as the current user without sudo. At the next graphical login, launchd starts the bundled app-server, sets `CODEX_APP_SERVER_WS_URL` for the login session, opens Desktop and verifies its connection before starting Relay. A health job checks the connection every minute. The installer preserves existing Relay environment settings and accepts `MOBILE_TAILNET_HOST` as shown below. It does not configure Tailscale or SSH forwarding.
+After building, run `npm run shared:install` as the current user from a stable installation directory. At the next graphical login, the official server and Relay start first. **If ChatGPT.app is running independently, the launcher waits for idle tasks, requests a normal quit of the entire app and reopens it with the shared connection. Other windows may close.** An existing verified connection is reused. Set `MOBILE_TAILNET_HOST` and `MOBILE_RELAY_PORT` during installation as needed. The default port is 4327. Match your existing proxy port. The installer leaves Tailscale routes untouched.
 
-- For a fresh install with no existing jobs loaded, quit Desktop and any manual Relay, then run `npm run shared:start` to start immediately. If an independent Desktop started first, quit it normally and the waiting job will reopen it.
+- For a fresh installation with no existing jobs loaded, stop any manual Relay and run `npm run shared:start` to run this startup sequence immediately.
 - `npm run shared:status` reports installation and live connection separately. Look for `shared`. Logs and backups live in `~/Library/Application Support/TailAgent/shared/`.
 - Reinstall after moving the checkout or changing Node paths. Run `npm run shared:uninstall` to restore prior login jobs. Installation and removal leave running sessions alone and take effect on logout and login. Keep the directory until logout.
 
@@ -94,12 +96,11 @@ On Mac, the route persists after the web app exits. Run `tailscale serve --https
 
 ## Supported assistants
 
-| Assistant and mode | Conversations | Questions and approvals | Task review |
-| --- | --- | --- | :---: |
-| Codex · Web control | Start, resume, steer, interrupt and inspect edits | Respond to supported requests on your phone | Yes |
-| Codex · Desktop control | Read saved history and queue messages when allowed | See waits reported by the desktop and respond there | — |
-| Hermes (experimental) | Resume, load history and see tool summaries through the desktop gateway, with ACP fallback | When the gateway reports a wait, respond in Hermes | — |
-| DeepSeek Harness (experimental) | Browse by project and resume via ACP. History previews depend on local logs and runtime support. | No pending requests inferred from ACP | — |
+| Assistant and mode | Conversations | Questions and approvals |
+| --- | --- | --- |
+| Codex · Shared workspace | Start, resume, steer, interrupt and inspect execution steps | Respond to supported requests on your phone |
+| Hermes (experimental) | Resume, load history and see tool summaries through the desktop gateway, with ACP fallback | When the gateway reports a wait, respond in Hermes |
+| DeepSeek Harness (experimental) | Browse by project and resume via ACP. History previews depend on local logs and runtime support. | No pending requests inferred from ACP |
 
 Switching assistants leaves running tasks active. Each assistant uses its own local permissions and billing settings. [Assistant setup and limits](docs/guide.md#local-assistants-experimental)
 
@@ -107,18 +108,18 @@ Switching assistants leaves running tasks active. Each assistant uses its own lo
 
 - [Reading and copying](docs/guide.md#mobile-reading) · [Images and documents](docs/guide.md#images-and-documents) · [Projects and change previews](docs/guide.md#projects-and-change-previews)
 - [Device switching](docs/guide.md#device-switching-experimental) (experimental). Use any Mac or Windows PC to browse another device. Control requires a separate grant.
-- [Mac verification](docs/collaboration.md) (experimental). Approve each read-only check from a Windows project thread. Both computers need clean copies of the same repository at the same commit.
+- [Mac verification](docs/collaboration.md) (legacy Web control experiment). Approve each read-only check from a Windows project thread. Both computers need clean copies of the same repository at the same commit.
 - [Updates and rollback](docs/guide.md#updates-and-rollback) · [Windows login task](WINDOWS.md#windows-管理器与系统更新) · [macOS LaunchAgent](docs/guide.md#optional-macos-launchagent)
 
 ## Roadmap
 
-**2026-12-28** · Windows was verified at `0b64fe2`. The Mac serves the new web features and still needs a local version check.
+**2026-12-28** · Historical checks at `0b64fe2` predate the Windows shared workspace.
 
 | Feature | Verification status |
 | --- | --- |
 | R1 Unified inbox · R2 Answers and approvals | Two-host simulation passed. Live two-computer trial pending. |
 | R3 Notifications | Simulation passed. Lock-screen trial pending. |
-| R4 Task review | Codex Web control simulation passed. |
+| R4 Legacy task review | Codex Web control simulation passed. |
 | R5 First connection | Windows generated a QR code on a live host. Phone scan pending. |
 | R6 Cross-device verification | Two-host simulation passed. Live Mac and Safari trial pending. |
 
