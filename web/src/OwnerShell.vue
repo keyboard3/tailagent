@@ -100,7 +100,7 @@ async function scan() {
     platform.value = 'codex'
     installed.value = []
     platformScope.value = ''
-    discoveryError.value = current?.role==='read' ? '这台 Mac 仅授权阅读 Codex 会话。' : current?.platforms === undefined
+    discoveryError.value = current?.role==='read' ? '此设备仅授权阅读 Codex 会话。' : current?.platforms === undefined
       ? '当前执行端尚未加载多平台服务，重启新版 Relay 后可检测。'
       : '请使用本机或已验证的主控设备。'
     return
@@ -376,7 +376,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
   <main v-else-if="device&&!state" class="control-landing">
     <Monitor :size="27"/><h1>{{device.name}}</h1>
     <p>{{disconnected?'副端离线、执行端尚未更新或授权已失效。不会自动重发消息。':'正在核对副端连接…'}}</p>
-    <button class="mode-alt" @click="emit('home')">返回 Windows</button><button class="mode-alt" @click="emit('devices')">设备管理</button>
+    <button class="mode-alt" @click="emit('home')">返回本机</button><button class="mode-alt" @click="emit('devices')">设备管理</button>
   </main>
   <main v-else-if="state?.restoring" class="control-landing" role="status">
     <LoaderCircle class="spinning" :size="24" />
@@ -419,7 +419,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
       <p v-if="error" class="mode-error" role="alert">{{error}}</p>
       <button v-if="canRetry" class="mode-action" :disabled="busy||disconnected||state?.changing" @click="change('take')">重试接管</button>
       <button v-if="canCancel" class="mode-alt" :disabled="busy||disconnected" @click="change('cancel')">取消等待</button>
-      <button v-if="device" class="mode-alt" :disabled="busy" @click="emit('home')">返回 Windows</button>
+      <button v-if="device" class="mode-alt" :disabled="busy" @click="emit('home')">返回本机</button>
     </section>
   </main>
   <main v-else-if="held || waiting" class="control-landing">

@@ -4,7 +4,7 @@ type Visit = { platform: Platform; alias: string; title: string; at: number; id?
 type Local = Visit & { id: string }
 const sources = new Map<Platform, string>()
 const otherVisits = new Map<string,Visit[]>()
-let activeDevice = '', activeHost = 'Windows'
+let activeDevice = '', activeHost = document.documentElement.hasAttribute('data-windows')?'Windows':'Mac'
 export function changeDevice(id:string,name:string){
   if(activeDevice===id)return
   otherVisits.set(activeDevice,recent().filter(v=>!v.device).map(v=>({

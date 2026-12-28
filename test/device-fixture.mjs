@@ -9,12 +9,13 @@ import {reports} from './hermes-reports.mjs'
 
 export const thread='00000000-0000-4000-8000-000000000000'
 export const other='00000000-0000-4000-8000-000000000001'
-export async function fixture({sessionFor}={}){
+export async function fixture({sessionFor,targetOS,sourceOS='Mac'}={}){
   let time=Date.now()
   const win={id:'w'.repeat(43),os:'Windows',name:'Windows',dns:'win.sample.ts.net',online:true}
   const mac={id:'m'.repeat(43),os:'Mac',name:'MacBook',dns:'mac.sample.ts.net',online:true}
+  if(targetOS){win.os=sourceOS;mac.os=targetOS}
   for(const [local,peer] of [[win,mac],[mac,win]]){
-    const windows=local===win
+    const windows=local.os==='Windows'
     const name=local.name
     const host=local.dns+':10443'
     local.origin='https://'+host

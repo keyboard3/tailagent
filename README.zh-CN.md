@@ -96,7 +96,7 @@ Mac 的 Serve 路由在网页退出后仍然保留。要关闭该入口，运行
 ## 进阶使用
 
 - [手机阅读与复制](docs/guide.zh-CN.md#手机阅读) · [图片和文档](docs/guide.zh-CN.md#图片和文档) · [项目与代码预览](docs/guide.zh-CN.md#项目和代码预览)
-- [设备切换](docs/devices.md)（实验）。从 Windows 私网页面只读浏览 Mac，另行授权后才能控制。
+- [设备切换](docs/devices.md)（实验）。从任意 Mac 或 Windows 电脑只读浏览另一台设备，另行授权后才能控制。
 - [邀请 Mac 验证](docs/collaboration.md)（实验）。在 Windows 项目会话中逐次批准 Mac 只读检查，两端需为同一仓库、同一提交且工作区干净。
 - [系统更新与回退](docs/guide.zh-CN.md#系统更新与回退) · [Windows 登录任务](WINDOWS.md#windows-管理器与系统更新) · [macOS 登录自启](docs/guide.zh-CN.md#可选的-macos-登录自启)
 

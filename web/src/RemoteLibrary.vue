@@ -83,7 +83,7 @@ onBeforeUnmount(()=>{++seq;clearInterval(timer)})
     <div class="info">
       <span v-if="control">电脑主控 · 接管后可以发送消息</span>
       <span v-else>只读授权 · 可查看 Codex 会话文字</span>
-      <button v-if="control" @click="emit('take',selected||undefined)">接管 Mac</button>
+      <button v-if="control" @click="emit('take',selected||undefined)">接管设备</button>
       <button v-else @click="emit('control')">允许控制</button>
     </div>
     <div ref="library" class="library">

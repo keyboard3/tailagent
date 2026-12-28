@@ -7,7 +7,8 @@ import {join} from 'node:path'
 import {fixture,thread} from './device-fixture.mjs'
 import {checkReports} from './hermes-reports.mjs'
 
-const f=await fixture()
+const macEntry=process.argv.includes('--mac-entry')
+const f=macEntry?await fixture({targetOS:'Windows'}):await fixture()
 const browser=await chromium.launch({channel:'msedge',headless:true})
 try{
   const {win,mac}=f
@@ -31,7 +32,7 @@ try{
       if(!path.startsWith('/api/')){
         if(path==='/'){
           const html=await readFile('dist/index.html','utf8')
-          return r.fulfill({contentType:'text/html',body:local===win?html.replace('<html ','<html data-windows data-companion '):html})
+          return r.fulfill({contentType:'text/html',body:local.os==='Windows'?html.replace('<html ','<html data-windows data-companion '):html})
         }
         return r.fulfill({path:join('dist',path)}).catch(()=>r.abort())
       }
@@ -116,7 +117,7 @@ try{
   await w.locator('.library .row').first().tap()
   await w.getByText('MacBook 正文',{exact:true}).waitFor()
   assert.equal(await w.locator('textarea').count(),0)
-  assert.equal(await button(w,'接管 Mac').count(),0)
+  assert.equal(await button(w,'接管设备').count(),0)
 
   await w.locator('.remote .info button').tap()
   await w.getByText('查看会话、发送消息、更改模型、处理审批和管理项目',{exact:true}).waitFor()
@@ -124,7 +125,7 @@ try{
   await button(w,'确认控制授权').tap()
   if(desktop){
     await w.locator('.library').getByText('MacBook 正文',{exact:true}).waitFor()
-    await button(w,'接管 Mac').tap()
+    await button(w,'接管设备').tap()
     await button(w,'接管电脑').tap()
   }
   await w.getByText('MacBook 正文',{exact:true}).waitFor()
@@ -163,7 +164,7 @@ try{
   const unread=progressRows.filter({hasText:'新回复会话'})
   await running.getByText('运行中',{exact:true}).waitFor(refresh)
   await unread.getByText('新回复',{exact:true}).waitFor(refresh)
-  for(const [row,host] of [[winPending,'Windows'],[macPending,'MacBook']]){
+  for(const [row,host] of [[winPending,win.os],[macPending,mac.name]]){
     assert.match(await row.locator('.quick-tag').innerText(),new RegExp(host+'.*Codex','s'))
     assert.match(await row.innerText(),/demo/)
     const bounds=await row.boundingBox(), dialogBounds=await progressPanel.boundingBox()
@@ -233,10 +234,10 @@ try{
   await checkReports(w)
   assert.ok(live.some(path=>path.startsWith('/api/owner/via/'+mac.id+'/threads/')))
   await menu(m,'设备管理')
-  await button(m,'撤销授权').tap()
+  await button(m,'撤销对方访问').tap()
   await m.getByText('在线 · 未连接',{exact:true}).waitFor()
   await w.reload()
-  await button(w,'返回 Windows').tap()
+  await button(w,'返回本机').tap()
   await w.getByText('Windows 正文',{exact:true}).waitFor()
   // A new click after revocation only enables read access.
   await button(w,'最近会话').tap()
@@ -245,11 +246,11 @@ try{
   await w.locator('.library .row').first().tap()
   await w.getByText('MacBook 正文',{exact:true}).waitFor()
   assert.equal(await w.locator('textarea').count(),0)
-  assert.equal(await button(w,'接管 Mac').count(),0)
+  assert.equal(await button(w,'接管设备').count(),0)
   assert.deepEqual(deviceCalls,[
     {local:'Windows',path:'/api/owner/devices/connect',body:{id:mac.id,role:'read'}},
     {local:'Windows',path:'/api/owner/devices/connect',body:{id:mac.id,role:'control'}},
-    {local:'MacBook',path:'/api/owner/devices/forget',body:{id:win.id}},
+    {local:'MacBook',path:'/api/owner/devices/forget',body:{id:win.id,direction:'inbound'}},
     {local:'Windows',path:'/api/owner/devices/connect',body:{id:mac.id,role:'read'}}
   ])
   assert.deepEqual(win.actions,[])

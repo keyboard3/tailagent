@@ -37,7 +37,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
   <div v-if="hub" ref="root" class="platform-menu" @keydown.esc.stop="open = false">
     <button ref="platformButton" type="button" class="platform-current" :aria-expanded="open" :disabled="disabled"
       aria-label="切换平台" @click="open = !open">
-      <Layers :size="16" /><strong>{{ devices?.current.value ? 'Mac · ' : '' }}{{ names[hub.current.value] }}</strong>
+      <Layers :size="16" /><strong>{{ devices?.current.value ? devices.current.value.os+' · ' : '' }}{{ names[hub.current.value] }}</strong>
       <ChevronDown :size="15" :class="{ turned: open }" />
     </button>
     <div v-if="open" class="platform-choices" role="group" aria-label="本机平台">

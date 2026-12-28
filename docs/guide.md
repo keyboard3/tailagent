@@ -113,7 +113,7 @@ A standard installation uses one endpoint. For an existing Windows setup with a 
 
 ## Device switching (experimental)
 
-Update both computers before connecting. Use the same personal Tailscale account and allow private HTTPS on port 10443 in both directions. On the Windows 10443 page, open **切换平台 → 设备管理** and select the Mac for read-only access. To write, choose **允许控制** and confirm. If the desktop still controls Codex, select **接管 Mac** separately. Both hosts must use untagged nodes. Grants are tied to the requesting browser and last up to 12 hours. Revoking access disconnects the browser. Running tasks continue. See [access and revocation](devices.md).
+Update both computers before connecting. Use the same personal Tailscale account and allow private HTTPS on port 10443 in both directions. On either Mac or Windows host’s 10443 page, open **切换平台 → 设备管理** and select a peer for read-only access. To write, choose **允许控制** and confirm. If the desktop still controls Codex, select **接管设备** separately. Both hosts must use untagged nodes. Grants are tied to the requesting browser and last up to 12 hours. Revoking access disconnects the browser. Running tasks continue. See [access and revocation](devices.md).
 
 **[Ask a Mac to verify a change](collaboration.md)**. From the private Windows page, grant control and put the Mac under Web control. Return to a Windows project thread and use **Mac 验证模板** to draft a Safari check. If the model invokes the tool, review the commit and task before selecting **允许本次协作**. Expand **Mac 协作** in the original thread to read the report. [View a simulated result](assets/mac-verification.png).
 

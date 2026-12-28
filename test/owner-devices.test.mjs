@@ -11,6 +11,58 @@ import {createOwnerMode} from '../src/owner-mode.mjs'
 import {OwnerTurns} from '../src/owner-replies.mjs'
 import {fixture,thread,other} from './device-fixture.mjs'
 
+for(const os of ['Mac','Windows'])test(`Mac primary to ${os}: authorize, read and revoke`,async t=>{
+  const {win:main,mac:peer,connect,via,close}=await fixture({targetOS:os})
+  t.after(close)
+  const info=(await main.call('/devices')).data
+  assert.equal(info.primary,true)
+  assert.equal(info.devices[0].os,os)
+  assert.equal((await peer.call('/devices')).data.primary,true)
+  assert.equal((await connect()).code,200)
+  assert.equal((await via('/threads')).data.threads.length,1)
+  assert.equal((await via('/status',undefined,{Cookie:''})).code,403)
+  assert.equal((await connect('control')).code,200)
+  assert.equal((await via('/status')).data.role,'control')
+  assert.equal((await main.call('/devices/forget',{id:peer.id})).code,200)
+  assert.equal((await via('/status')).code,403)
+})
+
+for(const [a,b] of [['Mac','Mac'],['Mac','Windows'],['Windows','Windows']]){
+  test(`${a} ↔ ${b}: concurrent independent grants, no chaining, directional revoke`,async t=>{
+    const {win,mac,connect,via,close}=await fixture({targetOS:b,sourceOS:a})
+    t.after(close)
+    const [out,back]=await Promise.all([connect('control'),mac.call('/devices/connect',{id:win.id,role:'read'})])
+    assert.equal(out.code,200)
+    assert.equal(back.code,200)
+    mac.cookie=back.cookie.split(';')[0]
+    const reverse=()=>mac.call('/via/'+win.id+'/status')
+    assert.equal((await reverse()).data.role,'read')
+    assert.equal((await via('/status')).data.role,'control')
+    const [peer]=(await mac.call('/devices')).data.devices
+    assert.equal(peer.role,'read')
+    assert.equal(peer.inboundRole,'control')
+    assert.equal((await via('/via/'+win.id+'/status')).code,403)
+    assert.equal((await mac.call('/devices/forget',{id:win.id,direction:'inbound'})).code,200)
+    assert.equal((await via('/status')).code,403)
+    assert.equal((await reverse()).data.role,'read')
+    assert.equal((await mac.call('/devices/forget',{id:win.id,direction:'outbound'})).code,200)
+    assert.equal((await reverse()).code,403)
+  })
+}
+
+test('a stale directionless disconnect cannot revoke the inbound grant',async t=>{
+  const {win,mac,connect,via}=await setup(t)
+  assert.equal((await connect('control')).code,200)
+  const back=await mac.call('/devices/connect',{id:win.id,role:'read'})
+  assert.equal(back.code,200)
+  mac.cookie=back.cookie.split(';')[0]
+  const disconnect=()=>mac.call('/devices/forget',{id:win.id})
+  assert.equal((await disconnect()).code,200)
+  assert.equal((await mac.call('/via/'+win.id+'/status')).code,403)
+  assert.equal((await disconnect()).code,403)
+  assert.equal((await via('/status')).data.role,'control')
+})
+
 async function setup(t){
   const f=await fixture()
   t.after(f.close)
@@ -358,7 +410,7 @@ test('two relays: independent control, model, actions, live events and revocatio
   assert.equal(stream.statusCode,200)
   assert.equal(JSON.parse((await once(stream,'data'))[0]).name,'MacBook')
   const ended=once(stream,'end')
-  assert.equal((await mac.call('/devices/forget',{id:win.id})).code,200)
+  assert.equal((await mac.call('/devices/forget',{id:win.id,direction:'inbound'})).code,200)
   await ended
   assert.equal((await via(path,{action:'send'})).code,403)
   assert.equal((await via(path,{action:'review',decision:'accept'})).code,403)

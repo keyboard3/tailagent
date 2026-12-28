@@ -9,6 +9,7 @@ import { aim, aimThread, changeDevice, forgetDevice } from './recent'
 import { provideActivity, type ActivityRow } from './activity'
 
 const windows=document.documentElement.hasAttribute('data-windows')
+const primary=ref(false)
 const current=ref<Device>()
 const jumpVersion=ref(0)
 const activity=provideActivity(windows,row=>void jump(row.device,row.platform,'',row),deviceEntry)
@@ -47,10 +48,10 @@ const readThread=ref('')
 const handoffThread=ref('')
 const directConnect=ref<boolean>()
 const remembered='mobidesk:current-device'
-if(deviceEntry&&windows){
+if(deviceEntry){
   try{
     const saved=JSON.parse(sessionStorage.getItem(remembered)||'null')
-    if(saved && typeof saved.id==='string'&&/^[\w-]{43}$/.test(saved.id)&&saved.os==='Mac'&&typeof saved.name==='string'){
+    if(saved && typeof saved.id==='string'&&/^[\w-]{43}$/.test(saved.id)&&['Mac','Windows'].includes(saved.os)&&typeof saved.name==='string'){
       current.value=saved
       changeDevice(saved.id,saved.name)
     }
@@ -62,7 +63,7 @@ function switchTo(p?:Device,platform?:Platform,alias='',row?:ActivityRow){
   readThread.value=''
   panel.value?.close()
   initial.value=handoffThread.value?'codex':platform
-  changeDevice(p?.id||'',p?.name||'Windows')
+  changeDevice(p?.id||'',p?.name||(windows?'Windows':'Mac'))
   aim(alias)
   if(row)aimThread(row.platform,row.scope,row.id,row.request)
   if(platform)jumpVersion.value++
@@ -90,7 +91,8 @@ async function call(path:string,body?:Record<string,unknown>){
   return value
 }
 async function refresh(){
-  const {devices,directConnect:supported}=await call('')
+  const {devices,primary:isPrimary,directConnect:supported}=await call('')
+  primary.value=isPrimary===true
   peers.value=devices
   directConnect.value=supported===true
 }
@@ -116,7 +118,7 @@ function requestControl(){
   selected.value=current.value?.id
 }
 function canConnect(p:Device){
-  return windows&&directConnect.value===true&&!restricted.value&&p.online
+  return primary.value&&directConnect.value===true&&!restricted.value&&p.online
 }
 function connect(p:Device,role:DeviceRole){
   if(!canConnect(p))return
@@ -134,9 +136,10 @@ function choose(p:Device){
   if(p.role){switchTo(p);return}
   connect(p,'read')
 }
-function revoke(p:Device){
+function revoke(p:Device,direction:'inbound'|'outbound'){
   void run(async()=>{
-    await call('/forget',{id:p.id})
+    await call('/forget',{id:p.id,direction})
+    if(direction==='inbound'){await refresh();return}
     reset();forgetDevice(p.id)
     activity.reset(p.id)
     if(current.value?.id===p.id)switchTo()
@@ -148,7 +151,7 @@ async function jump(id:string,platform:Platform,alias:string,row?:ActivityRow){
   if(!id){switchTo(undefined,platform,alias,row);return}
   await run(async()=>{
     await refresh()
-    if(!directConnect.value)throw Error('请先更新两台设备的执行端。')
+    if(!primary.value||!directConnect.value)throw Error('请先更新两台设备的执行端。')
     const peer=peers.value.find(d=>d.id===id&&d.role&&d.online&&Number(d.until)>Date.now()&&(platform==='codex'||d.role==='control'))
     if(!peer){forgetDevice(id);panel.value?.showModal();message.value='设备离线或授权已失效。';return}
     switchTo(peer,platform,alias,row)
@@ -184,32 +187,36 @@ if(deviceEntry)provide(deviceKey,{current,restricted,open,jump})
   <dialog ref="panel" class="devices" aria-label="设备管理" @close="reset" @cancel="busy&&$event.preventDefault()" @click.self="!busy&&panel?.close()">
     <div>
       <header><strong>设备管理</strong><button aria-label="刷新设备" :disabled="busy" @click="run(refresh)"><RefreshCw :size="17"/></button><button aria-label="关闭设备管理" :disabled="busy" @click="panel?.close()"><X :size="19"/></button></header>
-      <button class="device" :disabled="busy" @click="switchTo()"><Monitor :size="20"/><span>{{ windows?'Windows · 主端':'Mac · 本机' }}<small>当前网页所在的电脑</small></span><Check v-if="!current" :size="18"/></button>
-      <p v-if="windows&&restricted">请从同一 Tailscale 账号的工作区或原接管浏览器管理设备。</p>
+      <button class="device" :disabled="busy" @click="switchTo()"><Monitor :size="20"/><span>{{ windows?'Windows':'Mac' }} · 本机<small>当前网页所在的电脑</small></span><Check v-if="!current" :size="18"/></button>
+      <p v-if="primary&&restricted">请从同一 Tailscale 账号的工作区或原接管浏览器管理设备。</p>
       <p v-else-if="directConnect===false">当前执行端需要更新。请更新两台设备后重试。</p>
-      <p v-else-if="directConnect">{{windows?'首次选择在线 Mac 时以只读方式打开。需要操作这台 Mac 时，可以在这里允许控制。':'可以撤销 Windows 对此 Mac 的访问授权。'}}</p>
+      <p v-else-if="directConnect">{{primary?'首次选择在线设备时以只读方式打开。需要操作时，请允许控制。':'可撤销其他设备对本机的访问。'}}</p>
       <template v-for="peer in peers" :key="peer.id">
-        <component :is="windows ? 'button' : 'div'" class="device" :disabled="windows ? busy||!canConnect(peer) : undefined" @click="choose(peer)">
+        <component :is="primary ? 'button' : 'div'" class="device" :disabled="primary ? busy||!canConnect(peer) : undefined" @click="choose(peer)">
           <Laptop :size="20"/><span>{{ peer.name }}<small>{{ peer.online?'在线':'离线' }} · {{ peer.role==='control'?'已允许控制':peer.role==='read'?'只读':'未连接' }}</small></span>
           <Check v-if="current?.id===peer.id" :size="18"/><ChevronRight v-else-if="canConnect(peer)" :size="18"/>
         </component>
         <div class="device-actions" v-if="peer.role||(canConnect(peer)&&peer.role!=='control')">
           <small v-if="peer.until">有效至 {{new Date(peer.until).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}}</small>
           <button v-if="canConnect(peer)&&peer.role!=='control'&&selected!==peer.id" class="allow-control" :disabled="busy" @click="selected=peer.id">允许控制</button>
-          <button v-if="peer.role" :disabled="busy||(windows&&restricted)" @click="revoke(peer)">撤销授权</button>
+          <button v-if="peer.role" :disabled="busy||(primary&&restricted)" @click="revoke(peer,'outbound')">断开本机访问</button>
+        </div>
+        <div class="device-actions" v-if="peer.inboundRole">
+          <small>对方访问本机：{{ peer.inboundRole==='control'?'可控制':'只读' }}</small>
+          <button :disabled="busy" @click="revoke(peer,'inbound')">撤销对方访问</button>
         </div>
         <section class="authorization" v-if="canConnect(peer)&&peer.role!=='control'&&selected===peer.id">
           <h3>允许控制 {{ peer.name }}</h3>
           <ul>
             <li>查看会话、发送消息、更改模型、处理审批和管理项目</li>
-            <li>接管及交还 Mac，访问 Mac 上的其他平台</li>
+            <li>接管及交还目标设备，访问其上的其他平台</li>
           </ul>
           <p>授权有效期为 12 小时，可随时撤销。任一端重启后需重新授权。</p>
           <button class="confirm" :disabled="busy" @click="connect(peer,'control')">确认控制授权</button>
           <button :disabled="busy" @click="reset">取消</button>
         </section>
       </template>
-      <p v-if="directConnect&&!busy&&!peers.length&&!message">未找到同一 Tailscale 账号下的{{windows?' Mac':' Windows'}}。请检查设备是否已加入私网。</p>
+      <p v-if="directConnect&&!busy&&!peers.length&&!message">未找到同一 Tailscale 账号下的其他设备。请检查设备是否已加入私网。</p>
       <p role="status">{{message||(busy?'正在核对设备…':'')}}</p>
     </div>
   </dialog>

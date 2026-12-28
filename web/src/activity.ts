@@ -132,12 +132,12 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
       }
     }
     async function peers(){
-      if(!windows||!allowPeers)return
+      if(!allowPeers)return
       const allowed:Device[]=[]
       try{
         const data=await get('/devices')
-        if(data.directConnect)for(const p of data.devices as Device[]){
-          if(p.os!=='Mac'||!['read','control'].includes(p.role||'')||!(Number(p.until)>Date.now())||!/^[\w-]{43}$/.test(p.id))continue
+        if(data.primary&&data.directConnect)for(const p of data.devices as Device[]){
+          if(!['read','control'].includes(p.role||'')||!(Number(p.until)>Date.now())||!/^[\w-]{43}$/.test(p.id))continue
           if(p.online)allowed.push(p)
           else notes.add(p.name+' 离线，待办状态未知')
         }

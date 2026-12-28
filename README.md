@@ -96,7 +96,7 @@ Switching assistants leaves running tasks active. Each assistant uses its own lo
 ## Advanced use
 
 - [Reading and copying](docs/guide.md#mobile-reading) · [Images and documents](docs/guide.md#images-and-documents) · [Projects and change previews](docs/guide.md#projects-and-change-previews)
-- [Device switching](docs/guide.md#device-switching-experimental) (experimental). Browse a Mac from the private Windows page. Control requires a separate grant.
+- [Device switching](docs/guide.md#device-switching-experimental) (experimental). Use any Mac or Windows PC to browse another device. Control requires a separate grant.
 - [Mac verification](docs/collaboration.md) (experimental). Approve each read-only check from a Windows project thread. Both computers need clean copies of the same repository at the same commit.
 - [Updates and rollback](docs/guide.md#updates-and-rollback) · [Windows login task](WINDOWS.md#windows-管理器与系统更新) · [macOS LaunchAgent](docs/guide.md#optional-macos-launchagent)
 
