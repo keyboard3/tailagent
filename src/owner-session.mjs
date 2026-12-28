@@ -7,8 +7,8 @@ import {join} from 'node:path'
 import {mkdir,readFile,writeFile,unlink} from 'node:fs/promises'
 import {localPath} from './install-root.mjs'
 import {identity,candidates} from './windows-browser.mjs'
-import {readWindowsIndex} from './windows-index.mjs'
-import {readWindowsHeader,readWindowsEvent} from './windows-rollout.mjs'
+import {readWindowsIndex,readHistoryIndex} from './windows-index.mjs'
+import {readWindowsHeader,readHistoryHeader,readWindowsEvent} from './windows-rollout.mjs'
 import {publicTurn,threadSummary} from './gateway.mjs'
 import {createBrowserTools} from './browser-tools.mjs'
 import {orderedRows,setOwnerPin} from './owner-pins.mjs'
@@ -36,10 +36,10 @@ export function accountKey(account) {
   return createHash('sha256').update(JSON.stringify([account.userId,account.accountId,account.sessionId])).digest('base64url')
 }
 
-export async function ownedRows(client,account,id,home=homedir()) {
-  const index=await readWindowsIndex(home,account,id)
+export async function ownedRows(client,account,id,home=homedir(),currentAccountOnly=true) {
+  const index=currentAccountOnly?await readWindowsIndex(home,account,id):await readHistoryIndex(home,id)
   if(id&&!index.has(id)) throw problem('此会话不属于当前账号或已归档。',404)
-  const rows=await candidates(client,index,id)
+  const rows=await candidates(client,index,id,currentAccountOnly)
   const accepted=[]
   let recent=0,pins=0
   for(const row of orderedRows(rows,{limit:false})){
@@ -47,16 +47,19 @@ export async function ownedRows(client,account,id,home=homedir()) {
     const pinned=threadSummary(row).pinned
     if(pinned&&pins>=100)continue
     if(!pinned&&recent>=100)break
-    const header=await readWindowsHeader({home,path:index.get(row.id).path,id:row.id})
-    if(header?.userId===account.userId&&header.accountId===account.accountId){
-      accepted.push(row)
+    const args={home,path:index.get(row.id).path,id:row.id}
+    const header=await (currentAccountOnly?readWindowsHeader:readHistoryHeader)(args)
+    if(!header)continue
+    const sameCreator=header.userId===account.userId&&header.accountId===account.accountId
+    if(!currentAccountOnly||sameCreator){
+      accepted.push(id&&!sameCreator?{...row,desktopIneligible:true}:row)
       if(pinned)pins++;else recent++
     }
   }
   return accepted
 }
 
-export function createOwnerSession({client,account,host,desktopGateway,desktopInstance,lookup=ownedRows,verify=identity,projectOptions,uploadStore=createUploadStore(),
+export function createOwnerSession({client,account,host,desktopGateway,desktopInstance,currentAccountOnly=true,lookup=(c,a,id)=>ownedRows(c,a,id,homedir(),currentAccountOnly),verify=identity,projectOptions,uploadStore=createUploadStore(),
   readEvent=readWindowsEvent,remember,inspectCollaborationRevision,
   directory=localPath('owner-submissions'),legacy=localPath('submissions')}){
   const active=new OwnerTurns(), requests=new Map(), loaded=new Set(), ambiguous=new Set()
@@ -397,7 +400,8 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     const collaboration=shared&&previews&&team.view(id,browser)
     const supportsMac=shared&&previews&&browser&&host.platform==='win32'&&!desktop.has(id)&&
       row.cwd&&!isScratch(row.cwd)&&(!loaded.has(id)||team.enabled(id))
-    return {turns,...(fullAccess.has(id)&&{fullAccess:true}),...(collaboration&&{collaboration}),
+    return {turns,...(direct&&row.desktopIneligible&&{desktopIneligible:true}),
+      ...(fullAccess.has(id)&&{fullAccess:true}),...(collaboration&&{collaboration}),
       ...(supportsMac&&{macVerificationSupported:true}),...(ownership&&{desktop:ownership}),...(shared?{activityRevision:active.revision}:{}),...(unreadReply?{unreadReply}:{}),
       settings:{model:s.info.model??null,reasoningEffort:s.info.reasoningEffort??null},
       activeId,requests:currentRequests,
@@ -544,6 +548,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     }
     const row=await rowFor(id)
     const kind=data.action
+    if(kind==='desktop')requireOk(!row.desktopIneligible,'无法确认此会话由当前账号创建，请继续在 Web 中使用。')
     const feedback=data.reviewOf!==undefined
     if(feedback||data.review!==undefined||kind==='review'){
       requireOk(!desktop.has(id)&&data.desktop===undefined&&!active.has(id),'请在 Web 主控下核对任务状态。')
@@ -727,7 +732,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       const value=await readFile(pendingFile(id),'utf8').catch(()=>null)
       if(value===key)await unlink(pendingFile(id)).catch(()=>{})
     }})
-  return {fullAccess,create,creation,projects,verification,verificationResult,manageProject,list,detail,transcript,image,markRead,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active,
+  return {currentAccountOnly,fullAccess,create,creation,projects,verification,verificationResult,manageProject,list,detail,transcript,image,markRead,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active,
     restoreDesktop:desktop.restore,desktopIds:desktop.ids,browserTools:createBrowserTools(client,loaded,authorize),pushRequests,
     get activityRevision(){return active.revision}}
 }

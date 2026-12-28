@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {createGuard,wake} from './guard.mjs';
 import {createGateway} from './gateway.mjs';
 import {mobileServer} from './http.mjs';
-import {createOwnerMode} from './owner-mode.mjs';
+import {createOwnerMode,readHistoryPolicy} from './owner-mode.mjs';
 import {ownerRecovery} from './owner-recovery.mjs';
 import {createServeIdentity} from './owner-identity.mjs';
 import {createWebProcess} from './web-process.mjs';
@@ -44,7 +44,7 @@ async function macRuntime(web) {
     if (error.code !== 'ENOENT') console.warn('双账号置顶配置不可用，仅显示当前账号可见的会话。');
   }
   const gateway=createGateway({socket,guard:createGuard(socket),wake,allowedPins,allowPinnedSend});
-  const owner=process.platform==='darwin'?createOwnerMode({gateway}):undefined;
+  const owner=process.platform==='darwin'?createOwnerMode({gateway,currentAccountOnly}):undefined;
   const push=await startPush(gateway,owner);
   return {
     server:mobileServer(gateway,{
@@ -60,7 +60,7 @@ async function windowsRuntime(web) {
   const connection=createWindowsConnection();
   const gateway=createWindowsBrowser(connection);
   const recovery=ownerRecovery({platformKey:createServeIdentity(tailnet?.host).platformKey});
-  const owner=createOwnerMode({gateway,recovery});
+  const owner=createOwnerMode({gateway,recovery,currentAccountOnly});
   const push=await startPush(gateway,owner);
   return {
     owner,server:mobileServer(gateway,{windows:true,tailnetHost:tailnet?.host,owner,web,maintenance,push}),
@@ -78,6 +78,7 @@ async function windowsRuntime(web) {
   };
 }
 
+const currentAccountOnly=await readHistoryPolicy();
 const web=createWebProcess({windows:process.platform==='win32'});
 const supervised=process.argv.includes('--supervised') && !!process.send;
 const maintenance=supervised?managementClient(process,web):undefined;

@@ -68,6 +68,19 @@ function fixture() {
 
 const changed={statusCode:409,scopeChanged:true};
 
+test('handoff preflight checks Desktop thread visibility without requiring Web to release its lock',async()=>{
+  const s=fixture();
+  s.browser.pauseDesktop();
+  const link=await s.bind();
+  s.ok=false;
+  assert.equal(await link.canHandoff(),true);
+  s.hidden=true;
+  await assert.rejects(link.canHandoff(),{statusCode:404});
+  assert.deepEqual(s.targets,[]);
+  assert.deepEqual(s.opened,[]);
+  assert.deepEqual(s.writes,[]);
+});
+
 test('Web takeover keeps an existing Desktop writer and queues the first direct text exactly once',async t=>{
   const s=fixture();
   s.loaded=true;

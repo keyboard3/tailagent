@@ -15,14 +15,16 @@ async function fixture(t){
   const f={file,id,key,account:{userId:'user',accountId:'account',sessionId:'login'},
     principal:key,running:false,instance:'original',saved:[],closed:0,launches:0}
   const store=ownerRecovery({file,device:'host',platformKey:async()=>f.principal})
-  function start(){
+  function start(currentAccountOnly){
     const owner=createOwnerMode({
+      currentAccountOnly,
       recovery:store,
       host:{platform:'win32',inspect:async()=>({running:f.running,executable:'app',instance:f.instance})},
       gateway:{ownerThreadDesktop(){throw Error('no automatic open')}},
       verify:async()=>f.account,
       makeClient:()=>({alive:true,async start(){f.launches++},async close(){this.alive=false;f.closed++}}),
-      makeSession:({remember})=>({
+      makeSession:({remember,currentAccountOnly})=>({
+        currentAccountOnly,
         active:new Map(),loaded:new Set(),dispose(){},async list(){f.onList?.();return {threads:[]}},
         async restoreDesktop(ids,present){f.restored={ids,present};f.saved=ids},
         desktopIds:()=>f.saved,async action(thread){f.saved=[thread];remember(f.saved)},
@@ -48,18 +50,20 @@ test('Windows restart preserves Web ownership and desktop markers without carryi
   await a.post('/claim')
   await a.post('/take')
   const prior=await a.status()
+  assert.equal(prior.currentAccountOnly,false)
   await a.post('/threads/'+f.id,{action:'desktop'})
   assert.ok(!(await readFile(f.file,'utf8')).includes(a.ctx.token))
   await a.owner.close({maintenance:true})
   assert.equal(f.preserve,true)
   f.running=true
-  const b=f.start()
+  const b=f.start(true)
   const boot=b.owner.restore()
   assert.equal((await b.status()).restoring,true)
   assert.equal(await boot,true)
   assert.deepEqual(f.restored,{ids:[f.id],present:true})
   const next=await b.status()
   assert.equal(next.mode,'phone')
+  assert.equal(next.currentAccountOnly,true)
   assert.equal(next.scope,prior.scope)
   assert.notEqual(next.generation,prior.generation)
   assert.equal(next.workspace,true)

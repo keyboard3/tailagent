@@ -129,9 +129,12 @@ export function createThreadDesktop({client,host,desktopInstance,gateway,confirm
     stage?.('idle')
     const link=await connect(id)
     stage?.('connect')
+    check(await link.canHandoff().catch(()=>false)===true,
+      '无法确认桌面当前账号可访问此会话，未移交。可继续在 Web 中使用。')
     await recheck?.()
     await authorize()
-    await rowFor(id)
+    const row=await rowFor(id)
+    check(!row.desktopIneligible,'会话归属已变化，未移交桌面。')
     await idle(id,data.expectedTurnId)
     const owners=await host.owners(id)
     check(await link.check()===true&&mine===loaded.has(id)&&

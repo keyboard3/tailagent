@@ -48,7 +48,7 @@ function samePath(a,b) {
   return valid(a) && valid(b) && plain(a)===plain(b);
 }
 
-export async function candidates(client,index,id) {
+export async function candidates(client,index,id,currentAccountOnly=true) {
   // Inclusion is only a lookup hint. Old builds may ignore it, so validate
   // the exact row against the local index and fall back to ordinary paging.
   const seen=new Set(), rows=new Map();
@@ -57,7 +57,7 @@ export async function candidates(client,index,id) {
     const result=page(await client.request('thread/list',{
       limit:100,cursor,sourceKinds:sources,modelProviders:[],archived:false,
       ...(targeted?{includedThreadIds:[id]}:{}),
-      sortKey:'updated_at',sortDirection:'desc',currentAccountOnly:true,useStateDbOnly:true
+      sortKey:'updated_at',sortDirection:'desc',currentAccountOnly,useStateDbOnly:true
     }),100);
     for (const thread of result.data) {
       if (id && thread?.id!==id) continue;
@@ -180,7 +180,7 @@ export function createWindowsBrowser(connection,{
       if (paused!==pauseToken) throw changed();
     }
     checkAccess();
-    const target=['rename','pin','history','image','send','wake','control','controls','writer'].includes(action)?args[0]:null;
+    const target=['rename','pin','history','image','send','wake','control','controls','writer','handoffAccess'].includes(action)?args[0]:null;
     const write=['send','pin','rename','control'].includes(action);
     if (write && writing.has(target)) {
       if (action==='send' && writing.get(target)===args[1].clientId) return unknown();
@@ -248,6 +248,12 @@ export function createWindowsBrowser(connection,{
           return result;
         }
         let rows=await gather();
+        // Validate the selected thread under Desktop's own account policy.
+        // Web may still hold the lock, so don't probe for a free writer here.
+        if (action==='handoffAccess') {
+          await confirm();
+          return {scope,allowed:true};
+        }
         const checkRow=id=>{
           const row=rows.find(t=>t.id===id);
           if (!row) throw denied();
@@ -585,6 +591,9 @@ export function createWindowsBrowser(connection,{
         async check(){
           await run(scope,'scope',[],options,token);
           return true;
+        },
+        async canHandoff(){
+          return (await run(scope,'handoffAccess',[target],options,token)).allowed;
         },
         async writer(){
           return (await run(scope,'writer',[target],options,token)).writer;

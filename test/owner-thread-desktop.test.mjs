@@ -55,6 +55,10 @@ async function fixture(t,platform){
         if(!confirm(f.login)||generation!==f.generation)throw Object.assign(Error('changed'),{scopeChanged:true})
         return true
       },
+      async canHandoff(){
+        if(f.denied)throw Object.assign(Error('denied'),{statusCode:404})
+        return true
+      },
       async writer(){f.probes=(f.probes??0)+1;await this.check();return f.writer},
       async open(){
         assert.equal(f.writer,'free')
@@ -75,7 +79,7 @@ async function fixture(t,platform){
     desktopGateway:platform==='darwin'?undefined:desktopGateway,directory,legacy:join(directory,'legacy'),
     remember:ids=>{f.saved=ids},
     readEvent:async args=>{assert.equal(args.id,id);assert.equal(args.requireRecentStart,true);return f.event},
-    verify:async()=>account,lookup:async()=>[{id},{id:other}]})
+    verify:async()=>account,lookup:async()=>[{id,desktopIneligible:f.foreign},{id:other}]})
   session.loaded.add(id);session.loaded.add(other)
   t.after(async()=>{session.dispose();await rm(directory,{force:true,recursive:true})})
   const action=(action,extra={},target=id)=>session.action(target,{action,expectedTurnId:head,...extra})
@@ -273,6 +277,23 @@ test('identity rejection or a replacement during recovery never dispatches',asyn
     await assert.rejects(f.action('send',{text:'next',clientId:randomUUID()}),/消息未发送/)
     assert.equal(checks,1)
     assert.ok(!f.calls.some(([method])=>method==='turn/start'))
+  }
+})
+
+test('foreign history and Desktop access refusal preserve Web ownership and allow the next send',async t=>{
+  for(const reason of ['foreign','denied']){
+    const f=await fixture(t)
+    f[reason]=true
+    const view=await f.session.detail(f.id,true,true,true)
+    assert.equal(!!view.desktopIneligible,reason==='foreign')
+    await assert.rejects(f.action('desktop'),/当前账号/)
+    if(f.foreign)assert.equal(f.running,false)
+    assert.equal(f.opens,0)
+    assert.equal(f.saved,undefined)
+    assert.equal(f.session.loaded.has(f.id),true)
+    assert.equal(f.writer,'web')
+    assert.equal((await f.action('send',{text:'next',clientId:randomUUID()})).state,'accepted')
+    assert.equal(f.calls.some(([m])=>m==='thread/unsubscribe'||m==='thread/resume'),false)
   }
 })
 

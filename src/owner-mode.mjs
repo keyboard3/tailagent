@@ -1,6 +1,6 @@
 import {randomBytes,randomUUID,timingSafeEqual} from 'node:crypto'
 import {homedir} from 'node:os'
-import {readdir} from 'node:fs/promises'
+import {readdir,readFile} from 'node:fs/promises'
 import {setTimeout as delay} from 'node:timers/promises'
 import {localPath} from './install-root.mjs'
 import {createWindowsLedger} from './windows-ledger.mjs'
@@ -68,7 +68,18 @@ export async function checkReceipts(reader,dir=localPath('submissions'),ledger=c
 const userEnv=()=>Object.fromEntries(Object.entries(process.env).filter(([k])=>
   /^(SYSTEMROOT|WINDIR|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|TEMP|TMP|PROGRAMDATA|USERNAME|USERDOMAIN|HOME|PATH|TMPDIR|LANG|LC_ALL|USER|SHELL|COMSPEC|PATHEXT|PROGRAMFILES|PROGRAMFILES\(X86\))$/i.test(k)))
 
-export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeClient=createOwnerClient,
+export async function readHistoryPolicy(file=localPath('web-history.json')){
+  try{
+    const config=JSON.parse((await readFile(file,'utf8')).replace(/^\uFEFF/,''))
+    if(typeof config?.currentAccountOnly==='boolean')return config.currentAccountOnly
+  }catch(error){
+    if(error.code==='ENOENT')return false
+  }
+  console.warn('无法读取 .local/web-history.json 中的 currentAccountOnly，本次仅使用当前账号。')
+  return true
+}
+
+export function createOwnerMode({host=createOwnerHost(),gateway,recovery,currentAccountOnly=false,makeClient=createOwnerClient,
     verify=identity,makeSession=createOwnerSession,now=Date.now,env=userEnv(),cwd=homedir(),handoff={},
     receipts=checkReceipts,releaseReadiness={},platforms=createPlatforms()}={}){
   let mode='desktop',generation=randomUUID(),session,client,scope='',ticket,bound
@@ -96,6 +107,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
     const auto=mode==='waiting'&&!!job
     const shared=workspace(ctx)
     return {mode,generation,local,paired:mine,claimed:mine&&(localClaim||!!principalKey),platformOverview:true,
+      ...(mode==='phone'&&visible&&{currentAccountOnly:session?.currentAccountOnly!==false}),
       workspace:shared,trusted,canChooseAccess:shared,...(shared&&threadDesktop&&{threadDesktop:true}),
       ...(restoring&&{restoring:true}),
       platforms:!restoring&&!!(local||trusted)&&(mode==='desktop'||shared),host:host.platform==='darwin'?'Mac':'Windows',
@@ -244,7 +256,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
             '无法确认桌面账号，未接管。')
         }
       }
-      session=makeSession({client,account,host,verify,desktopGateway:threadDesktop?gateway:undefined,
+      session=makeSession({client,account,host,verify,currentAccountOnly,desktopGateway:threadDesktop?gateway:undefined,
         desktopInstance:info.running?info.instance:undefined,remember})
       if(saved)await session.restoreDesktop(saved.threads,info.running)
       await session.list()

@@ -80,6 +80,7 @@ type Detail = {
   reviewSupported?: boolean
   review?: Review
   pendingControl?: boolean
+  desktopIneligible?: boolean
   fullAccess?: boolean
   macVerificationSupported?: boolean
   collaboration?: { device: string; project: string; state: string; revision: string; taskId: string; child?: string; report?: MacVerificationReport }
@@ -344,7 +345,7 @@ const settingsAllowed = computed(() => writeAllowed.value && !activeId.value && 
 const showMacVerificationTemplate = computed(() => direct && props.host === 'Windows' &&
   detail.value?.macVerificationSupported === true && settingsAllowed.value)
 const hasMacVerificationTemplate = computed(() => draft.value.includes(macVerificationHeading))
-const canHandoff = computed(() => desktopSupported.value && settingsAllowed.value && !!latestTurn.value?.id &&
+const canHandoff = computed(() => desktopSupported.value && !detail.value?.desktopIneligible && settingsAllowed.value && !!latestTurn.value?.id &&
   ['completed', 'failed', 'interrupted'].includes(latestTurn.value.status) && !pinning.value &&
   !attachments.value.state.preparing && !attachments.value.state.items.length)
 const canReclaim = computed(() => desktopSupported.value && ready.value && !!desktop.value && !activeId.value && latestTurn.value?.status !== 'unknown' &&
@@ -1600,7 +1601,7 @@ onBeforeUnmount(() => {
                       <button v-if="desktopSupported && detail?.turns.length" type="button" class="phone-handoff"
                         :disabled="!canHandoff" @click="close(); perform('desktop', {})">
                         <Monitor :size="18" aria-hidden="true" />
-                        <span>将此会话交给桌面<small>{{ canHandoff ? '用于原生 Computer Use。其他会话仍由 Web 主控，草稿不会自动发送。' : '请先移除附件或等待当前操作结束。' }}</small></span>
+                        <span>将此会话交给桌面<small>{{ detail?.desktopIneligible ? '无法确认此会话由当前账号创建，请继续在 Web 中使用。' : canHandoff ? '用于原生 Computer Use。其他会话仍由 Web 主控，草稿不会自动发送。' : '请先移除附件或等待当前操作结束。' }}</small></span>
                       </button>
                     </template>
                   </PhonePicker>

@@ -1,18 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {createOwnerMode} from '../src/owner-mode.mjs'
+import {createOwnerMode,readHistoryPolicy} from '../src/owner-mode.mjs'
+import {mkdtemp,rm,writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
 
-function fixture(platform='win32'){
+function fixture(platform='win32',currentAccountOnly){
   const f={running:true,reopened:0,account:{userId:'a',accountId:'b',sessionId:'c'}}
   const desktop={local:true},phone={local:false,principal:{key:'owner',recheck:async()=>true},setTicket(v){this.token=v}}
   const owner=createOwnerMode({
+    currentAccountOnly,
     host:{platform,inspect:async()=>({running:f.running,executable:'fake'}),
       requestQuit:async()=>({reason:'wait'}),owners:async()=>[],reopen:async()=>{f.reopened++}},
     gateway:{checkHandoff(){if(f.pending)throw Error('pending')},ownerIdentity:async()=>f.account},
     verify:async()=>f.account,
     makeClient:opts=>f.client={alive:true,start:async()=>{},async close(){this.alive=false;opts.onExit()}},
     platforms:{busy:()=>false,close:async()=>{},request:async(path,data,principal)=>({principal})},
-    makeSession:()=>({loaded:new Set(),active:new Map(),get activityRevision(){return f.revision},
+    makeSession:({currentAccountOnly})=>({currentAccountOnly,loaded:new Set(),active:new Map(),get activityRevision(){return f.revision},
       image:(id,key)=>f.image(id,key),markRead:async(id,key)=>f.markRead(id,key),list:async()=>['ok'],dispose(){},
       action:async(...args)=>f.action(...args),listen:async(...args)=>f.listen(...args),
       canRelease:async()=>{if(f.active)throw Error('active')}})
@@ -22,6 +26,37 @@ function fixture(platform='win32'){
   const claim=async()=>post('/claim')
   return Object.assign(f,{owner,status,post,claim,desktop,phone})
 }
+
+test('history defaults to all accounts and invalid settings fall back to current account',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'history-config-'))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  const file=join(dir,'web-history.json')
+  assert.equal(await readHistoryPolicy(file),false)
+  for(const value of [true,false]){
+    await writeFile(file,'\uFEFF'+JSON.stringify({currentAccountOnly:value}))
+    assert.equal(await readHistoryPolicy(file),value)
+  }
+  for(const invalid of ['{','{"currentAccountOnly":"false"}']){
+    await writeFile(file,invalid)
+    assert.equal(await readHistoryPolicy(file),true)
+  }
+})
+
+for(const [platform,policy] of [['darwin',undefined],['win32',true]])
+test(platform+' uses host history policy across takeovers regardless of browser options',async t=>{
+  const f=fixture(platform,policy)
+  t.after(()=>f.owner.close())
+  f.running=false
+  for(const option of [{currentAccountOnly:!policy},{}]){
+    if(!(await f.status()).paired)await f.claim()
+    await f.post('/take',{automatic:true,...option})
+    for(let n=0;n<30&&(await f.status()).mode==='waiting';n++)await new Promise(r=>setTimeout(r,5))
+    const status=await f.status()
+    assert.equal(status.mode,'phone')
+    assert.equal(status.currentAccountOnly,policy??false)
+    await f.post('/release')
+  }
+})
 
 test('a claim requires a verified identity and a current generation and can be revoked',async()=>{
   const f=fixture()

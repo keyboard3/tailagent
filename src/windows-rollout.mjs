@@ -114,20 +114,21 @@ async function compressedLine(file) {
   return line;
 }
 
-function parseHeader(line, id, expectedParent) {
+function parseHeader(line, id, expectedParent, history) {
   if (!line) return null;
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(line);
   const { type, payload } = JSON.parse(text);
   if (type !== 'session_meta' || payload?.id !== id ||
       (payload.account_scoped !== undefined && typeof payload.account_scoped !== 'boolean')) return null;
   const { creator_user_id: userId, creator_account_id: accountId } = payload;
-  if (![userId, accountId].every(value => typeof value === 'string' && value && value.trim() === value)) return null;
+  if (![userId, accountId].every(value => typeof value === 'string' && value && value.trim() === value))
+    return history && !expectedParent ? {} : null;
   if (expectedParent && (payload.parent_thread_id !== expectedParent ||
       payload.source?.subagent?.thread_spawn?.parent_thread_id !== expectedParent)) return null;
   return { userId, accountId };
 }
 
-async function readRollout({ home, path, id, expectedParent }, read) {
+async function readRollout({ home, path, id, expectedParent }, read, history = false) {
   try {
     const explicit = path.endsWith('.jsonl.zst');
     const plain = localPath(explicit ? path.slice(0, -4) : path);
@@ -142,7 +143,7 @@ async function readRollout({ home, path, id, expectedParent }, read) {
       const stat = await file.stat(statOptions);
       if (fileIdentity(stat) !== before.file) return null;
       const line = compressed ? await compressedLine(file) : await firstLine(chunks(file, maxLine + 1));
-      const header = parseHeader(line, id, expectedParent);
+      const header = parseHeader(line, id, expectedParent, history);
       if (!header) return null;
       const result = read ? await read(file, compressed, Number(stat.size)) : header;
       if (!result || fileIdentity(await file.stat(statOptions)) !== before.file) return null;
@@ -242,6 +243,10 @@ async function readEvent(file, compressed, size) {
   if (compressed) return compressedTail(file, size);
   const offset = Math.max(0, size - tailLimit);
   return parseEvent(await readBytes(file, offset, size - offset), offset > 0);
+}
+
+export function readHistoryHeader(args) {
+  return readRollout(args, undefined, true);
 }
 
 export function readWindowsHeader(args) {
