@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto'
+import {inspectRevision,macTools,sameRevision} from './collaboration.mjs'
 import {projectManager} from './owner-projects.mjs'
 import {checked} from './project-folders.mjs'
 import {prepareInput,validateOwnerFiles} from './owner-attachments.mjs'
@@ -6,6 +7,7 @@ import {mkdir, readFile, writeFile} from 'node:fs/promises'
 import {basename, dirname, isAbsolute, join, normalize, parse} from 'node:path'
 
 const uuid=/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
+const verificationFields=new Set(['clientId','projectKey','text','verification'])
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('base64url')
 const valid=(value,message)=>{
   if(!value)throw Object.assign(new Error(message),{publicMessage:message,statusCode:409})
@@ -17,11 +19,12 @@ const pathKey=value=>{
   return process.platform==='win32'?path.toLowerCase():path
 }
 
-export function ownerCreation({client,host,authorize,lookup,account,directory,models,loaded,active,ended,ambiguous,rowFor,reserveFirst,clearFirst,projectOptions,uploadStore,fullAccess,webAllowed}){
+export function ownerCreation({client,host,authorize,lookup,account,directory,models,loaded,active,ended,ambiguous,rowFor,reserveFirst,clearFirst,projectOptions,uploadStore,fullAccess,webAllowed,team,reviews,inspectCollaborationRevision=inspectRevision}){
   const manager=projectManager({client,authorize,alone,canCreate,account,...projectOptions})
   let managing=false
   const root=join(directory,'creations',digest([account.userId,account.accountId,account.sessionId]))
   const creating=new Set()
+  const verificationKeys=new Set()
   const keys=new Set()
   // Keep the native project idempotency key stable while isolating browser choices.
   const choiceKey=(cwd,projectId,delegated)=>digest(delegated?['delegated',cwd,projectId]:[cwd,projectId])
@@ -51,7 +54,7 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
   async function projects(delegated=false){
     const choices=await catalog(delegated)
     const key=temporaryKey(delegated), {name}=manager.temporary
-    return {projects:[...choices.values()].map(({key,name,parent,source})=>({key,name,parent,source})),temporary:{key,name,parent:'',source:'',temporary:true},manage:true}
+    return {projects:[...choices.values()].map(({key,name,parent,source})=>({key,name,parent,source})),temporary:{key,name,parent:'',source:'',temporary:true},manage:true,reviewSupported:!!reviews}
   }
   async function manageProject(data,delegated=false){
     valid(!managing,'上一个项目操作仍在进行。')
@@ -105,9 +108,18 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
     valid(await webAllowed(),'无法确认桌面身份，未新建会话。')
     await authorize()
   }
-  async function create(data,recheckUpload,delegated=false,stage){
+  async function verification(key){
+    const choice=(await catalog(true)).get(key)
+    valid(choice&&await checked(choice.cwd),'项目不可用。')
+    return inspectCollaborationRevision(choice.cwd)
+  }
+  async function create(data,recheckUpload,delegated=false,bridge,stage){
     const {clientId:key,text,projectKey,model,effort,files}=data
-    validateOwnerFiles(files)
+    const verificationTask=Object.hasOwn(data,'verification')
+    if(!verificationTask){
+      valid(data.review===undefined||data.review===true&&reviews,'无法启用任务验收。')
+      validateOwnerFiles(files)
+    }
     valid(typeof key==='string'&&uuid.test(key)&&typeof text==='string'&&(text.trim()||files?.length)&&text.length<=100000,'请输入有效的首条消息。')
     valid(typeof projectKey==='string'&&projectKey.length===43&&!Object.hasOwn(data,'cwd')&&!Object.hasOwn(data,'projectId'),'请从列表选择项目。')
     if(keys.has(key))return {state:'unknown'}
@@ -120,6 +132,13 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       started=true
       const choice=projectKey===temporaryKey(delegated)?manager.temporary:(await catalog(delegated)).get(projectKey)
       valid(choice,'项目列表已变化，请重新选择。')
+      if(verificationTask){
+        valid(host.platform==='darwin'&&delegated&&!choice.temporary,'仅允许 Mac 代理只读验证。')
+        valid(Object.keys(data).every(field=>verificationFields.has(field))&&data.verification&&
+          Object.keys(data.verification).length===3&&['repo','head','clean'].every(k=>Object.hasOwn(data.verification,k)),
+          '验证请求包含无效字段。')
+        valid(sameRevision(data.verification,await verification(projectKey)),'工作区版本不一致。')
+      }
       if(choice.temporary)await manager.prepareScratch()
       const {cwd,projectId}=choice
       if(model||effort)valid(model&&effort&&(await models()).models.some(m=>m.id===model&&m.efforts.includes(effort)),'模型或思考强度不可用，请重新选择。')
@@ -129,12 +148,17 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       valid(await checked(cwd),'项目目录不可用，请更换项目。')
       // Only this preset is selectable. Never forward arbitrary client configuration.
       const full=data.accessMode==='full'
-      valid(data.accessMode===undefined||(full&&!delegated&&!data.verification),'无法使用该权限模式。')
+      valid(data.accessMode===undefined||(full&&!delegated&&!verificationTask),'无法使用该权限模式。')
       if(full)await recheckUpload?.()
+      const collaborate=bridge&&team&&host.platform==='win32'&&!delegated&&!choice.temporary
       const startedThread=await client.request('thread/start',{cwd,ephemeral:false,
         ...(full?{sandbox:'danger-full-access',approvalPolicy:'never'}:{}),...(projectId?{projectId}:{}),
+        ...(collaborate?{dynamicTools:macTools}:{}),
+        ...(verificationTask?{sandbox:'read-only',approvalPolicy:'never'}:{}),
         ...(model?{model,config:{model_reasoning_effort:effort}}:{})})
       const {thread}=startedThread
+      if(verificationTask)valid(startedThread.sandbox?.type==='readOnly'&&startedThread.sandbox.networkAccess!==true&&
+        startedThread.approvalPolicy==='never','无法确认只读权限。')
       if(full)valid(startedThread.sandbox?.type==='dangerFullAccess'&&startedThread.approvalPolicy==='never','Codex 未确认完整访问权限，首条消息未发送。')
       valid(uuid.test(thread?.id)&&thread.ephemeral===false&&!thread.parentThreadId&&thread.status?.type==='idle'&&
         !thread.attachedToThreadId&&!thread.turns?.length&&pathKey(thread.cwd)===pathKey(cwd)&&
@@ -157,14 +181,25 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
         await checkWriter()
       })
       if(full)await recheckUpload?.()
+      if(data.review)await reviews.prepare(id,key)
       await reserveFirst(id,key)
       stage?.('reserve')
+      if(verificationTask){
+        valid(sameRevision(data.verification,await verification(projectKey)),'提交前项目版本已变化。')
+        await recheckUpload?.()
+        verificationKeys.add(key)
+      }
+      if(collaborate){
+        team.enable(id)
+        team.bind(id,cwd,bridge)
+      }
       dispatch=true
       const result=await client.request('turn/start',{threadId:id,clientUserMessageId:key,input:prepared.input})
       confirmed=true
       const turnId=result.turn?.id
       valid(typeof turnId==='string'&&turnId,'未确认首条消息，请先核对。')
       if(!ended.has(turnId))active.set(id,turnId)
+      if(data.review)await reviews.bind(id,key,turnId).catch(()=>{})
       await write(key,'accepted',turnId)
       await clearFirst(id,key)
       stage?.('ack')
@@ -181,6 +216,7 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
     }catch(error){
       if(!started)throw error
       if(!dispatch||(!confirmed&&(error.dispatched===false||Number.isInteger(error.rpcCode)))){
+        if(id&&data.review)await reviews.cancel(id,key).catch(()=>{})
         await prepared?.discard?.()
         if(id)await clearFirst(id,key).catch(()=>{})
         await write(key,'rejected','1')
@@ -193,5 +229,6 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       if(id)creating.delete(id)
     }
   }
-  return {create,creation,projects,creating,manageProject,isScratch:manager.isScratch}
+  return {create,creation,projects,verification,creating,manageProject,isScratch:manager.isScratch,
+    verificationReceipt:key=>verificationKeys.has(key)?creation(key):undefined}
 }

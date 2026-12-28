@@ -7,7 +7,7 @@ import { withFiles, showAttachments } from './attachment-text.mjs';
 import { createImageRegistry, imageKeyPattern, messageImageSources } from './images.mjs';
 import { createReplyFeed } from './replies.mjs';
 import { createRolloutWatch } from './rollout-watch.mjs';
-import { createTaskFeed } from './tasks.mjs';
+import { activeStatus, createTaskFeed } from './tasks.mjs';
 import { createTransport } from './transport.mjs';
 import { heartbeat, heartbeatInput } from './heartbeat.mjs';
 import { turnQuestions } from './turn-questions.mjs';
@@ -119,6 +119,21 @@ export function threadSummary(thread) {
     canPin: isPinEligible(thread) && pinState !== undefined && thread.status?.type === 'notLoaded',
     updatedAt: Number.isSafeInteger(thread.updatedAt) ? thread.updatedAt : 0
   };
+}
+
+// Use the runtime already returned by thread/list. Polling the whole task
+// feed would also read turn history for every idle thread on each refresh.
+function desktopSummary(thread) {
+  const summary = threadSummary(thread);
+  if (thread.attachedToThreadId != null) return summary;
+  if (thread.status?.type === 'active') {
+    summary.running = true;
+    const status = activeStatus(thread.status.activeFlags);
+    if (status !== 'running') summary.attention = status;
+    if (!Array.isArray(thread.status.activeFlags)) summary.attentionUnknown = true;
+  } else if (thread.status?.type === 'idle') summary.running = false;
+  else if (thread.status?.type === 'unknown') summary.attentionUnknown = true;
+  return summary;
 }
 
 function visibleMessage(item) {
@@ -811,11 +826,11 @@ export function createGateway({ socket, guard, wake, allowedPins, allowPinnedSen
       // A state-file wake must not trigger a rollout scan that can update the same index.
       const page = await threadPage({ cursor: inputCursor(cursor), useStateDbOnly: stateOnly || undefined });
       const unique = new Map(page.data.filter(isOrdinary).map(thread => [thread.id, thread]));
-      const result = { threads: [...unique.values()].map(threadSummary), nextCursor: page.nextCursor };
+      const result = { threads: [...unique.values()].map(desktopSummary), nextCursor: page.nextCursor };
       if (cursor) return result;
       try {
         const pins = await pinnedThreads(true);
-        const current = new Map(pins.threads.map(thread => [thread.id, threadSummary(thread)]));
+        const current = new Map(pins.threads.map(thread => [thread.id, desktopSummary(thread)]));
         const recent = result.threads.filter(t => !current.has(t.id));
         result.threads = [...current.values(), ...recent];
         if (pins.nextCursor) result.pinNotice = '当前仅展示前 100 条置顶。';

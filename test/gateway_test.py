@@ -152,6 +152,20 @@ class TestWorkspace(unittest.IsolatedAsyncioTestCase):
 
 
 class TestGateway(unittest.IsolatedAsyncioTestCase):
+    async def test_waiting_activity_without_prompt_content(self):
+        c = Client()
+        g = Gateway(c)
+        await g.handle('catalog', {})
+        await g.handle('open', {'sid':'d'})
+        for kind in ('approval.request', 'approval.settled', 'clarify.request', 'clarify.settled'):
+            c.events.put_nowait(dict(params=dict(session_id='d', type=kind, payload=dict(text='private'))))
+        c.events.put_nowait(RuntimeError('disconnected'))
+        notifications = []
+        with patch('hermes_gateway.emit', notifications.append):
+            await g.pump()
+        self.assertEqual([n['params']['waiting'] for n in notifications], [True, False, True, False])
+        self.assertNotIn('private', str(notifications))
+
     async def test_activity_notification_without_gateway_requests(self):
         c = HistoryClient()
         g = Gateway(c)

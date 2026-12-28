@@ -38,8 +38,20 @@ function save(name: string, list: Visit[]) {
 }
 let remote: Visit[] = []
 let target = ''
-let exact: {platform:Platform;scope:string;id:string}|undefined
-export function aimThread(platform:Platform,scope:string,id:string){ exact={platform,scope,id} }
+// A request jump is consumed alongside the exact thread. Never put it in
+// visit history, cross-origin handoff data or a URL.
+export type RequestTarget={scope:string; generation:string; id:string; requestId:string}
+let exact: {platform:Platform;scope:string;id:string;request?:RequestTarget}|undefined
+export function aimThread(platform:Platform,scope:string,id:string,request?:RequestTarget){ exact={platform,scope,id,request} }
+export function incomingRequest(){
+  return exact?.platform==='codex'?exact.request:undefined
+}
+export function takeExact(platform:Platform,scope:string){
+  if(exact?.platform!==platform)return ''
+  const row=exact
+  exact=undefined
+  return row.scope===scope?row.id:''
+}
 let imported = false
 export function activate(platform: Platform, scope: string, consume = true) {
   if (!scope) return ''
@@ -50,11 +62,7 @@ export function activate(platform: Platform, scope: string, consume = true) {
   const cache = 'mobidesk:across:' + scope
   if (imported) { save(cache, remote); imported = false }
   else if (!remote.length) remote = read(cache)
-  if(consume && exact?.platform===platform){
-    const row=exact
-    exact=undefined
-    return row.scope===scope?row.id:''
-  }
+  if(consume && exact?.platform===platform)return takeExact(platform,scope)
   const id = consume && read(key).find(row => row.alias === target)?.id
   if (id) target = ''
   return id || ''

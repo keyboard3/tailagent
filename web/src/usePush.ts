@@ -25,17 +25,19 @@ class PushRequestError extends Error {
 }
 
 // Never display a provider's raw exception: it can contain a subscription URL.
-function activationError(cause: unknown, registering: boolean) {
+function activationError(cause: unknown, registering: boolean, host: string) {
   if (Notification.permission === 'denied') return '系统通知权限已关闭。请在浏览器或系统设置中允许通知后重试。'
   if (cause instanceof PushRequestError) {
     if (cause.reason === 'provider') return '此浏览器的推送服务暂不支持（P3-provider）。'
     if (cause.reason === 'expired') return '设备订阅已过期，请重新开启（P3-expired）。'
-    if (cause.status === 403) return 'Mac 拒绝了当前来源，请从原私网地址打开（P3-403）。'
+    if (cause.status === 403) return host === 'Mac'
+      ? 'Mac 拒绝了当前来源，请从原私网地址打开（P3-403）。'
+      : `${host}拒绝了通知请求。请核对当前账号和私网连接后重试（P3-403）。`
     if (cause.status === 409) return '订阅信息不匹配，请先关闭再重新开启（P3-409）。'
     if (cause.status === 429) return '已达到订阅设备上限（P3-429）。'
-    return `Mac 未保存订阅（P3-${cause.status}）。请检查私网连接后重试。`
+    return `${host}未保存订阅（P3-${cause.status}）。请检查私网连接后重试。`
   }
-  if (registering) return '设备已订阅，但未确认 Mac 已保存。请检查私网连接后重试（P3-network）。'
+  if (registering) return `设备已订阅，但未确认${host}已保存。请检查私网连接后重试（P3-network）。`
   const name = cause instanceof Error ? cause.name : ''
   if (name === 'InvalidStateError') return '浏览器订阅状态需要刷新，请再点一次开启（P2-state）。'
   if (name === 'NotAllowedError') return '浏览器未允许推送。请检查系统通知权限并从主屏幕打开（P2-permission）。'
@@ -110,17 +112,20 @@ async function pushRequest<T>(options?: RequestInit): Promise<T> {
 }
 
 export function usePush(options: {
-  disabled?: boolean
   settingsOpen: Ref<boolean>
-  replies: Ref<Reply[]>
-  unreadReplies: Ref<Reply[]>
-  feedRevision: Ref<number>
-  pollReplies: () => Promise<boolean> | undefined
-  refreshAfterPush: () => Promise<boolean | undefined>
-  openReply: (id: string) => void
+  headers?: Record<string, string>
+  host?: string
+  replyFeed?: {
+    replies: Ref<Reply[]>
+    unreadReplies: Ref<Reply[]>
+    feedRevision: Ref<number>
+    pollReplies: () => Promise<boolean> | undefined
+    refreshAfterPush: () => Promise<boolean | undefined>
+    openReply: (id: string) => void
+  }
 }) {
-  const { settingsOpen, replies, unreadReplies, feedRevision, pollReplies, refreshAfterPush, openReply } = options
-  const supported = !options.disabled && window.isSecureContext && 'serviceWorker' in navigator &&
+  const { settingsOpen, replyFeed, host = 'Mac' } = options
+  const supported = window.isSecureContext && 'serviceWorker' in navigator &&
     'PushManager' in window && 'Notification' in window && typeof ServiceWorkerRegistration !== 'undefined' &&
     'showNotification' in ServiceWorkerRegistration.prototype
   const enabled = ref(readSetting() === 'on')
@@ -139,8 +144,9 @@ export function usePush(options: {
   const expected = new Map<string, { identity?: Identity; revision: number }>()
 
   const snapshot = computed(() => {
-    const unread = new Set(unreadReplies.value)
-    return replies.value.map(reply => ({
+    if (!replyFeed) return []
+    const unread = new Set(replyFeed.unreadReplies.value)
+    return replyFeed.replies.value.map(reply => ({
       threadId: reply.thread.id, turnId: reply.turnId, itemId: reply.itemId, at: reply.at, unread: unread.has(reply),
     }))
   })
@@ -150,7 +156,9 @@ export function usePush(options: {
     if (error.value) return error.value
     if (busy.value) return closing.value ? '正在关闭系统通知…' : '正在开启系统通知…'
     if (status.value === 'checking') return '正在检查此设备的通知订阅…'
-    if (status.value === 'on') return '系统通知已开启。支持数字角标的设备会显示未读会话数。部分 Android 设备只显示通知点。'
+    if (status.value === 'on') return replyFeed
+      ? '系统通知已开启。支持数字角标的设备会显示未读会话数。部分 Android 设备只显示通知点。'
+      : '此设备已开启待办通知。'
     if (status.value === 'repair') return '此设备的通知订阅需要重新开启。'
     if (preparation.value === 'loading') return '正在准备系统通知…'
     return '系统通知已关闭。'
@@ -169,7 +177,7 @@ export function usePush(options: {
   function post(action: Action, current: PushSubscription, rows?: typeof seen.value) {
     return pushRequest<{ subscribed: boolean }>({
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Mobile-Request': '1' },
+      headers: { ...options.headers, 'Content-Type': 'application/json', 'X-Mobile-Request': '1' },
       body: JSON.stringify({ action, subscription: current.toJSON(), seen: rows }),
     })
   }
@@ -184,7 +192,7 @@ export function usePush(options: {
     preparation.value = 'loading'
     error.value = ''
     try {
-      const { publicKey } = await pushRequest<{ publicKey: string }>()
+      const { publicKey } = await pushRequest<{ publicKey: string }>({ headers: options.headers })
       const base64 = publicKey.replace(/-/g, '+').replace(/_/g, '/')
       const key = Uint8Array.from(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')), char => char.charCodeAt(0))
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -240,21 +248,20 @@ export function usePush(options: {
       registering = true
       saveSetting('on')
       await syncing
-      // The Mac establishes a subscription-time baseline even if history is unavailable.
-      const rows = feedRevision.value ? seen.value : []
+      const rows = replyFeed && (replyFeed.feedRevision.value ? seen.value : [])
       const result = await post('subscribe', subscription, rows)
       if (!result.subscribed) throw new PushRequestError(400, 'expired')
-      if (!feedRevision.value) void pollReplies()
+      if (replyFeed && !replyFeed.feedRevision.value) void replyFeed.pollReplies()
       lastSync = JSON.stringify(rows)
       status.value = 'on'
     } catch (cause) {
       status.value = enabled.value ? 'repair' : 'off'
-      error.value = activationError(cause, registering)
+      error.value = activationError(cause, registering, host)
       if (!registering && cause instanceof Error &&
           (cause.name === 'InvalidStateError' || registration?.active?.state !== 'activated')) {
         preparation.value = 'idle'
         await prepare()
-        if (!error.value) error.value = activationError(cause, false)
+        if (!error.value) error.value = activationError(cause, false, host)
       }
     } finally {
       busy.value = false
@@ -298,6 +305,7 @@ export function usePush(options: {
     try {
       if (status.value === 'checking') {
         registration ??= await navigator.serviceWorker.getRegistration('/')
+        void registration?.update().catch(() => { /* An installed worker remains usable. */ })
         subscription = await registration?.pushManager.getSubscription() ?? null
         if (!subscription || Notification.permission !== 'granted') {
           status.value = 'repair'
@@ -305,7 +313,7 @@ export function usePush(options: {
         }
       }
       if (!enabled.value || !subscription) return
-      const rows = seen.value
+      const rows = replyFeed && seen.value
       const key = JSON.stringify(rows)
       if (status.value === 'on' && key === lastSync) return
       const result = await post('sync', subscription, rows)
@@ -320,7 +328,7 @@ export function usePush(options: {
   }
 
   function requestSync() {
-    if (!supported || !mounted || !enabled.value || status.value === 'repair' || !feedRevision.value ||
+    if (!supported || !mounted || !enabled.value || status.value === 'repair' || (replyFeed && !replyFeed.feedRevision.value) ||
         !navigator.onLine || document.visibilityState !== 'visible') return
     if (syncing || busy.value) {
       syncQueued = true
@@ -338,6 +346,7 @@ export function usePush(options: {
   let surfaceQueued = false
 
   async function updateSurface() {
+    if (!replyFeed) return
     const worker = registration ?? await navigator.serviceWorker.getRegistration('/').catch(() => undefined)
     const notifications = await worker?.getNotifications?.().catch(() => [])
     const rows = new Map(snapshot.value.map(row => [row.threadId, row]))
@@ -358,17 +367,17 @@ export function usePush(options: {
       const row = rows.get(id)
       const matches = row && arrival.identity && row.turnId === arrival.identity.turnId && row.itemId === arrival.identity.itemId
       // Keep the worker's badge while the feed catches up. The next periodic refresh can still recalibrate it.
-      if (matches || feedRevision.value >= arrival.revision + 2) expected.delete(id)
+      if (matches || replyFeed.feedRevision.value >= arrival.revision + 2) expected.delete(id)
     }
-    if (expected.size || !feedRevision.value) return
-    const count = unreadReplies.value.length
+    if (expected.size || !replyFeed.feedRevision.value) return
+    const count = replyFeed.unreadReplies.value.length
     if (count) await navigator.setAppBadge?.(count)
     else if (navigator.clearAppBadge) await navigator.clearAppBadge()
     else await navigator.setAppBadge?.(0)
   }
 
   function requestSurfaceUpdate() {
-    if (options.disabled || !mounted || !('serviceWorker' in navigator) || (enabled.value && !feedRevision.value)) return
+    if (!replyFeed || !mounted || !('serviceWorker' in navigator) || (enabled.value && !replyFeed.feedRevision.value)) return
     if (updatingSurface) {
       surfaceQueued = true
       return
@@ -382,13 +391,13 @@ export function usePush(options: {
   }
 
   function onMessage(event: MessageEvent) {
-    if (event.origin && event.origin !== location.origin) return
+    if (!replyFeed || (event.origin && event.origin !== location.origin)) return
     const data = event.data
     if (!data || typeof data.threadId !== 'string' || !pushThreadId.test(data.threadId)) return
-    if (data.type === 'open-reply') openReply(data.threadId)
+    if (data.type === 'open-reply') replyFeed.openReply(data.threadId)
     if (data.type === 'reply-arrived') {
-      expected.set(data.threadId, { identity: identity(data), revision: feedRevision.value })
-      void refreshAfterPush()
+      expected.set(data.threadId, { identity: identity(data), revision: replyFeed.feedRevision.value })
+      void replyFeed.refreshAfterPush()
       requestSurfaceUpdate()
     }
   }
@@ -410,22 +419,33 @@ export function usePush(options: {
     requestSurfaceUpdate()
   }
 
-  watch(settingsOpen, open => { if (open) void prepare() })
-  watch([seen, feedRevision], () => { requestSync(); requestSurfaceUpdate() })
+  function checkCurrentMode() {
+    if (options.headers && status.value === 'on') lastSync = undefined
+    requestSync()
+  }
+
+  watch(settingsOpen, open => {
+    if (!open) return
+    checkCurrentMode()
+    void prepare()
+  })
+  if (replyFeed) watch([seen, replyFeed.feedRevision], () => { requestSync(); requestSurfaceUpdate() })
   onMounted(() => {
-    if (options.disabled) return
     mounted = true
-    navigator.serviceWorker?.addEventListener('message', onMessage)
+    if (replyFeed) navigator.serviceWorker?.addEventListener('message', onMessage)
     window.addEventListener('storage', onStorage)
+    window.addEventListener('online', checkCurrentMode)
+    document.addEventListener('visibilitychange', checkCurrentMode)
     if (supported && closing.value) void disable()
     requestSync()
     requestSurfaceUpdate()
   })
   onBeforeUnmount(() => {
-    if (options.disabled) return
     mounted = false
-    navigator.serviceWorker?.removeEventListener('message', onMessage)
+    if (replyFeed) navigator.serviceWorker?.removeEventListener('message', onMessage)
     window.removeEventListener('storage', onStorage)
+    window.removeEventListener('online', checkCurrentMode)
+    document.removeEventListener('visibilitychange', checkCurrentMode)
   })
 
   return { busy, message, preparation, showEnable, showDisable, enable, disable }

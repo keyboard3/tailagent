@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, provide } from 'vue'
+import { computed, ref, provide, onMounted, onBeforeUnmount } from 'vue'
 import { Check, Laptop, Monitor, RefreshCw, X, ChevronRight } from 'lucide-vue-next'
 import OwnerShell from './OwnerShell.vue'
-import { deviceKey, deviceEntry, type Device, type DeviceRole } from './devices'
+import { deviceKey, deviceEntry, localEntry, type Device, type DeviceRole } from './devices'
+import FirstConnection from './FirstConnection.vue'
 import type { Platform } from './platform'
 import { aim, aimThread, changeDevice, forgetDevice } from './recent'
 import { provideActivity, type ActivityRow } from './activity'
@@ -10,7 +11,31 @@ import { provideActivity, type ActivityRow } from './activity'
 const windows=document.documentElement.hasAttribute('data-windows')
 const current=ref<Device>()
 const jumpVersion=ref(0)
-const resetActivity=provideActivity(windows,row=>void jump(row.device,row.platform,'',row),deviceEntry)
+const activity=provideActivity(windows,row=>void jump(row.device,row.platform,'',row),deviceEntry)
+const inbox=ref<HTMLDialogElement>()
+const waiting=computed(()=>activity.rows.value.filter(row=>!row.device&&row.platform==='codex'&&row.attention))
+function openInbox(){
+  activity.recheck()
+  if(!inbox.value?.open)inbox.value?.showModal()
+}
+function pushMessage(event:MessageEvent){
+  if(event.data?.type==='open-inbox')openInbox()
+  if(event.data?.type==='inbox-arrived')activity.reset()
+}
+function checkInboxLink(){
+  if(location.hash!=='#inbox')return
+  history.replaceState(history.state,'',location.pathname+location.search)
+  openInbox()
+}
+onMounted(()=>{
+  navigator.serviceWorker?.addEventListener('message',pushMessage)
+  window.addEventListener('hashchange',checkInboxLink)
+  checkInboxLink()
+})
+onBeforeUnmount(()=>{
+  navigator.serviceWorker?.removeEventListener('message',pushMessage)
+  window.removeEventListener('hashchange',checkInboxLink)
+})
 const initial=ref<Platform>()
 const restricted=ref(true)
 const panel=ref<HTMLDialogElement>()
@@ -39,7 +64,7 @@ function switchTo(p?:Device,platform?:Platform,alias='',row?:ActivityRow){
   initial.value=handoffThread.value?'codex':platform
   changeDevice(p?.id||'',p?.name||'Windows')
   aim(alias)
-  if(row)aimThread(row.platform,row.scope,row.id)
+  if(row)aimThread(row.platform,row.scope,row.id,row.request)
   if(platform)jumpVersion.value++
   current.value=p
   try{
@@ -101,7 +126,7 @@ function connect(p:Device,role:DeviceRole){
       throw Error('无法确认设备授权，请刷新设备列表后重试。')
     }
     switchTo({...p,role:grant.role,until:grant.until})
-    resetActivity?.(p.id)
+    activity.reset(p.id)
   })
 }
 function choose(p:Device){
@@ -113,7 +138,7 @@ function revoke(p:Device){
   void run(async()=>{
     await call('/forget',{id:p.id})
     reset();forgetDevice(p.id)
-    resetActivity?.(p.id)
+    activity.reset(p.id)
     if(current.value?.id===p.id)switchTo()
     else await refresh()
   })
@@ -133,9 +158,29 @@ async function jump(id:string,platform:Platform,alias:string,row?:ActivityRow){
 if(deviceEntry)provide(deviceKey,{current,restricted,open,jump})
 </script>
 <template>
+  <FirstConnection v-if="localEntry" />
   <OwnerShell :key="(current ? current.id+':'+current.role : 'local')+':'+jumpVersion" :device="current" :initial-platform="initial"
     :handoff-thread="handoffThread" @selection="readThread=$event" @control="requestControl"
     @restricted="restricted=$event" @devices="open" @home="switchTo()" />
+  <dialog ref="inbox" class="devices" aria-label="通知待办" @click.self="inbox?.close()">
+    <div>
+      <header>
+        <strong>{{ windows?'Windows':'Mac' }} · 当前待办</strong>
+        <button aria-label="重新核对待办" :disabled="activity.loading.value" @click="activity.recheck"><RefreshCw :size="17"/></button>
+        <button aria-label="关闭通知待办" @click="inbox?.close()"><X :size="19"/></button>
+      </header>
+      <p v-if="activity.loading.value" role="status">正在核对账号和请求…</p>
+      <template v-else>
+        <p v-if="activity.note.value" role="status">{{ activity.note.value }}</p>
+        <p v-if="!waiting.length">当前没有可查看的 Codex 待办。请求可能已处理，或访问权限已变化。</p>
+        <button v-for="row in waiting" :key="row.id" class="device" :disabled="busy"
+          @click="inbox?.close(); jump('', 'codex', '', row)">
+          <span>{{ row.title || '未命名会话' }}<small>{{ row.attention==='waitingBoth'?'待答和审批':row.attention==='waitingAnswer'?'待答':'待审批' }} · {{ row.access }}</small></span>
+          <ChevronRight :size="17"/>
+        </button>
+      </template>
+    </div>
+  </dialog>
   <dialog ref="panel" class="devices" aria-label="设备管理" @close="reset" @cancel="busy&&$event.preventDefault()" @click.self="!busy&&panel?.close()">
     <div>
       <header><strong>设备管理</strong><button aria-label="刷新设备" :disabled="busy" @click="run(refresh)"><RefreshCw :size="17"/></button><button aria-label="关闭设备管理" :disabled="busy" @click="panel?.close()"><X :size="19"/></button></header>

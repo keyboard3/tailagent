@@ -3,7 +3,13 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open, rename, unlink, writeFile } from 'node:fs/promises';
 import { Agent } from 'node:https';
 import { isAbsolute, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { generateVAPIDKeys, sendNotification } from 'web-push';
+import { protectPushState, unprotectPushState } from './windows-push-state.mjs';
+
+const windows = process.platform === 'win32';
+const scopePattern = /^[\w-]{43}$/;
+const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
 const providers = new Set(['fcm.googleapis.com', 'web.push.apple.com', 'updates.push.services.mozilla.com']);
 const deviceLimit = 8;
@@ -117,17 +123,23 @@ function trimRecent(recent, now) {
 }
 
 function privateEntry(entry) {
-  return (entry.mode & 0o077) === 0 && (!process.getuid || entry.uid === process.getuid());
+  // Windows mode bits cannot express per-user protection. Only accept a
+  // DPAPI CurrentUser envelope on that platform, including the first read.
+  return windows || ((entry.mode & 0o077) === 0 && (!process.getuid || entry.uid === process.getuid()));
 }
 
 async function readState(path) {
   let file;
-  try { file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+  try {
+    if (windows && !(await lstat(path)).isFile()) throw new Error(storageError);
+    file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  }
   catch (error) { if (error.code === 'ENOENT') return; throw error; }
   try {
     const stat = await file.stat();
-    if (!stat.isFile() || !privateEntry(stat) || stat.nlink !== 1 || stat.size > 8 * 1024 ** 2) throw new Error(storageError);
-    return JSON.parse(await file.readFile('utf8'));
+    if (!stat.isFile() || !privateEntry(stat) || stat.nlink !== 1 || stat.size > (windows ? 12 : 8) * 1024 ** 2) throw new Error(storageError);
+    const contents = await file.readFile('utf8');
+    return JSON.parse(windows ? await unprotectPushState(contents) : contents);
   } finally { await file.close(); }
 }
 
@@ -137,8 +149,16 @@ async function saveState(path, vapid, devices) {
     ...device, recent: [...device.recent.values()]
   })) });
   try {
-    await writeFile(temporary, contents, { flag: 'wx', mode: 0o600, flush: true });
-    await rename(temporary, path);
+    await writeFile(temporary, windows ? await protectPushState(contents) : contents, { flag: 'wx', mode: 0o600, flush: true });
+    // A reader on Windows can briefly prevent replacement. Retry only the
+    // atomic rename, never the network delivery that produced this state.
+    for (let attempt = 0; ; attempt++) {
+      try { await rename(temporary, path); break; }
+      catch (error) {
+        if (!windows || attempt >= 4 || !['EBUSY', 'EPERM', 'EACCES'].includes(error.code)) throw error;
+        await delay(25 * 2 ** attempt);
+      }
+    }
   } catch {
     await unlink(temporary).catch(() => {});
     throw failure(503, storageError);
@@ -159,7 +179,14 @@ function restoreDevices(saved) {
         !ties.every(key => typeof key === 'string' && key.length <= 265)) throw new Error(storageError);
       recent.set(reply.threadId, { ...reply, ties });
     }
-    devices.set(subscription.endpoint, { subscription, subscribedAt: device.subscribedAt, recent });
+    // Pre-inbox state only subscribed to the Mac desktop reply feed.
+    const { ownerScope, desktopScope = ownerScope ? undefined : 'mac', ownerSeen = [], desktopSeen = [] } = device;
+    if ((ownerScope != null && !scopePattern.test(ownerScope)) ||
+        (desktopScope != null && desktopScope !== 'mac' && !scopePattern.test(desktopScope)) ||
+        ![ownerSeen, desktopSeen].every(rows => Array.isArray(rows) && rows.length <= recentLimit &&
+          rows.every(key => typeof key === 'string' && key.length <= 64))) throw new Error(storageError);
+    devices.set(subscription.endpoint, { subscription, subscribedAt: device.subscribedAt, recent,
+      ownerScope, desktopScope, ownerSeen, desktopSeen });
   }
   return devices;
 }
@@ -181,7 +208,7 @@ async function requestPush(send, subscription, payload, options) {
   }
 }
 
-export async function createPush({ gateway, root, subject, send = sendNotification, interval = 10_000 }) {
+export async function createPush({ gateway, owner, root, subject, send = sendNotification, interval = 10_000 }) {
   if (!isAbsolute(root)) throw new Error(storageError);
   const directoryPath = resolve(root);
   const path = join(directoryPath, 'state.json');
@@ -216,11 +243,17 @@ export async function createPush({ gateway, root, subject, send = sendNotificati
     return operation;
   }
 
-  async function commit(endpoint, device) {
+  async function commit(endpoint, device, delivered = false) {
     const next = new Map(devices);
     if (device) next.set(endpoint, device);
     else next.delete(endpoint);
-    await saveState(path, vapid, next);
+    try { await saveState(path, vapid, next); }
+    catch (error) {
+      // Retain a completed delivery in this process even if persistence
+      // failed. The next successful state write includes this receipt.
+      if (delivered) devices = next;
+      throw error;
+    }
     devices = next;
     schedule();
   }
@@ -237,7 +270,11 @@ export async function createPush({ gateway, root, subject, send = sendNotificati
     }
   }
 
-  async function handle(body) {
+  async function handle(body, channel = { desktopScope: 'mac' }) {
+    const web = Object.hasOwn(channel, 'ownerScope');
+    const field = web ? 'ownerScope' : 'desktopScope';
+    const scope = channel[field];
+    if (!(scope === 'mac' && !web && !gateway.forScope) && !scopePattern.test(scope)) throw failure(403, invalidInput);
     const now = Date.now();
     if (!objectWith(body, ['action', 'subscription', 'seen']) ||
         !['subscribe', 'sync', 'unsubscribe'].includes(body.action)) throw failure(400, invalidInput);
@@ -256,16 +293,27 @@ export async function createPush({ gateway, root, subject, send = sendNotificati
         if (current) await commit(endpoint);
         return { subscribed: false };
       }
-      if (!current && action === 'sync') return { subscribed: false };
+      if (action === 'sync' && current?.[field] !== scope) return { subscribed: false };
       if (!current && devices.size >= deviceLimit) throw failure(429, 'Web Push 订阅设备已达上限。');
       if (subscription.expirationTime !== null && subscription.expirationTime <= now) {
         if (current) await commit(endpoint);
         return { subscribed: false };
       }
-      const device = current ?? { subscription, subscribedAt: now, recent: new Map() };
+      const device = { ...current, subscription: current?.subscription ?? subscription,
+        subscribedAt: current?.subscribedAt ?? now, recent: current?.recent ?? new Map() };
+      const binding = device[field] !== scope;
+      if (binding) {
+        device[field] = scope;
+        if (web) device.ownerSeen = [];
+        else {
+          device.desktopSeen = [];
+          device.recent = new Map();
+          device.subscribedAt = now;
+        }
+      }
       const recent = new Map(device.recent);
-      let changed = !current;
-      for (const reply of received) if (reply.at >= now - day && remember(recent, reply)) changed = true;
+      let changed = binding;
+      if (!web) for (const reply of received) if (reply.at >= now - day && remember(recent, reply)) changed = true;
       const size = recent.size;
       trimRecent(recent, now);
       if (changed || recent.size !== size) await commit(endpoint, { ...device, recent });
@@ -273,7 +321,66 @@ export async function createPush({ gateway, root, subject, send = sendNotificati
     });
   }
 
-  async function deliver(subscription, latest, now) {
+  function backoff(statusCode, headers, attempts) {
+    if (attempts >= 4 || (statusCode && statusCode !== 408 && statusCode !== 429 && statusCode < 500)) return;
+    const after = Date.now();
+    const retryAfter = headers?.['retry-after'];
+    const supplied = retryAfter == null ? 0 : /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - after;
+    return after + Math.max(Math.max(interval, 30_000) * 2 ** attempts, supplied || 0);
+  }
+
+  const inboxRetries = new WeakMap();
+  async function deliverWaiting(subscription, field, scope, waiting, observed) {
+    const { endpoint } = subscription;
+    const web = field === 'ownerScope';
+    const seen = web ? 'ownerSeen' : 'desktopSeen';
+    const current = () => {
+      const device = devices.get(endpoint);
+      if (device?.subscription === subscription && device[field] === scope) return device;
+    };
+    const mode = web ? 'phone' : 'desktop';
+    const delays = inboxRetries.get(subscription) ?? new Map();
+    inboxRetries.set(subscription, delays);
+    const active = new Set(waiting.keys());
+    // Desktop has no request IDs. A missing page or unknown status is not
+    // evidence that a waiting interval ended. Keep it until a known change.
+    const keep = key => active.has(key) || (!web && !observed.has(key.split(':')[0]));
+    for (const [key, retry] of delays) if (retry.field === field && !keep(key)) delays.delete(key);
+    await serialize(async () => {
+      const device = current();
+      if (!device || closed) return;
+      const retained = device[seen].filter(keep);
+      if (retained.length !== device[seen].length) await commit(endpoint, { ...device, [seen]: retained });
+    });
+    for (const [key, kind] of waiting) {
+      const task = await serialize(async () => {
+        const device = current();
+        if (!device || closed || (owner && owner.mode !== mode) || device[seen].includes(key)) return;
+        const retry = delays.get(key);
+        if (retry?.after > Date.now()) return;
+        const eventId = retry?.eventId ?? randomUUID();
+        const payload = JSON.stringify({ kind, eventId });
+        const result = requestPush(send, subscription, payload, { ...options, urgency: 'high' });
+        return { result, eventId, attempts: retry?.attempts ?? 0 };
+      });
+      if (!task) continue;
+      const { statusCode, headers } = await task.result;
+      await serialize(async () => {
+        const device = current();
+        if (!device) return;
+        if (statusCode === 404 || statusCode === 410) return commit(endpoint);
+        const after = backoff(statusCode, headers, task.attempts);
+        if (after) {
+          delays.set(key, { field, eventId: task.eventId, attempts: task.attempts + 1, after });
+          return;
+        }
+        delays.delete(key);
+        await commit(endpoint, { ...device, [seen]: [...device[seen], key].slice(-recentLimit) }, true);
+      });
+    }
+  }
+
+  async function deliver(subscription, latest, now, scope) {
     const { endpoint } = subscription;
     const delayed = retries.get(subscription) ?? new Map();
     retries.set(subscription, delayed);
@@ -283,7 +390,8 @@ export async function createPush({ gateway, root, subject, send = sendNotificati
       // the state queue so foreground sync and unsubscribe can proceed during I/O.
       const task = await serialize(async () => {
         const device = devices.get(endpoint);
-        if (closed || device?.subscription !== subscription || !shouldSend(device, reply)) return;
+        if (closed || device?.subscription !== subscription || device.desktopScope !== scope ||
+            (owner && owner.mode !== 'desktop') || !shouldSend(device, reply)) return;
         const retry = delayed.get(reply.threadId);
         const attempts = retry?.key === replyKey(reply) ? retry.attempts : 0;
         if (attempts && retry.after > now) return;
@@ -298,26 +406,22 @@ export async function createPush({ gateway, root, subject, send = sendNotificati
       const { statusCode, headers } = await task.result;
       await serialize(async () => {
         const device = devices.get(endpoint);
-        if (device?.subscription !== subscription) return;
+        if (device?.subscription !== subscription || device.desktopScope !== scope) return;
         if (statusCode === 404 || statusCode === 410) {
           await commit(endpoint);
           return;
         }
         if (!shouldSend(device, reply)) return;
-        const transient = !statusCode || statusCode === 408 || statusCode === 429 || statusCode >= 500;
-        if (transient && task.attempts < 4) {
-          const after = Date.now();
-          const retryAfter = headers?.['retry-after'];
-          const supplied = retryAfter == null ? 0 : /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - after;
-          const delay = Math.max(Math.max(interval, 30_000) * 2 ** task.attempts, supplied || 0);
-          delayed.set(reply.threadId, { key: replyKey(reply), attempts: task.attempts + 1, after: after + delay });
+        const after = backoff(statusCode, headers, task.attempts);
+        if (after) {
+          delayed.set(reply.threadId, { key: replyKey(reply), attempts: task.attempts + 1, after });
           return;
         }
         delayed.delete(reply.threadId);
         const recent = new Map(device.recent);
         remember(recent, { ...reply, unread: true });
         trimRecent(recent, now);
-        await commit(endpoint, { ...device, recent });
+        await commit(endpoint, { ...device, recent }, true);
       });
     }
   }
@@ -332,19 +436,60 @@ export async function createPush({ gateway, root, subject, send = sendNotificati
         }
       });
       if (closed || !devices.size) return;
-      const { replies } = await gateway.replies();
-      const now = Date.now();
-      const latest = new Map();
-      for (const item of replies) {
-        const reply = replyFrom({ ...item, threadId: item.thread?.id }, now);
-        if (reply && reply.at >= now - day && (latest.get(reply.threadId)?.at ?? 0) < reply.at) latest.set(reply.threadId, reply);
+      const subscribed = [...devices.values()];
+      if (owner?.mode === 'phone') {
+        if (!subscribed.some(device => device.ownerScope)) return;
+        const snapshot = await owner.pushRequests();
+        if (!snapshot || !scopePattern.test(snapshot.scope)) return;
+        const waiting = new Map();
+        for (const { key, kind } of snapshot.requests) {
+          if (uuid.test(key) && ['waitingAnswer','waitingApproval'].includes(kind)) waiting.set(key, kind);
+          if (waiting.size >= recentLimit) break;
+        }
+        await Promise.allSettled(subscribed.filter(d => d.ownerScope === snapshot.scope)
+          .map(d => deliverWaiting(d.subscription, 'ownerScope', snapshot.scope, waiting)));
+        return;
       }
-      await Promise.allSettled([...devices.values()].map(device => deliver(device.subscription, latest, now)));
+      if ((owner && owner.mode !== 'desktop') || !subscribed.some(d => d.desktopScope)) return;
+      const scope = gateway.forScope ? (await gateway.scope({ background: true })).scope : 'mac';
+      if (gateway.forScope && !scopePattern.test(scope)) return;
+      const targets = subscribed.filter(d => d.desktopScope === scope);
+      if (!targets.length) return;
+      const api = gateway.forScope ? gateway.forScope(scope, { background: true }) : gateway;
+      await Promise.allSettled([pollDesktop(api, targets, scope), pollReplies(api, targets, scope)]);
     } catch { /* Retry the local feed or storage on the next poll. */ }
     finally {
       polling = false;
       schedule();
     }
+  }
+
+  async function pollDesktop(api, targets, scope) {
+    if (!api.list) return;
+    const page = await api.list(null);
+    if (page.attentionUnavailable || (scope !== 'mac' && page.scope !== scope)) return;
+    const waiting = new Map(), observed = new Set();
+    for (const { id, attention, running, sharedPin, attentionUnknown } of page.threads) {
+      if (!uuid.test(id) || sharedPin || attentionUnknown) continue;
+      if (typeof running === 'boolean' || attention) observed.add(id);
+      for (const kind of ['waitingAnswer', 'waitingApproval']) {
+        if (attention === kind || attention === 'waitingBoth') waiting.set(id + ':' + kind, kind);
+      }
+      if (waiting.size >= recentLimit) break;
+    }
+    await Promise.allSettled(targets.map(d => deliverWaiting(d.subscription, 'desktopScope', scope, waiting, observed)));
+  }
+
+  async function pollReplies(api, targets, scope) {
+    const page = await api.replies();
+    if (scope !== 'mac' && page.scope !== scope) return;
+    const now = Date.now();
+    const latest = new Map();
+    for (const item of page.replies) {
+      const reply = replyFrom({ ...item, threadId: item.thread?.id }, now);
+      if (reply && reply.at >= now - day && (latest.get(reply.threadId)?.at ?? 0) < reply.at) latest.set(reply.threadId, reply);
+    }
+    await Promise.allSettled(targets.map(d => deliver(d.subscription, latest, now, scope)));
   }
 
   schedule();

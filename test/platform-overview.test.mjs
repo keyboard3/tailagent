@@ -168,7 +168,16 @@ for(const [label,createPlatforms] of [['relay',createRelayPlatforms],['companion
     assert.equal(activity.phase,phase)
     assert.equal(activity.tools,2)
     assert.doesNotMatch(JSON.stringify(activity),/private|native-hermes-id|messages/)
-    emit('session/activity',{sessionId:'native-hermes-id',revision:3,running:false,phase:'',tools:2})
+    if(label==='relay'){
+      emit('session/activity',{sessionId:'native-hermes-id',revision:3,running:true,waiting:true,question:'private'})
+      const pending=(await request()).rows[0]
+      assert.equal(pending.attention,'waitingHermes')
+      assert.doesNotMatch(JSON.stringify(pending),/private|question/)
+      emit('session/activity',{sessionId:'native-hermes-id',revision:4,running:true,waiting:false})
+      emit('session/activity',{sessionId:'native-hermes-id',revision:3,running:true,waiting:true})
+      assert.equal((await request()).rows[0].attention,undefined)
+    }
+    emit('session/activity',{sessionId:'native-hermes-id',revision:5,running:false,phase:'',tools:2})
     assert.equal((await request()).rows[0].running,false)
     assert.deepEqual(calls,[['catalog',undefined],['open',undefined]])
     await platforms.request(sessionPath,undefined,'owner')

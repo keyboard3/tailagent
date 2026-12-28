@@ -6,8 +6,10 @@ import { setTimeout as wait } from 'node:timers/promises';
 import test from 'node:test';
 import { generateVAPIDKeys } from 'web-push';
 import { createPush } from '../src/push.mjs';
+import { unprotectPushState } from '../src/windows-push-state.mjs';
 
 const subject = 'mailto:notices@example.test';
+const windows = process.platform === 'win32';
 
 function subscription(id, host = 'fcm.googleapis.com') {
   return {
@@ -26,9 +28,10 @@ function seen(reply, unread) {
 }
 
 async function until(condition) {
-  for (let attempt = 0; attempt < 200; attempt++) {
+  const deadline = performance.now() + (windows ? 30_000 : 1_000);
+  while (performance.now() < deadline) {
     if (await condition()) return;
-    await wait(5);
+    await wait(windows ? 75 : 5);
   }
   assert.fail('the expected push state did not arrive');
 }
@@ -55,18 +58,35 @@ async function fixture(t, send) {
     for (const service of services) service.close();
     await rm(parent, { recursive: true, force: true });
   });
-  const persisted = async () => JSON.parse(await readFile(join(root, 'state.json'), 'utf8'));
-  return { parent, root, state, sent, start, persisted };
+  const readState = () => readFile(join(root, 'state.json'), 'utf8');
+  let previousVersion;
+  let previousContents;
+  let previousState;
+  const persisted = async () => {
+    const { ino, mtimeNs, size } = await stat(join(root, 'state.json'), { bigint: true });
+    const version = `${ino}:${mtimeNs}:${size}`;
+    if (version === previousVersion) return previousState;
+    const contents = await readState();
+    if (contents !== previousContents) {
+      previousState = JSON.parse(windows ? await unprotectPushState(contents) : contents);
+      previousContents = contents;
+    }
+    previousVersion = version;
+    return previousState;
+  };
+  return { parent, root, state, sent, start, persisted, readState };
 }
 
 test('validates requests, bounds devices, and keeps push state private', async t => {
-  const { parent, root, state, start } = await fixture(t);
+  const { parent, root, state, start, persisted, readState } = await fixture(t);
   const service = await start();
   const device = subscription(0);
   await wait(25);
   assert.equal(state.polls, 0);
-  assert.equal((await stat(root)).mode & 0o777, 0o700);
-  assert.equal((await stat(join(root, 'state.json'))).mode & 0o777, 0o600);
+  if (!windows) {
+    assert.equal((await stat(root)).mode & 0o777, 0o700);
+    assert.equal((await stat(join(root, 'state.json'))).mode & 0o777, 0o600);
+  }
   assert.deepEqual(Object.keys(service).sort(), ['close', 'handle', 'publicKey']);
   assert.equal(service.publicKey.length, 87);
   const request = { action: 'subscribe', subscription: device };
@@ -89,6 +109,16 @@ test('validates requests, bounds devices, and keeps push state private', async t
   }
   assert.deepEqual(await service.handle({ ...request, action: 'sync' }), { subscribed: false });
   assert.deepEqual(await service.handle(request), { subscribed: true });
+  if (windows) {
+    const protectedState = await readState();
+    assert.match(protectedState, /^dpapi-v1:/);
+    assert.throws(() => JSON.parse(protectedState), SyntaxError);
+    assert.equal(protectedState.includes(device.endpoint), false);
+    const { vapid, devices } = await persisted();
+    assert.equal(vapid.publicKey, service.publicKey);
+    assert.equal(protectedState.includes(vapid.privateKey), false);
+    assert.deepEqual(devices[0].subscription, device);
+  }
   await assert.rejects(service.handle({ ...request, subscription: { ...device, keys: subscription(9).keys } }), { statusCode: 409 });
   const other = ['web.push.apple.com', 'updates.push.services.mozilla.com', ...Array(5).fill('fcm.googleapis.com')];
   await Promise.all(other.map((host, index) => service.handle({ action: 'subscribe', subscription: subscription(index + 1, host) })));
@@ -96,11 +126,13 @@ test('validates requests, bounds devices, and keeps push state private', async t
   assert.deepEqual(await service.handle({ ...request, action: 'unsubscribe' }), { subscribed: false });
   assert.deepEqual(await service.handle({ ...request, action: 'sync' }), { subscribed: false });
 
-  const insecure = join(parent, 'insecure');
-  await mkdir(insecure, { mode: 0o755 });
-  await assert.rejects(createPush({ gateway: {}, root: insecure, subject }), /本地状态/);
+  if (!windows) {
+    const insecure = join(parent, 'insecure');
+    await mkdir(insecure, { mode: 0o755 });
+    await assert.rejects(createPush({ gateway: {}, root: insecure, subject }), /本地状态/);
+  }
   const linked = join(parent, 'linked');
-  await symlink(root, linked);
+  await symlink(root, linked, windows ? 'junction' : 'dir');
   await assert.rejects(createPush({ gateway: {}, root: `${linked}/`, subject }), /本地状态/);
 });
 

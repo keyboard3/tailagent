@@ -50,11 +50,14 @@ export function createDevices({owner,host,windows,directory=tailnetDirectory(hos
     const valid=entry=>entry&&entry.channel===channel&&entry.until>now()&&links.get(id)===entry
     if(path==='/devices'&&!data){
       const devices=[]
+      const collaborationGrants=windows?ctx.collaborationGrants:undefined
+      collaborationGrants?.clear()
       for(const p of local.peers.values()){
         if(windows?p.os!=='Mac':p.os!=='Windows')continue
         if(!windows&&links.has(p.id)&&!links.get(p.id).handle.permitted())drop(p.id)
         const saved=links.get(p.id)
         const linked=saved&&saved.channel===channel&&saved.until>now()&&(!windows||equal(saved.browser,ctx.browser))
+        if(linked&&saved.role==='control'&&p.online)collaborationGrants?.set(p.id,saved.collaborationGrant)
         devices.push({id:p.id,name:p.name,os:p.os,online:p.online,
           ...(linked?{role:saved.role,until:saved.until}:{})})
       }
@@ -92,7 +95,7 @@ export function createDevices({owner,host,windows,directory=tailnetDirectory(hos
           '连接期间控制状态已变化，请重新选择设备。',409)
         const until=now()+lifetime
         ctx.setBrowser(browser)
-        save(id,{channel,browser,role,grant:request.grant,until})
+        save(id,{channel,browser,role,grant:request.grant,until,collaborationGrant:Symbol()})
         return {linked:true,role,until}
       }finally{
         if(pending.get(id)===request)pending.delete(id)
@@ -135,6 +138,7 @@ export function createDevices({owner,host,windows,directory=tailnetDirectory(hos
     }
     if(windows&&via){
       ensure(valid(link)&&equal(link.browser,ctx.browser))
+      if(ctx.collaborationGrants)ensure(link.role==='control'&&ctx.collaborationGrants.get(id)===link.collaborationGrant)
       if(via[2].endsWith('/live')){
         ensure(!data&&ctx.stream,'实时输出仅支持读取。',400)
         watch(link,ctx.stream)

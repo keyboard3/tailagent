@@ -10,4 +10,5 @@ export type DeviceHub = {
   jump: (id:string, platform:Platform, alias:string) => void
 }
 export const deviceKey:InjectionKey<DeviceHub> = Symbol('devices')
+export const localEntry = location.protocol==='http:' && ['127.0.0.1','localhost'].includes(location.hostname)
 export const deviceEntry = location.protocol==='https:' && location.port==='10443' && location.hostname.endsWith('.ts.net')

@@ -430,7 +430,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
     <button v-if="canRelease" class="mode-action" @click="openDialog">{{waiting?'继续交接':'交还电脑'}}</button>
   </main>
   <WindowsSession v-else-if="windows" :handoff="desktopReturn" @handoff-complete="finishDesktopReturn" />
-  <App v-else :handoff-returning="!!desktopReturn" :handoff-thread-id="desktopReturn?.threadId" @handoff-complete="finishDesktopReturn" />
+  <App v-else :desktop-generation="state?.generation" :handoff-returning="!!desktopReturn" :handoff-thread-id="desktopReturn?.threadId" @handoff-complete="finishDesktopReturn" />
   <div v-if="(notice&&!waiting||disconnected||error&&!automaticWaiting)&&!dialogOpen" class="owner-toast" role="status">
     {{disconnected?'无法核对主控状态':error||notice}}
     <button v-if="disconnected" @click="refresh()">重试</button><button v-else @click="notice='';error=''" aria-label="关闭提示"><X :size="16"/></button>

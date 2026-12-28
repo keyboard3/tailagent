@@ -22,9 +22,9 @@ const summary=s=>({id:s.id,title:s.title,project:basename(s.cwd),projectKey:key(
   updatedAt:s.updatedAt,running:!!s.run,unreadReply:s.unreadReply})
 const publicPhases=new Set(['正在处理','正在思考','正在回答','正在使用工具','正在停止','等待在 Hermes 中确认',
   '正在运行命令','正在搜索网页','正在读取文件','正在编辑文件','正在搜索文件','正在委派任务','正在查看图片','正在调用工具'])
-function rememberDesktopActivity(p,id,{revision,running,phase,tools}){
+function rememberDesktopActivity(p,id,{revision,running,phase,tools,waiting}){
   if(typeof running!=='boolean'||!Number.isSafeInteger(revision)||revision<(p.activity.get(id)?.revision??0))return
-  p.activity.set(id,{revision,running,phase,tools})
+  p.activity.set(id,{revision,running,phase,tools,waiting:waiting===true})
 }
 function overviewRow(p,row){
   const session=p.sessions.get(row.sessionId)
@@ -36,6 +36,7 @@ function overviewRow(p,row){
   return {id:row.id,title:current.title,unreadReply:p.desktop?p.sessions.get(row.id)?.unreadReply:current.unreadReply,project:p.desktop?row.project:basename(current.cwd),running,
     updatedAt:Number.isFinite(current.updatedAt)?current.updatedAt:undefined,
     pinned:typeof row.pinned==='boolean'?row.pinned:undefined,
+    ...(p.desktop&&activity?.waiting&&{attention:'waitingHermes'}),
     phase:running?(publicPhases.has(phase)?phase:'正在处理'):undefined,
     tools:running&&Number.isInteger(tools)&&tools>=0&&tools<=4096?tools:undefined}
 }

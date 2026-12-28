@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { inject, ref, onMounted, onBeforeUnmount } from 'vue'
-import { Layers, Check, ChevronDown, RefreshCw, Laptop, PackageCheck } from 'lucide-vue-next'
+import { Layers, Check, ChevronDown, RefreshCw, Laptop, PackageCheck, QrCode } from 'lucide-vue-next'
 import { platformKey, names, type Platform } from './platform'
-import { deviceKey } from './devices'
+import { deviceKey, localEntry } from './devices'
 import SystemUpdates from './SystemUpdates.vue'
 const devices=inject(deviceKey)
 const windows=document.documentElement.hasAttribute('data-windows')
@@ -16,6 +16,11 @@ const updates = ref<InstanceType<typeof SystemUpdates>>()
 function openUpdates() {
   open.value = false
   updates.value?.show()
+}
+function openConnection() {
+  open.value = false
+  platformButton.value?.focus()
+  location.hash = 'connect'
 }
 function choose(name: Platform) {
   open.value = false
@@ -36,6 +41,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
       <ChevronDown :size="15" :class="{ turned: open }" />
     </button>
     <div v-if="open" class="platform-choices" role="group" aria-label="本机平台">
+      <button v-if="localEntry" type="button" class="device-link" @click="openConnection"><QrCode :size="16" />连接手机</button>
       <p v-if="devices&&windows&&devices.restricted.value&&!devices.current.value">请在原接管浏览器中管理设备。</p>
       <button v-else-if="devices" type="button" class="device-link" @click="open=false;devices.open()"><Laptop :size="16"/>设备管理</button>
       <button v-for="name of (['codex', ...hub.installed.value] as Platform[])" :key="name"

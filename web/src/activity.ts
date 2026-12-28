@@ -1,16 +1,27 @@
 import { onBeforeUnmount, onMounted, provide, shallowRef, type InjectionKey, type ShallowRef } from 'vue'
 import type { Device } from './devices'
-import type { Platform } from './platform'
+import { names, type Platform } from './platform'
 import type { Thread } from './thread'
-import { forgetDevice } from './recent'
+import { forgetDevice, type RequestTarget } from './recent'
 
-export type ActivityRow = Thread & {
-  device:string; host:string; platform:Platform; scope:string; phase?:string; tools?:number; ended?:number
+type SourceRow = Thread & {
+  phase?:string; tools?:number; attention?:unknown; attentionUnknown?:boolean
+  attentionTarget?:unknown; attentionAccess?:unknown
+}
+function attentionFor(platform:Platform,value:unknown){
+  if(platform==='hermes'&&value==='waitingHermes')return value
+  if(platform==='codex'&&(value==='waitingAnswer'||value==='waitingApproval'||value==='waitingBoth'))return value
+}
+export type ActivityRow = SourceRow & {
+  device:string; host:string; platform:Platform; scope:string; ended?:number
+  attention?:ReturnType<typeof attentionFor>
+  request?:RequestTarget
+  access?:'手机可处理'|'需在电脑处理'|'仅查看'|'仅发起浏览器可批准'|'打开会话核对'
 }
 type Feed = {
   rows:ShallowRef<ActivityRow[]>; loading:ShallowRef<boolean>; note:ShallowRef<string>
   focus:(opened:boolean)=>void; select:(row:ActivityRow)=>void
-  seen:(row:ActivityRow)=>void
+  seen:(row:ActivityRow)=>void; refresh:()=>void
 }
 export const activityKey:InjectionKey<Feed>=Symbol('activity')
 export const rowKey=(r:ActivityRow)=>[r.device,r.platform,r.scope,r.id].join(':')
@@ -33,8 +44,13 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
     if(!res.ok)throw Error('unavailable')
     return res.json()
   }
-  async function desktopList(){
+  async function desktopList(generation:string){
     const options={cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000)} as const
+    if(!windows){
+      const response=await fetch('/api/threads',options)
+      if(!response.ok)throw Error('list')
+      return {...await response.json(),scope:generation}
+    }
     const account=await fetch('/api/scope',options)
     if(!account.ok)throw Error('scope')
     const {scope}=await account.json()
@@ -60,7 +76,7 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
         if(n!==version)return
         if(!s.generation||s.changing||!['phone','desktop'].includes(s.mode)||
           (peer?(!s.delegated||s.role!==peer.role):(!(s.trusted||s.local)||s.delegated)))throw Error('scope')
-        const desktop=windows&&!peer&&s.mode==='desktop'
+        const desktop=!peer&&s.mode==='desktop'
         const codex=desktop||peer||s.mode==='phone'&&(s.workspace||s.paired)
         const external=s.platforms&&s.platformOverview&&(!peer||s.role==='control')
         if(peer&&s.role==='read')notes.add(host+' 只读 · 仅 Codex')
@@ -69,25 +85,42 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
           const key=device+'/'+platform
           if(platform==='codex'?!codex:!external){sources.delete(key);publish();return}
           try{
-            const data=await (platform==='codex'&&desktop?desktopList():
+            const data=await (platform==='codex'&&desktop?desktopList(s.generation):
               get(base+(platform==='codex'?'/threads':'/platforms/'+platform),s.generation))
             if(n!==version)return
             const scope=platform==='codex'&&!desktop?(s.scope||s.generation):data.scope
-            const list:Thread[]=platform==='codex'?data.threads:data.rows
+            const list:SourceRow[]=platform==='codex'?data.threads:data.rows
             if(!scope||!Array.isArray(list)||peer&&Number(peer.until)<=Date.now())throw Error('expired')
+            if(data.attentionUnavailable===true||list.some(r=>!r.sharedPin&&r.attentionUnknown))
+              notes.add(host+' 部分待办状态未知')
             const previous=new Map(sources.get(key)?.map(r=>[rowKey(r),r]))
+            const canReview=s.mode==='phone'&&platform==='codex'&&s.role!=='read'&&(!peer||s.role==='control')
             const next=list.filter(r=>r.id&&!r.sharedPin).map(r=>{
-              const row:ActivityRow={...r,platform,device,host,scope:device?device+':'+scope:scope}
+              const {attentionTarget,attentionAccess,reviewPending,...summary}=r
+              const row:ActivityRow={...summary,platform,device,host,scope:device?device+':'+scope:scope,
+                ...(canReview&&reviewPending===true&&{reviewPending:true}),
+                attention:attentionFor(platform,r.attention),request:undefined,access:undefined}
+              if(row.attention){
+                if(peer?.role==='read')row.access='仅查看'
+                else if(s.mode==='desktop'||platform==='hermes')row.access='需在电脑处理'
+                else if(attentionAccess&&attentionAccess!=='origin')row.access='仅查看'
+                else if(typeof attentionTarget==='string'&&/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(attentionTarget)){
+                  row.request={id:r.id,requestId:attentionTarget,scope:row.scope,generation:s.generation}
+                  row.access=attentionAccess==='origin'?'仅发起浏览器可批准':'手机可处理'
+                }else row.access='打开会话核对'
+              }
               const old=previous.get(rowKey(row))
-              if(!row.running&&!row.unreadReply&&old?.running)row.ended=Date.now()
-              else if(!row.running&&old?.ended&&Date.now()-old.ended<600000)row.ended=old.ended
+              if(!row.running&&!row.attention&&!row.attentionUnknown&&!data.attentionUnavailable){
+                if(!row.unreadReply&&old?.running)row.ended=Date.now()
+                else if(old?.ended&&Date.now()-old.ended<600000)row.ended=old.ended
+              }
               return row
             })
             sources.set(key,next)
           }catch{
             if(n!==version)return
             sources.delete(key)
-            notes.add(host+' 部分进度暂不可用')
+            notes.add(host+' · '+names[platform]+' 状态未知')
           }
           publish()
         }
@@ -95,17 +128,20 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
       }catch{
         if(n!==version)return
         drop(device)
-        notes.add(host+' 暂不可用')
+        notes.add(host+' 暂不可用，待办状态未知')
       }
     }
     async function peers(){
       if(!windows||!allowPeers)return
-      let allowed:Device[]=[]
+      const allowed:Device[]=[]
       try{
         const data=await get('/devices')
-        if(data.directConnect)allowed=data.devices.filter((p:Device)=>p.os==='Mac'&&p.online&&
-          (p.role==='read'||p.role==='control')&&Number(p.until)>Date.now()&&/^[\w-]{43}$/.test(p.id))
-      }catch{notes.add('暂时无法核对其他设备')}
+        if(data.directConnect)for(const p of data.devices as Device[]){
+          if(p.os!=='Mac'||!['read','control'].includes(p.role||'')||!(Number(p.until)>Date.now())||!/^[\w-]{43}$/.test(p.id))continue
+          if(p.online)allowed.push(p)
+          else notes.add(p.name+' 离线，待办状态未知')
+        }
+      }catch{notes.add('其他设备待办状态未知')}
       if(n!==version)return
       for(const id of new Set(rows.value.map(r=>r.device)))if(id&&!allowed.some(p=>p.id===id))drop(id)
       await Promise.all(allowed.map(collect))
@@ -135,6 +171,14 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
   function seen(row:ActivityRow){
     if(row.ended){delete row.ended;publish()}
   }
-  provide(activityKey,{rows,loading,note,focus,select,seen})
-  return reset
+  provide(activityKey,{rows,loading,note,focus,select,seen,refresh:visible})
+  function recheck(){
+    // Do not show cached titles or permissions in a notification landing view.
+    sources.clear()
+    publish()
+    note.value=''
+    reset()
+    void refresh()
+  }
+  return {reset,rows,loading,note,recheck}
 }

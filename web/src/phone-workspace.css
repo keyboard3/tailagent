@@ -182,7 +182,21 @@
   background: var(--surface);
 }
 .phone-request-type { margin: 0 0 5px; color: var(--phone-alert); font-size: 12px; font-weight: 650; }
+.phone-request:focus { outline: 2px solid var(--phone-alert); outline-offset: 2px; }
+.phone-request[data-request-id] { scroll-margin-block: 10px; }
 .phone-request h2 { margin: 0 0 8px; font-size: 16px; overflow-wrap: anywhere; }
+.mac-result { overflow-wrap: anywhere; line-height: 1.55; font-size: 14px; }
+.mac-result summary { cursor: pointer; color: var(--green); font-weight: 600; }
+.mac-result h2 { margin: 14px 0 3px; }
+.mac-result p { margin: 0; font-size: 12px; color: var(--muted); }
+.mac-result dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 14px; }
+.mac-result dt { color: var(--muted); }
+.mac-result dd { margin: 0; unicode-bidi: plaintext; white-space: pre-wrap; }
+.mac-source { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; }
+.mac-source p { font-family: ui-monospace, monospace; user-select: all; }
+.mac-template { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.mac-template button { flex: none; color: var(--green); background: var(--control); padding: 8px 10px; border-radius: 10px; border: 0; }
+.mac-template button:disabled { opacity: .6; }
 .phone-answer { min-width: 0; }
 .phone-answer fieldset { min-width: 0; padding: 0; margin: 14px 0 0; border: 0; }
 .phone-answer legend { padding: 0; margin-bottom: 6px; color: var(--ink); font-size: 14px; overflow-wrap: anywhere; }
@@ -238,6 +252,8 @@
 .phone-notice p { margin: 0; overflow-wrap: anywhere; }
 .phone-notice p + p { margin-top: 3px; }
 .phone-notice button { margin-block-start: 5px; }
+.phone-request-check { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.phone-request-check button { flex-shrink: 0; margin: 0; }
 .phone-handoff, .phone-thread-desktop {
   display: flex; align-items: center; gap: 10px; border-radius: 12px;
   color: var(--ink); background: var(--control); text-align: start;
@@ -258,6 +274,12 @@
   box-shadow: var(--lift);
 }
 .phone-composer:focus-within { border-color: var(--subtle); }
+.phone-review-option {
+  display: flex; align-items: center; gap: 7px; grid-column: 1 / -1; width: fit-content;
+  font-size: 13px; color: var(--muted); min-height: 32px; padding: 0 7px; cursor: pointer;
+}
+.phone-review-option input { margin: 0; width: 16px; height: 16px; accent-color: var(--green); }
+.phone-review-option:has(:checked) { color: var(--green); }
 .phone-composer textarea {
   display: block;
   width: 100%;

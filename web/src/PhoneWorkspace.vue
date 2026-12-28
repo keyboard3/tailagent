@@ -4,7 +4,7 @@ import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import PlatformMenu from './PlatformMenu.vue'
 import { useProjectPreview } from './projectPreview'
 import { composerKeys, useSlowSend } from './composer'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, Globe, History, LoaderCircle, Menu,
   MessageSquare, Monitor, RefreshCw, Square, X,
@@ -21,7 +21,9 @@ import PhoneAccount from './PhoneAccount.vue'
 import PhonePicker from './PhonePicker.vue'
 import QuickSwitch from './QuickSwitch.vue'
 import ChangePreview from './ChangePreview.vue'
-import { activate } from './recent'
+import TaskReview, { type Review } from './TaskReview.vue'
+import { activate, incomingRequest, type RequestTarget } from './recent'
+import { activityKey } from './activity'
 import PinButton from './PinButton.vue'
 import RenameThread from './RenameThread.vue'
 import CopyConversation from './CopyConversation.vue'
@@ -44,17 +46,43 @@ type Question = {
 }
 type PhoneRequest = {
   id: string
+  attentionAccess?: 'view' | 'origin'
   kind: 'approval' | 'question'
   canAccept?: boolean
   canAcceptForSession?: boolean
   cancelOnly?: boolean
+  collaboration?: boolean
   title: string
   detail: string
   questions?: Question[]
 }
+type MacVerificationReport = {
+  environment: string
+  steps: string
+  evidence: string
+  unverified: string
+  outcome: 'reproduced' | 'not-reproduced' | 'inconclusive'
+}
+const macVerificationOutcomes: Record<MacVerificationReport['outcome'], string> = {
+  reproduced: '报告称已复现',
+  'not-reproduced': '报告称未复现',
+  inconclusive: '报告称无法判定',
+}
+const macVerificationHeading = '请邀请 Mac 进行 Safari 只读验证。'
+const macVerificationTemplate = [
+  macVerificationHeading,
+  '验证事项：[填写需要检查的 Safari 行为和预期结果]',
+  '请使用 tailagent_discover_macs 查找可用 Mac，再用 tailagent_verify_macos 请求验证。不要发送任何秘密或凭证。',
+  '请报告 Safari 和 macOS 版本、复现步骤、观察到的证据，以及未能验证的事项。',
+].join('\n')
+
 type Detail = {
+  reviewSupported?: boolean
+  review?: Review
   pendingControl?: boolean
   fullAccess?: boolean
+  macVerificationSupported?: boolean
+  collaboration?: { device: string; project: string; state: string; revision: string; taskId: string; child?: string; report?: MacVerificationReport }
   desktop?: { phase: 'opening' | 'desktop' | 'waiting' | 'unknown'; canSend: boolean; message: string }
   turns: Turn[]
   settings: ThreadSettings
@@ -65,8 +93,8 @@ type Detail = {
   blocked?: string
   uncertain?: boolean
 }
-type Pending = { clientId: string; draft: string; card?: boolean; cleared?: boolean; accepted?: boolean; queued?: boolean; attachmentNames?: string[] }
-type Action = 'settings' | 'send' | 'steer' | 'interrupt' | 'answer' | 'desktop' | 'reclaim'
+type Pending = { clientId: string; draft: string; card?: boolean; reviewOf?: string; cleared?: boolean; accepted?: boolean; queued?: boolean; attachmentNames?: string[] }
+type Action = 'settings' | 'send' | 'steer' | 'interrupt' | 'answer' | 'desktop' | 'reclaim' | 'review'
 
 const props = defineProps<{
   base?: string
@@ -121,18 +149,35 @@ function setPreference(id:string, patch:{pin?:boolean; alias?:string}) {
 const models = ref<Model[]>([])
 const modelsLoading = ref(true)
 const resumed=props.resume?.view==='codex'&&props.resume.scope===props.scope?props.resume:undefined
+const feed=inject(activityKey)
+const incoming=incomingRequest()
 const quickTarget = activate('codex', props.scope)||resumed?.id
+const jump=shallowRef(incoming && incoming.id===quickTarget && incoming.scope===props.scope ? incoming : undefined)
 const creating = ref(!quickTarget && (!!props.initialNew || (!props.initialId && (resumed?.creating??(restore('writing') === 'new')))))
 const newPage=ref<InstanceType<typeof PhoneNew>>()
 const selectedId = ref(creating.value ? '' : quickTarget || props.initialId || restore('selected'))
 const previousId = ref(restore('previous'))
-const drawerOpen = ref(resumed?.drawer??(!selectedId.value && !creating.value))
+const drawerOpen = ref(!jump.value && (resumed?.drawer??(!selectedId.value && !creating.value)))
 const detail = ref<Detail>()
 // Only transcript content survives navigation within this account and generation.
 // Control, receipts and actions always require a fresh detail response.
 const recentTurns = new Map<string, Turn[]>()
 const cachedTurns = shallowRef<Turn[]>([])
 const draft = ref(restore('draft', selectedId.value))
+const needsReview = ref(false)
+const reviewDraft = ref('')
+const reviewTarget = ref(quickTarget && !jump.value && feed?.rows.value.some(row =>
+  row.platform === 'codex' && row.scope === props.scope && row.id === quickTarget && row.reviewPending) ? quickTarget : '')
+watch(selectedId, () => { needsReview.value = false; reviewTarget.value = '' }, {flush:'sync'})
+watch(() => [selectedId.value, detail.value?.review?.turnId] as const, ([id, turn], previous) => {
+  if (previous && previous[0] === id && previous[1] === turn) return
+  reviewDraft.value = turn ? restore('review-' + turn, id) : ''
+})
+function saveReviewDraft(text: string) {
+  reviewDraft.value = text
+  const turn = detail.value?.review?.turnId
+  if (turn) store('review-' + turn, text, selectedId.value)
+}
 const direct = !props.base || props.base === '/api/owner'
 const attachmentsFor = useOwnerAttachments()
 const attachments = computed(() => attachmentsFor(selectedId.value))
@@ -162,6 +207,27 @@ const followLatest = ref(true)
 const viewportHeight = ref<number>()
 const timeline = ref<HTMLElement>()
 const requestList = ref<HTMLElement>()
+const requestNotice = ref(incoming&&!jump.value?'原请求已失效，请核对设备和账号。':'')
+const expiredJump = ref(!!requestNotice.value)
+const focusedRequest = ref('')
+// Only store identifiers, never a decision or answer. A timeout or reload
+// cannot prove whether the relay consumed the request.
+type AnswerHold = { requestId:string; turnId:string; accepted:boolean }
+function holdKey() { return storageKey('answers-' + props.generation,selectedId.value) }
+function savedHolds():AnswerHold[] {
+  try {
+    const values=JSON.parse(sessionStorage.getItem(holdKey())||'[]')
+    return values.filter((v:AnswerHold)=>typeof v?.requestId==='string'&&typeof v.turnId==='string')
+  } catch { return [] }
+}
+const answerHolds=ref(savedHolds())
+function setHolds(values:AnswerHold[]){
+  answerHolds.value=values
+  try {
+    if(values.length)sessionStorage.setItem(holdKey(),JSON.stringify(values))
+    else sessionStorage.removeItem(holdKey())
+  } catch { /* The in-memory guard still applies to this view. */ }
+}
 const menuButton = ref<HTMLButtonElement>()
 const navigationTitle = ref<HTMLElement>()
 const narrow = window.matchMedia('(max-width: 700px)')
@@ -251,6 +317,7 @@ const groups = computed(() => {
 const replies = computed(() => questionReplies(detail.value?.turns ?? []))
 const desktop = computed(() => detail.value?.desktop)
 const latestTurn = computed(() => detail.value?.turns.at(-1))
+const pendingReviewId = computed(() => detail.value?.review?.state === 'pending' ? detail.value.review.turnId : undefined)
 // Desktop progress arrives through history even if the Web client owns no active turn.
 const activeId = computed(() => detail.value?.activeId ??
   (desktop.value && latestTurn.value?.status === 'inProgress' ? latestTurn.value.id : null))
@@ -268,6 +335,9 @@ const ready = computed(() => !!detail.value && !detail.value.pendingControl && !
 const canSubmit = computed(() => ready.value && !blocked.value && !uncertain.value && !pending.value)
 const writeAllowed = computed(() => canSubmit.value && !desktop.value)
 const settingsAllowed = computed(() => writeAllowed.value && !activeId.value && !liveRequests.value.length)
+const showMacVerificationTemplate = computed(() => direct && props.host === 'Windows' &&
+  detail.value?.macVerificationSupported === true && settingsAllowed.value)
+const hasMacVerificationTemplate = computed(() => draft.value.includes(macVerificationHeading))
 const canHandoff = computed(() => desktopSupported.value && settingsAllowed.value && !!latestTurn.value?.id &&
   ['completed', 'failed', 'interrupted'].includes(latestTurn.value.status) && !pinning.value &&
   !attachments.value.state.preparing && !attachments.value.state.items.length)
@@ -363,6 +433,10 @@ function threadPath(id: string) { return '/threads/' + encodeURIComponent(id) }
 function rememberDraft(value: string) {
   draft.value = value
   store('draft', value, selectedId.value)
+}
+function appendMacVerificationTemplate() {
+  if (!showMacVerificationTemplate.value || hasMacVerificationTemplate.value) return
+  rememberDraft(draft.value ? draft.value + '\n\n' + macVerificationTemplate : macVerificationTemplate)
 }
 function holdPending(value: Pending | null, id = selectedId.value) {
   if (id === selectedId.value) pending.value = value
@@ -478,7 +552,7 @@ function readDetail(refresh = false, passive = false) {
     return detailInFlight.result
   }
   const read = ++detailRead
-  const preview = desktopSupported.value && (!detail.value || passive)
+  const preview = desktopSupported.value && !jump.value && !answerHolds.value.length && (!detail.value || passive)
   const result = readThread(id, read, preview)
   detailInFlight = { id, read, result }
   void result.finally(() => {
@@ -509,17 +583,53 @@ async function readThread(id: string, read: number, preview = false): Promise<bo
     syncError.value = ''
     const sent = pending.value
     if (sent && result.turns.some(turn => turn.items.some(item => item.clientId === sent.clientId))) {
+      if (sent.reviewOf) store('review-' + sent.reviewOf, '', id)
+      if (!sent.card) needsReview.value = false
       if (!sent.card && !sent.cleared && draft.value === sent.draft) rememberDraft('')
       if (sent.attachmentNames) attachmentsFor(id).clear()
       holdPending(null)
       actionError.value = ''
     }
-    if (resume) await restoreReading(id)
-    else if (followLatest.value) void scrollLatest()
     if (preview && result.pendingControl && !destroyed && read === detailRead) {
       loading.value = false
       return await readThread(id, read)
     }
+    if(!result.pendingControl && focusedRequest.value && !result.requests.some(r=>r.id===focusedRequest.value)){
+      if(result.requests.length && !answerHolds.value.some(h=>h.requestId===focusedRequest.value)){
+        expiredJump.value=true
+        requestNotice.value='原请求已失效，请核对当前请求后再处理。'
+        chrome.reveal()
+      }
+      focusedRequest.value=''
+    }
+    if(action.value!=='answer')reconcileHolds(result)
+    const target=jump.value
+    if(target){
+      jump.value=undefined
+      if(target.id!==id||target.scope!==props.scope||target.generation!==props.generation||
+          !result.activeId||result.desktop||!result.requests.some(r=>r.id===target.requestId)){
+        expiredJump.value=true
+        requestNotice.value='原请求已失效或控制权已变化，请核对当前会话。'
+        chrome.reveal()
+        feed?.refresh()
+      }else await focusRequest(target.requestId)
+    }else if(reviewTarget.value===id){
+      reviewTarget.value=''
+      if(result.review?.state==='pending'){
+        chrome.reveal()
+        followLatest.value=false
+        await nextTick()
+        if(!destroyed&&id===selectedId.value){
+          const card=timeline.value?.querySelector<HTMLElement>('.task-review[data-state=pending]')
+          card?.focus({preventScroll:true})
+          card?.scrollIntoView({block:'nearest'})
+        }
+      }else{
+        actionError.value='验收状态已变化，请核对最新回复。'
+        feed?.refresh()
+      }
+    }else if (resume) await restoreReading(id)
+    else if (followLatest.value) void scrollLatest()
     return true
   } catch (error) {
     if (!destroyed && read === detailRead) {
@@ -609,6 +719,7 @@ function composeNew(key = '', rows: Thread[] = []) {
     store('previous', previousId.value)
   }
   ++detailRead
+  jump.value=undefined
   chrome.reset()
   firstOutput = undefined
   selectedId.value = ''
@@ -629,11 +740,21 @@ function created(id: string) {
   select(id)
   void readList(true)
 }
-function select(id: string) {
+function select(id: string, target?:RequestTarget) {
   if (!id || action.value || checking.value) return
   if (id !== selectedId.value && !drawerOpen.value) saveReading()
   if (drawerOpen.value) closeDrawer()
-  if (id === selectedId.value) return
+  if (id === selectedId.value && !target) return
+  jump.value=target
+  requestNotice.value=''
+  expiredJump.value=false
+  focusedRequest.value=''
+  if(id===selectedId.value){
+    ++detailRead
+    loading.value=true
+    void readDetail()
+    return
+  }
   if (selectedId.value) {
     previousId.value = selectedId.value
     store('previous', previousId.value)
@@ -643,6 +764,7 @@ function select(id: string) {
   store('writing', '')
   firstOutput = undefined
   selectedId.value = id
+  answerHolds.value=savedHolds()
   emit('selected', id)
   store('selected', id)
   draft.value = restore('draft', id)
@@ -657,7 +779,7 @@ function select(id: string) {
   followLatest.value = true
   loading.value = true
   cachedTurns.value = pending.value ? [] : recentTurns.get(id) ?? []
-  if (cachedTurns.value.length) {
+  if (cachedTurns.value.length && !target) {
     if (restore('reading', id)) void restoreReading(id)
     else void scrollLatest()
   }
@@ -677,8 +799,70 @@ function follow() {
   followLatest.value = true
   void scrollLatest()
 }
+function openRequest(target:RequestTarget){
+  if(target.scope!==props.scope || target.generation!==props.generation){
+    expiredJump.value=true
+    requestNotice.value='原请求已失效，请核对设备和账号。'
+    chrome.reveal()
+    feed?.refresh()
+    return
+  }
+  select(target.id,target)
+}
+function openReview(id:string) {
+  if (action.value || checking.value || props.busy) return
+  const same = selectedId.value === id
+  select(id)
+  reviewTarget.value = id
+  if (same) {
+    ++detailRead
+    loading.value = true
+    void readDetail()
+  }
+}
+async function focusRequest(id:string) {
+  const thread=selectedId.value
+  followLatest.value=false
+  chrome.reveal()
+  await nextTick()
+  if(destroyed||thread!==selectedId.value)return
+  const card=Array.from(requestList.value?.querySelectorAll<HTMLElement>('[data-request-id]')??[])
+    .find(el=>el.dataset.requestId===id)
+  if(!card)return
+  focusedRequest.value=id
+  card.focus({preventScroll:true})
+  card.scrollIntoView({block:'start'})
+}
 function showRequests() {
-  requestList.value?.scrollIntoView({ block: 'end' })
+  const requests=liveRequests.value
+  const next=requests.findIndex(r=>r.id===focusedRequest.value)+1
+  if(requests.length)void focusRequest(requests[next%requests.length].id)
+}
+function reconcileHolds(snapshot:Detail){
+  if(!answerHolds.value.length||snapshot.pendingControl||!Array.isArray(snapshot.requests))return
+  const remaining=answerHolds.value.filter(h=>h.turnId===snapshot.activeId&&snapshot.requests.some(r=>r.id===h.requestId))
+  if(remaining.length===answerHolds.value.length)return
+  if(answerHolds.value.some(h=>!h.accepted&&!remaining.includes(h))){
+    requestNotice.value='原请求已失效或已处理，请查看会话确认实际结果。'
+    chrome.reveal()
+  }
+  setHolds(remaining)
+}
+async function checkRequests(){
+  if(checking.value||action.value||props.busy)return
+  checking.value=true
+  ++detailRead
+  requestNotice.value=''
+  if(answerHolds.value.length)actionError.value=''
+  emit('refresh')
+  feed?.refresh()
+  try {
+    if(await readDetail()){
+      expiredJump.value=false
+      const held=answerHolds.value[0]
+      if(held)await focusRequest(held.requestId)
+    }
+  }finally{checking.value=false}
 }
 async function checkSync() {
   if (syncing.value !== undefined || checking.value || action.value) return
@@ -799,6 +983,14 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
   try {
     const result = await props.api(threadPath(id), { action: kind, ...payload, expectedTurnId })
     if (destroyed) return
+    if (kind === 'review') {
+      if (result?.state !== 'confirmed') throw Error('验收结果待核对，请刷新原会话。')
+      saveReviewDraft('')
+    }
+    if(kind==='answer'){
+      if(result?.state!=='accepted')throw Error(result?.message||'未收到答复回执。')
+      setHolds(answerHolds.value.map(h=>h.requestId===payload.requestId?{...h,accepted:true}:h))
+    }
     if (kind === 'desktop' && !['requested', 'confirmed', 'waiting'].includes(result?.state)) {
       throw new Error(result?.message || '交接结果待核对，请重新同步。')
     }
@@ -843,12 +1035,16 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
       }
     }
   } finally {
+    if (kind === 'review' || payload.review || payload.reviewOf) {
+      feed?.refresh()
+      if (!destroyed) void readList(false, true)
+    }
     if (submission) {
       desktopSends.value.delete(id)
       if (!destroyed && selectedId.value === id) void readDetail(true)
     } else if (!destroyed) {
       // A live refresh may have begun before the handoff was acknowledged.
-      if (kind === 'desktop') ++detailRead
+      if (kind === 'desktop' || kind === 'answer' || kind === 'review') ++detailRead
       if (kind === 'desktop' && detail.value) {
         detail.value = { ...detail.value, pendingControl: true, desktop: {
           phase: 'opening', canSend: false, message: openRequested ? '已请求打开会话，正在确认桌面是否接手…' : '正在核对桌面状态…'
@@ -857,12 +1053,25 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
         void readDetail()
         return
       }
-      await readDetail()
+      if(kind==='answer')feed?.refresh()
+      const fresh=await readDetail()
+      if(kind==='answer'&&fresh&&detail.value&&!destroyed)reconcileHolds(detail.value)
       action.value = undefined
     }
   }
 }
 const suggestion = computed(() => suggestionFor(detail.value?.turns.at(-1)))
+function decideReview(turn: string, text?: string) {
+  const review = detail.value?.review
+  if (!settingsAllowed.value || review?.state !== 'pending' || review.turnId !== turn ||
+      latestTurn.value?.id !== turn || latestTurn.value.status !== 'completed' || !review.replyId) return
+  if (text === undefined) {
+    void perform('review', { decision:'accept' })
+  } else if (text.trim() && text.length <= 4000) {
+    const submission = { clientId:requestClientId(), draft:text.trim(), card:true, reviewOf:turn }
+    void perform('send', { text:submission.draft, clientId:submission.clientId, turnId:null, reviewOf:turn }, submission)
+  }
+}
 function agree(turn: string, item: string, text: string) {
   if (!settingsAllowed.value || detail.value?.turns.at(-1)?.id !== turn || suggestion.value?.itemId !== item || !suggestion.value.actions.some(a => a.text === text)) return
   const submission = { clientId: requestClientId(), draft: text, card: true }
@@ -875,6 +1084,7 @@ function send() {
     ...(files.length ? { attachmentNames: files.map(file => file.name) } : {}) }
   void perform(activeId.value ? 'steer' : 'send', {
     text: submission.draft, clientId: submission.clientId, turnId: activeId.value,
+    ...(!activeId.value && !desktop.value && detail.value?.reviewSupported && needsReview.value ? {review:true} : {}),
     ...(desktop.value ? { desktop: true } : {}),
     ...(files.length ? { files } : {}),
   }, submission)
@@ -899,15 +1109,21 @@ function hasAnswers(request: PhoneRequest) {
 function manualAnswer(request: PhoneRequest) {
   return request.questions?.some(q => !q.options?.length || customAnswers.value.has(answerKey(request, q)))
 }
+function mayRespond(request:PhoneRequest,accept=true){
+  return writeAllowed.value && !!activeId.value && !jump.value && !expiredJump.value &&
+    liveRequests.value.includes(request) && !answerHolds.value.some(h=>h.requestId===request.id) &&
+    (!request.attentionAccess||(!accept&&request.attentionAccess==='origin'))
+}
 function chooseAnswer(request: PhoneRequest, question: Question, option: string) {
-  if (!writeAllowed.value || !liveRequests.value.includes(request)) return
+  if (!mayRespond(request)) return
   const key = answerKey(request, question)
   customAnswers.value.delete(key)
   answers.value[key] = option
   if (hasAnswers(request) && !manualAnswer(request)) respond(request, true)
 }
 function respond(request: PhoneRequest, accept: boolean, forSession = false) {
-  if (!writeAllowed.value || !liveRequests.value.includes(request)) return
+  if (!mayRespond(request,accept)||!activeId.value) return
+  if (accept && !forSession && request.canAccept===false) return
   if (request.kind === 'question' && !hasAnswers(request)) return
   if (forSession && (!direct || !accept || !request.canAcceptForSession)) return
   const payload: Record<string, unknown> = { requestId: request.id, accept, turnId: activeId.value,
@@ -916,6 +1132,8 @@ function respond(request: PhoneRequest, accept: boolean, forSession = false) {
     payload.answers = Object.fromEntries((request.questions ?? []).map(question =>
       [question.id, answers.value[answerKey(request, question)].trim()]))
   }
+  setHolds([...answerHolds.value,{requestId:request.id,turnId:activeId.value,accepted:false}])
+  requestNotice.value=''
   void perform('answer', payload)
 }
 function online() { void checkSync() }
@@ -1151,8 +1369,9 @@ onBeforeUnmount(() => {
           </button>
         </section>
       </nav>
-      <PhoneAccount :last-send="lastSend" :api="api" :visible="!isNarrow || drawerOpen" :thread="selectedId" :host="host">
-        <QuickSwitch :items="threads" :current="selectedId" :previous="previousId" :storage="storageKey('quick')"
+      <PhoneAccount :last-send="lastSend" :api="api" :visible="!isNarrow || drawerOpen" :thread="selectedId" :host="host"
+        :push-generation="direct ? generation : undefined">
+          <QuickSwitch :items="threads" :current="selectedId" :previous="previousId" :storage="storageKey('quick')" :open-request="openRequest" :open-review="openReview"
           :ready="!!detail" :disabled="busy || !!action || checking || !!listError" @select="select" />
       </PhoneAccount>
     </aside>
@@ -1183,7 +1402,7 @@ onBeforeUnmount(() => {
               <MessageSquare :size="25" aria-hidden="true" /><p>这段会话还没有可见消息。</p>
             </div>
             <section v-for="turn in renderedTurns" :key="turn.id" class="phone-turn">
-              <ChangePreview v-if="editsAt(turn,null)" :edits="editsAt(turn,null)!" />
+              <ChangePreview v-if="turn.id !== pendingReviewId && editsAt(turn,null)" :edits="editsAt(turn,null)!" />
               <template v-for="item in turn.items" :key="item.id">
               <article class="phone-message" :data-message="item.id"
                 :data-unread-reply="unreadTarget?.turnId === turn.id && unreadTarget?.itemId === item.id ? '' : undefined"
@@ -1222,10 +1441,14 @@ onBeforeUnmount(() => {
                   </template>
                 </ul>
               </article>
-              <ChangePreview v-if="editsAt(turn,item.id)" :edits="editsAt(turn,item.id)!" />
+              <ChangePreview v-if="turn.id !== pendingReviewId && editsAt(turn,item.id)" :edits="editsAt(turn,item.id)!" />
               </template>
               <ToolActivity v-if="turn.activity?.total && !(desktop && turn.id === activeId)" :activity="turn.activity" />
-              <p v-if="turn.status === 'completed' && turn.id === detail?.turns.at(-1)?.id && !desktop && !pending && !activeId && !turn.items.some(i => i.questions?.length)" class="phone-finished">
+              <TaskReview v-if="!desktop && detail?.review?.turnId===turn.id && latestTurn?.id===turn.id" :key="turn.id"
+                :review="detail.review" :turn="turn" :disabled="!settingsAllowed"
+                :unconfirmed="pending?.reviewOf===turn.id" :model-value="reviewDraft" @update:model-value="saveReviewDraft"
+                @accept="decideReview" @return="decideReview" />
+              <p v-else-if="turn.status === 'completed' && turn.id === detail?.turns.at(-1)?.id && !desktop && !pending && !activeId && !turn.items.some(i => i.questions?.length)" class="phone-finished">
                 <Check :size="14" /> 已完成
               </p>
               <p v-else-if="statusLabels[turn.status.toLowerCase()]" class="phone-turn-status">{{ statusLabels[turn.status.toLowerCase()] }}</p>
@@ -1238,21 +1461,48 @@ onBeforeUnmount(() => {
             <PhoneActivity v-if="activeId" :key="activeId" :activity="desktop ? latestTurn?.activity : activity?.turn === activeId ? activity : undefined" :started="observedAt" :updates="progressCount"
               :connected="connected && !syncError" :waiting="!!liveRequests.length" :stopping="action === 'interrupt'"
               :effort="detail?.settings?.reasoningEffort" :latest="activeMessage" />
+            <section v-if="detail?.collaboration && !liveRequests.some(r => r.collaboration)" class="phone-requests" aria-label="Mac 协作">
+              <details class="phone-request mac-result" :key="detail.collaboration.taskId">
+                <summary role="status">Mac 协作 · {{ detail.collaboration.device }} · {{ detail.collaboration.state }}</summary>
+                <template v-if="detail.collaboration.report">
+                  <h2>{{ macVerificationOutcomes[detail.collaboration.report.outcome] }}</h2>
+                  <p>以下为 Mac 助手自述，Safari 实测情况需另行核对。</p>
+                  <dl>
+                    <dt>验证环境</dt>
+                    <dd>{{ detail.collaboration.report.environment }}</dd>
+                    <dt>操作步骤</dt>
+                    <dd>{{ detail.collaboration.report.steps }}</dd>
+                    <dt>观察证据</dt>
+                    <dd>{{ detail.collaboration.report.evidence }}</dd>
+                    <dt>未验证事项</dt>
+                    <dd>{{ detail.collaboration.report.unverified }}</dd>
+                  </dl>
+                </template>
+                <div class="mac-source">
+                  <p>{{ detail.collaboration.project }} · {{ detail.collaboration.revision }}</p>
+                  <p>任务编号 {{ detail.collaboration.taskId }}</p>
+                  <p v-if="detail.collaboration.child">Mac 会话 {{ detail.collaboration.child }}</p>
+                </div>
+              </details>
+            </section>
             <section v-if="liveRequests.length" ref="requestList" class="phone-requests" aria-label="待处理请求">
-              <article v-for="request in liveRequests" :key="request.id" class="phone-request">
-                <p class="phone-request-type">{{ request.kind === 'approval' ? '需要审批' : '需要回答' }}</p>
+              <article v-for="request in liveRequests" :key="request.id" class="phone-request"
+                tabindex="-1" :data-request-id="request.id" :aria-label="request.title">
+                <p class="phone-request-type">{{ request.collaboration ? '跨设备协作' : request.kind === 'approval' ? '需要审批' : '需要回答' }}</p>
                 <h2>{{ request.title }}</h2>
+                <p v-if="request.attentionAccess==='view'" class="phone-request-type">仅查看，请在有控制权的直连页面处理。</p>
+                <p v-else-if="request.attentionAccess==='origin'" class="phone-request-type">仅发起协作的浏览器可批准。这里仍可拒绝。</p>
                 <p v-if="request.kind === 'approval'" style="white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext">{{ request.detail }}</p>
                 <MessageBody v-else-if="request.detail" :text="request.detail" />
                 <template v-if="request.kind === 'approval'">
                   <div class="phone-request-actions">
-                    <button class="phone-secondary" type="button" :disabled="!writeAllowed" @click="respond(request, false)">{{ request.cancelOnly ? '取消执行' : '拒绝' }}</button>
-                    <button v-if="direct && request.canAcceptForSession" class="phone-secondary" type="button" :disabled="!writeAllowed" @click="respond(request, true, true)">本次会话允许</button>
-                    <button v-if="request.canAccept !== false" class="phone-primary" type="button" :disabled="!writeAllowed" @click="respond(request, true)">批准</button>
+                    <button class="phone-secondary" type="button" :disabled="!mayRespond(request,false)" @click="respond(request, false)">{{ request.cancelOnly ? '取消执行' : '拒绝' }}</button>
+                    <button v-if="direct && request.canAcceptForSession" class="phone-secondary" type="button" :disabled="!mayRespond(request)" @click="respond(request, true, true)">本次会话允许</button>
+                    <button v-if="request.canAccept !== false" class="phone-primary" type="button" :disabled="!mayRespond(request)" @click="respond(request, true)">{{ request.collaboration ? '允许本次协作' : '批准' }}</button>
                   </div>
                 </template>
                 <form v-else class="phone-answer" @submit.prevent="respond(request, true)">
-                  <fieldset v-for="question in request.questions ?? []" :key="question.id" :disabled="!writeAllowed">
+                  <fieldset v-for="question in request.questions ?? []" :key="question.id" :disabled="!mayRespond(request)">
                     <legend>{{ question.question }}</legend>
                     <template v-if="question.options?.length">
                       <label v-for="option in question.options" :key="option.label" class="phone-answer-option">
@@ -1270,7 +1520,7 @@ onBeforeUnmount(() => {
                       :aria-label="question.question"></textarea>
                   </fieldset>
                   <div v-if="manualAnswer(request)" class="phone-request-actions">
-                    <button class="phone-primary" type="submit" :disabled="!writeAllowed || !hasAnswers(request)">提交回答</button>
+                    <button class="phone-primary" type="submit" :disabled="!mayRespond(request) || !hasAnswers(request)">提交回答</button>
                   </div>
                 </form>
               </article>
@@ -1280,6 +1530,14 @@ onBeforeUnmount(() => {
 
         <div ref="composerRegion" class="phone-composer-region" :inert="immersive">
           <div class="phone-composer-wrap">
+            <div v-if="requestNotice || (answerHolds.length && action!=='answer') || expiredJump"
+              class="phone-notice phone-request-check" role="status">
+              <span v-if="requestNotice">{{ requestNotice }}</span>
+              <span v-else-if="answerHolds.some(h=>!h.accepted)">答复回执未确认。请核对原会话，勿重复提交。</span>
+              <span v-else-if="answerHolds.length">答复已受理，等待会话同步。</span>
+              <span v-else>请核对当前请求后再处理。</span>
+              <button type="button" class="phone-secondary" :disabled="busy || checking || !!action" @click="checkRequests">核对请求</button>
+            </div>
             <div v-if="syncError || blockedNotice || (uncertain && !pending) || actionError || modelsError || desktopTooLong" class="phone-notice" role="status">
               <p v-if="syncError">{{ syncError }} 草稿已保留。</p>
               <p v-if="blockedNotice">{{ blockedNotice }}</p>
@@ -1301,7 +1559,15 @@ onBeforeUnmount(() => {
               <button v-if="!uncertain" class="phone-secondary" type="button"
                 :disabled="checking" @click="clearPendingAfterCheck">已核对会话，恢复操作</button>
             </div>
+            <div v-if="showMacVerificationTemplate" class="mac-template">
+              <button type="button" aria-describedby="mac-verification-template-help"
+                :disabled="hasMacVerificationTemplate" @click="appendMacVerificationTemplate">Mac 验证模板</button>
+              <span id="mac-verification-template-help">仅填入草稿，由主模型决定是否调用</span>
+            </div>
             <form class="phone-composer" @submit.prevent="send">
+              <label v-if="detail?.reviewSupported && !desktop && !activeId && (hasContent || needsReview)" class="phone-review-option">
+                <input v-model="needsReview" type="checkbox" :disabled="!settingsAllowed" />完成后验收
+              </label>
               <OwnerAttachments :direct="direct && !desktop" :key="selectedId" :thread-id="selectedId" :draft="attachments"
                 :disabled="!writeAllowed || !!liveRequests.length">
                 <textarea :value="draft" :placeholder="composerHint" aria-label="会话草稿" rows="2"
@@ -1310,7 +1576,7 @@ onBeforeUnmount(() => {
               <div class="phone-tools">
                 <QuickSwitch v-if="isNarrow && !drawerOpen" :items="threads" :current="selectedId" :previous="previousId"
                   :storage="storageKey('quick')" :ready="!!detail" :disabled="busy || !!action || checking || !!listError"
-                  @select="select" />
+                  :open-request="openRequest" :open-review="openReview" @select="select" />
                 <div class="phone-model-options">
                   <PhonePicker :models="models" :model="detail?.settings?.model ?? ''"
                     :effort="detail?.settings?.reasoningEffort ?? ''" :disabled="!settingsAllowed"

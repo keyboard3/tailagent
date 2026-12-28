@@ -26,6 +26,8 @@ const emit = defineEmits<{ open: [thread: string] }>()
 const text = ref(props.restore('new-text'))
 const pending = ref(props.restore('new-pending'))
 const fullAccess = ref(false)
+const reviewSupported = ref(false)
+const needsReview = ref(false)
 const sendKeys = composerKeys()
 const pendingFiles = ref(props.restore('new-pending-files'))
 const project = ref(props.sources.length && !pending.value ? '' : props.restore('new-project'))
@@ -117,6 +119,7 @@ async function load() {
     const result = await props.api('/projects')
     if (gone) return
     choices.value = result.projects
+    reviewSupported.value = result.reviewSupported === true
     manage.value = !!result.manage
     temporary.value = result.temporary
     if (props.sources.length && !pending.value) {
@@ -178,6 +181,7 @@ async function submit() {
   saving.value = true
   try {
     const result = await props.api('/threads', { clientId: key, projectKey: project.value, text: text.value,
+      ...(reviewSupported.value && needsReview.value ? { review: true } : {}),
       ...(props.direct && props.canChooseAccess && fullAccess.value ? { accessMode: 'full' } : {}),
       ...(props.attachments.state.items.length ? { files: props.attachments.state.items.map(item => item.file) } : {}),
       ...(model.value ? { model: model.value, effort: effort.value } : {}) })
@@ -228,6 +232,9 @@ defineExpose({canReload:()=>!fullAccess.value&&!working.value&&!loading.value&&!
           <button v-if="pending && !saving" type="button" class="phone-secondary" @click="check">核对结果</button>
         </div>
         <form class="phone-composer" @submit.prevent="submit">
+          <label v-if="reviewSupported" class="phone-review-option">
+            <input v-model="needsReview" type="checkbox" :disabled="locked" />完成后验收
+          </label>
           <OwnerAttachments :direct="direct" :draft="attachments" thread-id="" :disabled="locked">
             <textarea v-if="pending" rows="3" readonly aria-label="新会话草稿" placeholder="给 Codex 发消息…"></textarea>
             <textarea v-else v-model="text" v-on="sendKeys" rows="3" maxlength="100000" aria-label="新会话草稿"

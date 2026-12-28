@@ -5,7 +5,7 @@ import { useProjectPreview } from './projectPreview'
 import { composerKeys, useSlowSend } from './composer'
 import QuickSwitch from './QuickSwitch.vue'
 import ChangePreview from './ChangePreview.vue'
-import { activate } from './recent'
+import { activate, takeExact } from './recent'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   ArrowDown, ArrowUp, Bell, Box, Check, ChevronDown, ChevronRight, ChevronUp, CircleHelp, FileText, Folder, FolderOpen, List, Monitor,
@@ -51,13 +51,14 @@ type SubmittedDraft = { text: string; textVersion: number | undefined; attachmen
 
 const props = defineProps<{
   scope?: string
+  desktopGeneration?: string
   firstPage?: ListPage & { scope: string; projects?: Project[] | null }
   handoffReturning?: boolean
   handoffThreadId?: string
 }>()
 const emit = defineEmits<{ invalidate: [message?: string]; handoffComplete: [message?: string] }>()
 const scope = props.scope
-const quickTarget = scope ? activate('codex', scope) : ''
+const quickTarget = scope ? activate('codex', scope) : takeExact('codex', props.desktopGeneration || '')
 const handoffLoading = ref(!!props.handoffReturning)
 const cacheSuffix = scope ? ':windows:' + scope : ''
 const diagnostics = ref(false)
@@ -419,8 +420,12 @@ const {
   busy: pushBusy, message: pushMessage, preparation: pushPreparation,
   showEnable: showPushEnable, showDisable: showPushDisable, enable: enablePush, disable: disablePush,
 } = usePush({
-  disabled: !!scope, settingsOpen, replies, unreadReplies, feedRevision, pollReplies, refreshAfterPush,
-  openReply: id => { notificationReply.value = id },
+  settingsOpen,
+  headers: scope ? { 'X-Mobile-Scope': scope } : undefined,
+  host: scope ? 'Windows' : 'Mac',
+  replyFeed: { replies, unreadReplies, feedRevision, pollReplies, refreshAfterPush,
+    openReply: id => { notificationReply.value = id },
+  },
 })
 
 function scheduleReplyRead() {
@@ -1698,7 +1703,7 @@ onMounted(() => {
   window.addEventListener('online', onVisibilityChange)
   window.addEventListener('pageshow', onPageShow)
   window.addEventListener('pagehide', stopListStream)
-  if (!scope) window.addEventListener('hashchange', onReplyHash)
+  window.addEventListener('hashchange', onReplyHash)
   window.addEventListener('offline', onOffline)
   document.addEventListener('visibilitychange', onVisibilityChange)
   desktop.addEventListener('change', onLayoutChange)
@@ -1734,7 +1739,7 @@ onMounted(() => {
     }
     startList()
   }
-  if (!scope && !handoffLoading.value) onReplyHash()
+  if (!handoffLoading.value) onReplyHash()
 })
 
 onBeforeUnmount(() => {
@@ -1918,7 +1923,7 @@ onBeforeUnmount(() => {
               <option value="light">浅色</option>
             </select>
           </label>
-          <div v-if="!scope" class="push-settings">
+          <div class="push-settings">
             <p id="push-status" role="status">{{ pushMessage }}</p>
             <div class="push-actions">
               <button v-if="showPushEnable" class="text-button push-enable" type="button" aria-describedby="push-status"

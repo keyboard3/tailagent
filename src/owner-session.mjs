@@ -1,5 +1,7 @@
 import {setThreadName,threadName} from './thread-name.mjs'
 import {randomUUID,createHash,randomBytes,createHmac} from 'node:crypto'
+import {createCollaboration,macTools} from './collaboration.mjs'
+import {macResult} from './mac-report.mjs'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {mkdir,readFile,writeFile,unlink} from 'node:fs/promises'
@@ -13,6 +15,8 @@ import {orderedRows,setOwnerPin} from './owner-pins.mjs'
 import {completedActivity,desktopActivity} from './owner-activity.mjs'
 import {createOwnerLive} from './owner-live.mjs'
 import {OwnerTurns} from './owner-replies.mjs'
+import {ownerReviews} from './owner-reviews.mjs'
+import {reviewEvidence} from './review-evidence.mjs'
 import {ownerCreation} from './owner-create.mjs'
 import {createThreadDesktop} from './owner-thread-desktop.mjs'
 import {changePreview} from './change-preview.mjs'
@@ -53,13 +57,15 @@ export async function ownedRows(client,account,id,home=homedir()) {
 }
 
 export function createOwnerSession({client,account,host,desktopGateway,desktopInstance,lookup=ownedRows,verify=identity,projectOptions,uploadStore=createUploadStore(),
-  readEvent=readWindowsEvent,remember,
+  readEvent=readWindowsEvent,remember,inspectCollaborationRevision,
   directory=localPath('owner-submissions'),legacy=localPath('submissions')}){
   const active=new OwnerTurns(), requests=new Map(), loaded=new Set(), ambiguous=new Set()
   const fullAccess=new Set()
+  const reviews=ownerReviews(directory,accountKey(account))
   const {ended}=active
   const newerTurns=new Map()
   const live=createOwnerLive()
+  const team=createCollaboration({active,requests,refresh:id=>live.refresh(id),authorize,inspect:inspectCollaborationRevision})
   let choices
   const rpc=(method,params)=>client.request(method,params)
   const desktop=createThreadDesktop({client,host,desktopInstance,gateway:desktopGateway,confirmAccount:other=>same(other,account),
@@ -73,10 +79,38 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     if(!row)throw problem('当前账号无法访问该会话。',404)
     return row
   }
-  async function list(shared=true){
+  function requestAccess(request,{canAnswer,canUseFullAccess,browser}){
+    if(!canAnswer||desktop.has(request.threadId)||!canUseFullAccess&&fullAccess.has(request.threadId))return 'view'
+    if(request.browser&&request.browser!==browser)return 'origin'
+  }
+  function pushRequests(){
+    const pending=[]
+    for(const {threadId,turnId,view} of requests.values()){
+      if(active.get(threadId)!==turnId)continue
+      if(view.kind==='question')pending.push({key:view.id,kind:'waitingAnswer'})
+      if(view.kind==='approval')pending.push({key:view.id,kind:'waitingApproval'})
+    }
+    return pending
+  }
+  async function list(shared=true,{canAnswer=shared,canUseFullAccess=true,browser}={}){
     await authorize()
     const rows=await lookup(client,account,null)
+    const reviewIds=shared&&canAnswer?await reviews.pendingIds(rows.map(r=>r.id).filter(id=>
+      !active.has(id)&&!desktop.has(id)&&(canUseFullAccess||!fullAccess.has(id))),reviewHead).catch(()=>new Set()):undefined
     await authorize()
+    const waiting=new Map()
+    if(shared)for(const request of requests.values()){
+      const {threadId,turnId,view}=request
+      if(active.get(threadId)!==turnId)continue
+      const attention=view.kind==='question'?'waitingAnswer':view.kind==='approval'?'waitingApproval':undefined
+      if(!attention)continue
+      const entry=waiting.get(threadId)??{attention}
+      if(entry.attention!==attention)entry.attention='waitingBoth'
+      const access=requestAccess(request,{canAnswer,canUseFullAccess,browser})
+      if(!access)entry.actionable??=view.id
+      if(access==='origin')entry.origin??=view.id
+      waiting.set(threadId,entry)
+    }
     const threads=orderedRows(rows).map(row=>{
       const summary=threadSummary({...row,name:row.name||row.preview?.split('\n')[0]})
       if(isScratch(row.cwd)){summary.project='';delete summary.projectKey}
@@ -89,6 +123,13 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       }
       const unreadReply=shared&&active.unread(row.id)
       if(unreadReply)summary.unreadReply=unreadReply
+      if(reviewIds?.has(row.id)&&!active.has(row.id))summary.reviewPending=true
+      const entry=waiting.get(row.id)
+      if(entry){
+        summary.attention=entry.attention
+        if(entry.actionable||entry.origin)summary.attentionTarget=entry.actionable??entry.origin
+        if(!entry.actionable)summary.attentionAccess=entry.origin?'origin':'view'
+      }
       return summary
     })
     return shared?{threads,activityRevision:active.revision}:{threads}
@@ -126,6 +167,9 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
   const historyPage=(id,cursor)=>rpc('thread/turns/list',{threadId:id,sortDirection:'desc',itemsView:'full',limit:12,
     ...(cursor?{cursor}:{})})
   const history=async id=>(await historyPage(id)).data
+  const reviewHead=async id=>(await rpc('thread/turns/list',{
+    threadId:id,sortDirection:'desc',itemsView:'full',limit:1
+  })).data[0]
   // Sending needs the turn identity and status, not the preceding transcript.
   const latest=async id=>{
     const page=await rpc('thread/turns/list',{threadId:id,sortDirection:'desc',itemsView:'summary',limit:1})
@@ -287,7 +331,8 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     await authorize()
     return {bytes,mime}
   }
-  async function detail(id,shared=true,previews=false,direct=false,{preview=false,knownTurn,stage}={}){
+  async function detail(id,shared=true,previews=false,direct=false,
+    {preview=false,knownTurn,stage,canAnswer=shared,canUseFullAccess=true,browser}={}){
     await authorize()
     const row=await rowFor(id)
     stage?.('lookup')
@@ -319,6 +364,18 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       if(activity)view.activity=activity
       return view
     }))
+    let reviewSupported=shared&&canAnswer&&!desktop.has(id)&&(canUseFullAccess||!fullAccess.has(id))
+    let review
+    if(reviewSupported){
+      const record=await reviews.reconcile(id,s.head).catch(()=>{reviewSupported=false})
+      if(record&&s.head){
+        const turnId=s.head.id
+        const evidence=reviewEvidence(s.head,turns.at(-1))
+        const state=record.accepted?'accepted':active.get(id)===turnId||s.head.status==='inProgress'?'tracking':
+          evidence.replyId?'pending':'incomplete'
+        review={turnId,state,...evidence}
+      }
+    }
     await authorize()
     stage?.('render')
     // A preview never grants control. A full read must recheck the current
@@ -329,9 +386,22 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     if(ownership&&!pendingControl)await authorize()
     stage?.('control')
     const unreadReply=shared&&active.unread(id)
-    return {turns,...(fullAccess.has(id)&&{fullAccess:true}),...(ownership&&{desktop:ownership}),...(shared?{activityRevision:active.revision}:{}),...(unreadReply?{unreadReply}:{}),
+    const activeId=active.get(id)??null
+    const currentRequests=[...requests.values()]
+      .filter(request=>request.threadId===id&&request.turnId===activeId)
+      .map(request=>{
+        const attentionAccess=requestAccess(request,{canAnswer,canUseFullAccess,browser})
+        return {...request.view,...(attentionAccess&&{attentionAccess}),
+          ...(!canUseFullAccess&&request.view.canAcceptForSession===true&&{canAcceptForSession:false})}
+      })
+    const collaboration=shared&&previews&&team.view(id,browser)
+    const supportsMac=shared&&previews&&browser&&host.platform==='win32'&&!desktop.has(id)&&
+      row.cwd&&!isScratch(row.cwd)&&(!loaded.has(id)||team.enabled(id))
+    return {turns,...(fullAccess.has(id)&&{fullAccess:true}),...(collaboration&&{collaboration}),
+      ...(supportsMac&&{macVerificationSupported:true}),...(ownership&&{desktop:ownership}),...(shared?{activityRevision:active.revision}:{}),...(unreadReply?{unreadReply}:{}),
       settings:{model:s.info.model??null,reasoningEffort:s.info.reasoningEffort??null},
-      activeId:active.get(id)??null,requests:[...requests.values()].filter(v=>v.threadId===id).map(v=>v.view),
+      activeId,requests:currentRequests,
+      ...(reviewSupported&&{reviewSupported:true}),...(review&&{review}),
       ...(pendingControl&&{pendingControl:true}),
       blocked:pendingControl?ownership.message:s.blocked||writerWarning,uncertain:s.unresolved}
   }
@@ -354,7 +424,9 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     if(method==='thread/closed'||(active.has(id)&&active.get(id)===(p.turnId??turn?.id)))live.event(method,p)
     if(method==='turn/completed'&&turn?.id&&done.has(turn.status)){
       const current=active.get(id)===turn.id
+      if(current)team.end(id,turn.id)
       active.complete(id,turn)
+      if(current)reviews.observe(id,turn,true)
       if(current){
         const unread=active.unread(id)
         if(unread&&unread.turnId!==turn.id)newerTurns.set(id,turn.id)
@@ -362,11 +434,12 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       }
       for(const [k,r] of requests)if(r.threadId===id&&r.turnId===turn.id){requests.delete(k);r.reject(problem('任务已结束。'))}
     }
-    if(method==='thread/closed'&&!active.has(id)){loaded.delete(id);fullAccess.delete(id)}
+    if(method==='thread/closed'&&!active.has(id)){loaded.delete(id);fullAccess.delete(id);team.disable(id)}
   }
   function onRequest(method,p){
     const threadId=p?.threadId,turnId=p?.turnId
     requireOk(loaded.has(threadId)&&turnId&&active.get(threadId)===turnId,'无法确认请求来源。')
+    if(method==='item/tool/call'&&host.platform==='win32'&&macTools.some(t=>t.name===p.tool))return team.call(p)
     const id=randomUUID()
     const view={id,kind:'approval',title:'',detail:''}
     if(method==='item/commandExecution/requestApproval'){
@@ -395,9 +468,10 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       live.refresh(threadId)
     })
   }
-  function answer(id,data){
+  function answer(id,data,bridge){
     const q=requests.get(data.requestId)
     requireOk(q&&q.threadId===id&&q.turnId===data.turnId&&active.get(id)===data.turnId,'请求已失效。')
+    if(q.browser&&data.accept!==false)requireOk(q.browser===bridge?.browser,'请在发起协作的浏览器中授权。')
     let result
     if(data.forSession!==undefined)requireOk(data.forSession===true&&data.accept===true&&q.view.canAcceptForSession===true,'本次请求不支持会话授权。')
     if(q.view.kind==='approval'){
@@ -416,7 +490,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     }
     requests.delete(q.view.id);q.resolve(result);live.refresh(id);return {state:'accepted'}
   }
-  async function ensureWriter(id,row,s){
+  async function ensureWriter(id,row,s,bridge){
     if(!loaded.has(id)){
       const owners=await host.owners(id)
       requireOk(!owners.length&&s.info.status?.type==='notLoaded','该会话仍由其他进程占用。')
@@ -424,15 +498,18 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       if(s.info.model)params.model=s.info.model
       if(s.info.reasoningEffort)params.config={model_reasoning_effort:s.info.reasoningEffort}
       if(row.cwd)params.cwd=row.cwd
+      if(bridge&&host.platform==='win32')params.dynamicTools=macTools
       fullAccess.delete(id)
       const result=await rpc('thread/resume',params)
       requireOk(result.thread?.id===id,'未恢复原会话。')
+      if(params.dynamicTools)team.enable(id)
+      else team.disable(id)
       loaded.add(id)
     }
     const writer=await host.owners(id)
     requireOk(loaded.has(id)&&writer.length===1&&writer[0]===client.pid,'无法确认 Web 主控，已暂停写入。')
   }
-  async function action(id,data,recheck,stage){
+  async function action(id,data,recheck,bridge,stage){
     await authorize()
     requireOk(!creating.has(id),'新会话仍在创建，请稍候。')
     validateOwnerFiles(data.files)
@@ -467,6 +544,33 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     }
     const row=await rowFor(id)
     const kind=data.action
+    const feedback=data.reviewOf!==undefined
+    if(feedback||data.review!==undefined||kind==='review'){
+      requireOk(!desktop.has(id)&&data.desktop===undefined&&!active.has(id),'请在 Web 主控下核对任务状态。')
+      requireOk(kind==='review'||kind==='send'&&(data.review===undefined||data.review===true),'验收操作无效。')
+      if(feedback||kind==='review'){
+        const turnId=data.expectedTurnId
+        const record=await reviews.get(id)
+        requireOk(record?.turnId&&record.turnId===turnId&&!record.accepted,'验收轮次已变化，请刷新。')
+        const state=await snapshot(id)
+        const head=state.head
+        requireOk(!state.blocked&&head?.id===turnId&&head.status==='completed'&&!head.error&&!active.has(id)&&
+          reviewEvidence(head,await ownerView(id,head,false)).replyId,'当前没有可验收的最终答复。')
+        if(kind==='review'){
+          requireOk(data.decision==='accept'&&!feedback&&!data.review,'验收操作无效。')
+          await recheck?.()
+          await authorize()
+          const now=await snapshot(id,true)
+          requireOk(!now.blocked&&!active.has(id)&&!desktop.has(id)&&now.head?.id===turnId&&now.head.status==='completed',
+            '任务已变化，请重新核对。')
+          await reviews.accept(id,turnId)
+          active.revision++
+          live.refresh(id)
+          return {state:'confirmed'}
+        }
+        requireOk(data.reviewOf===turnId&&typeof data.text==='string'&&data.text.trim()&&!data.files,'请填写本轮修改意见。')
+      }
+    }
     stage?.('lookup')
     if(kind==='desktop'||kind==='reclaim'||data.desktop!==undefined||desktop.has(id)){
       requireOk(data.files===undefined,'桌面模式不支持附件。')
@@ -486,7 +590,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       requireOk(current&&current===data.turnId,'执行轮次已变化，请核对后再操作。')
       const pids=await host.owners(id)
       requireOk(pids.length===1&&pids[0]===client.pid,'当前会话的控制权已变化。')
-      if(kind==='answer')return answer(id,data)
+      if(kind==='answer')return answer(id,data,bridge)
       if(kind==='interrupt'){
         await rpc('turn/interrupt',{threadId:id,turnId:current})
         return {state:'requested',turnId:current}
@@ -506,7 +610,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     if(kind!=='steer'){
       requireOk(!s.blocked,s.blocked)
       requireOk((s.head?.id??null)===data.expectedTurnId,'会话已更新，已保留草稿。')
-      await ensureWriter(id,row,s)
+      await ensureWriter(id,row,s,bridge)
     }else requireOk(!s.unresolved,'上次提交结果待确认。')
     await authorize()
     if(kind!=='steer'){
@@ -546,24 +650,42 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       await authorize()
       checkTurn()
     })
+    const track=kind==='send'&&(data.review===true||feedback)
     try{await reserve(id,data.clientId)}
     catch(error){
       await prepared.discard?.()
       throw error
     }
+    if(track){
+      try{
+        await reviews.prepare(id,data.clientId)
+        await recheck?.()
+        await authorize()
+        checkTurn()
+      }catch(error){
+        await reviews.cancel(id,data.clientId).catch(()=>{})
+        await unlink(pendingFile(id)).catch(()=>{})
+        await prepared.discard?.()
+        throw error.publicMessage?error:problem('无法记录验收任务，消息未发送。',503)
+      }
+    }
     const args={threadId:id,clientUserMessageId:data.clientId,input:prepared.input}
     stage?.('reserve')
     try{
+      if(kind==='send')team.bind(id,row.cwd,bridge)
       const result=kind==='steer'?await rpc('turn/steer',{...args,expectedTurnId:current}):await rpc('turn/start',args)
       const turnId=kind==='steer'?result.turnId:result.turn?.id
       requireOk(turnId&&(kind!=='steer'||turnId===current),'尚未确认消息是否已送达。')
       if(!ended.has(turnId))active.set(id,turnId)
+      if(track)await reviews.bind(id,data.clientId,turnId).catch(()=>{})
+      else if(kind==='send')reviews.observe(id,{id:turnId,status:'inProgress'})
       await unlink(pendingFile(id)).catch(()=>{})
       ambiguous.delete(id)
       stage?.('ack')
       return {state:'accepted',turnId}
     }catch(e){
       if(e.dispatched===false||Number.isInteger(e.rpcCode)){
+        if(track)await reviews.cancel(id,data.clientId).catch(()=>{})
         await unlink(pendingFile(id)).catch(()=>{})
         await prepared.discard?.()
         throw problem(Number.isInteger(e.rpcCode)?'当前轮次拒绝了操作，请核对后再试。':'消息未发送，请核对后再试。')
@@ -583,6 +705,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     requireOk(!active.size&&!requests.size,'仍有任务运行。')
   }
   function dispose(){
+    team.dispose()
     live.dispose()
     active.dispose()
     newerTurns.clear()
@@ -590,13 +713,21 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     requests.clear()
   }
   const accountInfo=()=>ownerAccount({client,account,authorize})
-  const {create,creation,projects,creating,manageProject,isScratch}=ownerCreation({client,host,authorize,lookup,account,directory,models,projectOptions,
-    loaded,active,ended,ambiguous,fullAccess,rowFor,reserveFirst:reserve,uploadStore,webAllowed:desktop.webAllowed,
+  async function verificationResult(key){
+    const receipt=await verificationReceipt(key)
+    if(receipt?.state!=='accepted')return {state:'unconfirmed'}
+    const turn=await reviewHead(receipt.threadId)
+    await authorize()
+    return macResult(receipt,turn)
+  }
+  const {create,creation,projects,verification,verificationReceipt,creating,manageProject,isScratch}=ownerCreation({
+    client,account,host,authorize,lookup,directory,models,projectOptions,team,inspectCollaborationRevision,
+    loaded,active,ended,ambiguous,fullAccess,rowFor,reserveFirst:reserve,uploadStore,webAllowed:desktop.webAllowed,reviews,
     async clearFirst(id,key){
       const value=await readFile(pendingFile(id),'utf8').catch(()=>null)
       if(value===key)await unlink(pendingFile(id)).catch(()=>{})
     }})
-  return {fullAccess,create,creation,projects,manageProject,list,detail,transcript,image,markRead,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active,
-    restoreDesktop:desktop.restore,desktopIds:desktop.ids,browserTools:createBrowserTools(client,loaded,authorize),
+  return {fullAccess,create,creation,projects,verification,verificationResult,manageProject,list,detail,transcript,image,markRead,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active,
+    restoreDesktop:desktop.restore,desktopIds:desktop.ids,browserTools:createBrowserTools(client,loaded,authorize),pushRequests,
     get activityRevision(){return active.revision}}
 }

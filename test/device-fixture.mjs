@@ -9,7 +9,7 @@ import {reports} from './hermes-reports.mjs'
 
 export const thread='00000000-0000-4000-8000-000000000000'
 export const other='00000000-0000-4000-8000-000000000001'
-export async function fixture(){
+export async function fixture({sessionFor}={}){
   let time=Date.now()
   const win={id:'w'.repeat(43),os:'Windows',name:'Windows',dns:'win.sample.ts.net',online:true}
   const mac={id:'m'.repeat(43),os:'Mac',name:'MacBook',dns:'mac.sample.ts.net',online:true}
@@ -44,7 +44,7 @@ export async function fixture(){
         return {unchanged:true}
       }},
       receipts:async()=>true,releaseReadiness:{timeoutMs:100,intervalMs:5},
-      makeSession:()=>({active:new Map(),loaded:new Set(),list,detail,models:async()=>({models:[]}),
+      makeSession:sessionFor?(options)=>sessionFor(local,options):()=>({active:new Map(),loaded:new Set(),list,detail,models:async()=>({models:[]}),
         accountInfo:async()=>({}),dispose(){},canRelease:async()=>{},
         async action(id,data){
           local.actions.push({id,...data})

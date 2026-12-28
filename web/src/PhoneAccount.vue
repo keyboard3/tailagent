@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronRight, CircleUserRound, RefreshCw, X } from 'lucide-vue-next'
+import InboxPush from './InboxPush.vue'
 
 type Window = {
   kind: 'primary' | 'secondary'
@@ -20,6 +21,7 @@ const props = defineProps<{
   visible: boolean
   thread?: string
   host?: string
+  pushGeneration?: string
   lastSend?: { total: number; relay?: number; first?: number }
 }>()
 
@@ -146,6 +148,7 @@ onBeforeUnmount(() => { ++request })
           <div><dt>工作区</dt><dd>{{ account?.workspace || '不可用' }}</dd></div>
         </dl>
 
+        <InboxPush v-if="pushGeneration" :key="pushGeneration" :generation="pushGeneration" :host="host" :open="open" />
         <section aria-label="浏览器工具">
           <div class="usage-header"><h3>{{ host }} · 浏览器工具</h3>
             <button v-if="thread" type="button" class="account-refresh" :disabled="tools==='正在检查…'" @click="inspectTools">检查当前会话</button>

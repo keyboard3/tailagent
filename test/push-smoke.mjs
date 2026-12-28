@@ -22,7 +22,12 @@ const gateway={
 }
 const push=await createPush({root,gateway,subject:'https://example.org/contact',interval:250,
   send:async (_,body)=>{deliveries.push(JSON.parse(body));return {statusCode:201}}})
-const server=mobileServer(gateway,{push,interval:120})
+// OwnerShell checks the direct desktop session before showing local settings.
+const desktop={mode:'desktop',host:'Mac',local:true,generation:randomUUID()}
+const server=mobileServer(gateway,{push,interval:120,owner:{
+  legacy(){},
+  async request(path){assert.equal(path,'/status');return desktop}
+}})
 server.listen(0,'127.0.0.1')
 await once(server,'listening')
 let browser

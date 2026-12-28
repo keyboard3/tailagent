@@ -471,7 +471,7 @@ class View:
         active = next((name for name, state in reversed(self.tools.values()) if state == 'running'), None)
         phase = ('等待在 Hermes 中确认' if self.waiting else '正在'+active if active else
                  '正在回答' if self.delta else '正在处理')
-        return dict(running=self.running, phase=phase if self.running else '', tools=len(self.tools))
+        return dict(running=self.running, waiting=self.waiting, phase=phase if self.running else '', tools=len(self.tools))
 
     def result(self, sid=None):
         activity = [{'name':v[0],'state':v[1]} for v in self.tools.values()]
@@ -486,7 +486,7 @@ class View:
                     revision=self.rev, **cursor, **self.progress(),
                     completedAdmission=completed, terminalAdmission=terminal,
                     activity=activity[-12:],
-                    stop=self.stop, owned=bool(self.mine), admission=self.mine, waiting=self.waiting, unconfirmed=bool(self.unconfirmed))
+                    stop=self.stop, owned=bool(self.mine), admission=self.mine, unconfirmed=bool(self.unconfirmed))
 
 class Gateway:
     def __init__(self, client):

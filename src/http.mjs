@@ -13,6 +13,8 @@ import {createWindowsStreams} from './windows-streams.mjs';
 import {createListStream} from './list-stream.mjs';
 import {createServeIdentity} from './owner-identity.mjs';
 import {createDevices} from './devices.mjs';
+import {browserBridge} from './collaboration.mjs';
+import {createFirstConnection} from './first-connection.mjs';
 import {managementRequest} from './maintenance.mjs';
 import {createWebAssets,isWebAsset} from './web-assets.mjs';
 
@@ -46,9 +48,10 @@ async function parseUpload(body, contentType, ownerPath) {
     try{data=JSON.parse(payload[0])}catch{return;}
     if(!data||typeof data!=='object'||Array.isArray(data))return;
     const creating=ownerPath==='/api/owner/threads';
-    const allowed=creating?['clientId','text','projectKey','model','effort','accessMode']:
-      ['clientId','text','action','turnId','expectedTurnId'];
+    const allowed=creating?['clientId','text','projectKey','model','effort','accessMode','review']:
+      ['clientId','text','action','turnId','expectedTurnId','review'];
     if(Object.keys(data).some(key=>!allowed.includes(key))||
+        (data.review!==undefined&&(data.review!==true||(!creating&&data.action!=='send')))||
         (!creating&&!['send','steer'].includes(data.action)))return;
     validateFiles(files);
     return {...data,files};
@@ -69,6 +72,7 @@ function json(res, status, body) {
 export function mobileServer(gateway, {
   owner,
   identifyOwner,
+  connectionOptions,
   deviceOptions,
   maintenance,
   dist=fileURLToPath(new URL('../dist/',import.meta.url)),
@@ -77,13 +81,14 @@ export function mobileServer(gateway, {
   if (tailnetHost !== undefined && !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:10443$/.test(tailnetHost))
     throw new Error('无效的 Tailscale 主机名或端口');
   if (diagnostics && (gateway || push || tailnetHost)) throw new Error('诊断模式仅限本机，不能接入业务服务。');
-  if (windows && (push || diagnostics)) throw new Error('Windows 不启用推送。');
+  if (windows && diagnostics) throw new Error('Windows 不支持此诊断模式。');
   const windowsEvents=windows && createWindowsStreams();
   const identify=identifyOwner??createServeIdentity(tailnetHost);
   const devices=owner&&tailnetHost&&createDevices({owner,windows,host:tailnetHost,...deviceOptions});
   const subscribe = !windows && !diagnostics && createHistoryStreams(gateway,interval);
   const subscribeList = !windows && !diagnostics && createListStream(gateway,listWatchRoot);
   const serveAsset=web?.serveAsset??createWebAssets({dist,windows,diagnostics});
+  const firstConnection=!diagnostics && createFirstConnection({...connectionOptions,gateway,owner,tailnetHost});
   let uploading=0;
   const server=createServer({requestTimeout:15000},async (req,res) => {
     res.setHeader('Cache-Control','no-store');
@@ -115,6 +120,11 @@ export function mobileServer(gateway, {
       const local=!remote && ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress) &&
         !Object.keys(h).some(key=>key==='forwarded'||key.startsWith('x-forwarded-')||key.startsWith('tailscale-'));
       if (!remote&&!local) return fail(403,'仅限本机直接访问。');
+      if (path==='/api/first-connection') {
+        if (!local || !firstConnection || req.method!=='GET' || h['x-mobile-request']!=='1' ||
+            h['x-mobidesk-link']!==undefined) return fail(403,'请在本机浏览器检查手机入口。');
+        return json(res,200,await firstConnection.check());
+      }
       if (web && path==='/api/web/restart') {
         if (!local || req.method!=='POST' || h.origin!==origin || h['x-mobile-request']!=='1' ||
             h['transfer-encoding']!==undefined || Number(h['content-length']??0)!==0)
@@ -145,6 +155,17 @@ export function mobileServer(gateway, {
         const ctx={local,token,principal,cancelled:()=>res.destroyed,platformKey:local?identify.platformKey:undefined,generation:h['x-owner-generation'],setTicket(value){
           res.setHeader('Set-Cookie',name+'='+value+'; HttpOnly; SameSite=Strict; Path=/api/owner/; Max-Age=2592000'+(remote?'; Secure':''));
         }};
+        if(windows && devices && remote && principal && !h['x-mobidesk-link']){
+          const browser=h.cookie?.split(/;\s*/).find(p=>p.startsWith('__Secure-md-device='))?.slice('__Secure-md-device='.length)
+          if(req.method==='GET'){
+            if(/^[\w-]{43}$/.test(browser??''))ctx.requestBrowser=browser
+          }else ctx.collaboration=browserBridge(devices,principal,browser,ctx.generation)??{
+            async route(path){
+              if(path!=='/devices'||!await principal.recheck())throw Error('Discovery only')
+              return devices.route(path,undefined,{principal})
+            }
+          }
+        }
         let body;
         if(req.method==='POST'){
           if(!bytes)return fail(413,'请求过大。');
@@ -201,13 +222,15 @@ export function mobileServer(gateway, {
           return fail(error.publicMessage?error.statusCode:503,error.publicMessage||'暂时无法确认主控服务、登录账号或会话状态，请在本机检查。')
         }
       }
-      if(owner && path.startsWith('/api/'))releaseLegacy=owner.legacy(req,res);
+      const pushRoute=path==='/api/push'
+      const webPush=pushRoute&&h['x-owner-generation']!==undefined
+      if(owner && !webPush && path.startsWith('/api/'))releaseLegacy=owner.legacy(req,res);
       let api=gateway;
       let scope;
       let streamOptions;
       if (windows) {
-        if (path==='/sw.js' || path==='/api/push') return fail(403,'Windows 不启用推送。');
-        if (path.startsWith('/api/')) {
+        if (!push && (path==='/sw.js' || pushRoute)) return fail(403,'通知服务暂不可用。');
+        if (!pushRoute && path.startsWith('/api/')) {
           const reading=req.method==='GET';
           const controller=reading ? new AbortController() : null;
           if (controller) res.once('close',()=>controller.abort());
@@ -231,19 +254,31 @@ export function mobileServer(gateway, {
         if (path==='/api/connection') return json(res,200,await diagnostics());
         if (path.startsWith('/api/') || path==='/sw.js') return fail(403,'诊断模式未开放此功能。');
       }
-      if (path==='/api/push') {
+      if (pushRoute) {
         if (!push) return fail(503,'通知服务暂不可用。');
+        if (!['GET','POST'].includes(req.method)) return fail(405,'操作不可用。');
+        if (h['x-mobidesk-link']!==undefined || (webPush && h['x-mobile-request']!=='1') ||
+            (req.method==='POST' && (h.origin!==origin || h['x-mobile-request']!=='1' ||
+            h['content-type']?.split(';')[0]!=='application/json'))) return fail(403,'请直接访问本站通知设置。');
+        let channel
+        if(webPush){
+          if(!owner?.pushScope)return fail(403,'请先核对主控状态。')
+          const principal=remote?await identify(req,true):undefined
+          channel={ownerScope:await owner.pushScope({local,principal,generation:h['x-owner-generation']})}
+        }else if(windows){
+          const desktopScope=h['x-mobile-scope']
+          if(!/^[\w-]{43}$/.test(desktopScope??'')||(await gateway.scope()).scope!==desktopScope)
+            return fail(403,'请刷新页面并重新核对当前账号。')
+          channel={desktopScope}
+        }
         if (req.method==='GET') return json(res,200,{publicKey:push.publicKey});
-        if (req.method!=='POST') return fail(405,'操作不可用。');
-        if (h.origin!==origin || h['x-mobile-request']!=='1' ||
-            h['content-type']?.split(';')[0]!=='application/json') return fail(403,'请求校验失败。');
         const body=await readBody(req,32768);
         if (!body) return fail(413,'通知请求过大。');
         let input;
         try { input=JSON.parse(body.toString()); }
         catch { return fail(400,'通知请求无效。'); }
         try {
-          const result=await push.handle(input);
+          const result=await push.handle(input,channel);
           return json(res,200,{subscribed:result.subscribed===true});
         } catch (error) {
           if (error.reason==='provider') return json(res,400,{reason:'provider',message:'暂不支持该推送服务。'});
@@ -258,6 +293,10 @@ export function mobileServer(gateway, {
           if (res.destroyed) return;
           if (status===404) return fail(404,'资源不存在，请检查构建结果。');
           if (status===503) return fail(503,'网页服务暂不可用，请稍后重试。');
+          if (remote && path==='/' && h['x-tailagent-connect']==='1' && firstConnection?.proof &&
+              h['tailscale-funnel-request']===undefined) {
+            res.setHeader('X-TailAgent-Connection',firstConnection.proof);
+          }
           res.writeHead(status,headers);
           return res.end(body);
         }

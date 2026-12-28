@@ -19,6 +19,17 @@ import {createWindowsConnection} from './windows-connection.mjs';
 import {warmDesktopCheck} from './owner-host.mjs';
 import {warmWindowsLock} from './windows-lock.mjs';
 
+async function startPush(gateway,owner) {
+  try {
+    return await createPush({
+      gateway,owner,root:localPath('push'),
+      subject:process.env.MOBILE_PUSH_SUBJECT || 'https://github.com/keyboard3/tailagent/issues'
+    });
+  } catch {
+    console.warn('通知服务启动失败，请检查本地通知配置和存储权限。会话服务继续运行。');
+  }
+}
+
 async function macRuntime(web) {
   const socket=join(homedir(),'.codex','app-server-control','app-server-control.sock');
   let allowedPins;
@@ -34,15 +45,7 @@ async function macRuntime(web) {
   }
   const gateway=createGateway({socket,guard:createGuard(socket),wake,allowedPins,allowPinnedSend});
   const owner=process.platform==='darwin'?createOwnerMode({gateway}):undefined;
-  let push;
-  try {
-    push=await createPush({
-      gateway,root:localPath('push'),
-      subject:process.env.MOBILE_PUSH_SUBJECT || 'https://github.com/keyboard3/tailagent/issues'
-    });
-  } catch {
-    console.warn('通知服务启动失败，请检查本地通知配置和存储权限。会话服务继续运行。');
-  }
+  const push=await startPush(gateway,owner);
   return {
     server:mobileServer(gateway,{
       tailnetHost:process.env.MOBILE_TAILNET_HOST,push,listWatchRoot:join(homedir(),'.codex'),owner,web,maintenance
@@ -58,8 +61,9 @@ async function windowsRuntime(web) {
   const gateway=createWindowsBrowser(connection);
   const recovery=ownerRecovery({platformKey:createServeIdentity(tailnet?.host).platformKey});
   const owner=createOwnerMode({gateway,recovery});
+  const push=await startPush(gateway,owner);
   return {
-    owner,server:mobileServer(gateway,{windows:true,tailnetHost:tailnet?.host,owner,web,maintenance}),
+    owner,server:mobileServer(gateway,{windows:true,tailnetHost:tailnet?.host,owner,web,maintenance,push}),
     onReady() {
       void owner.restore();
       connection.warm();
@@ -68,6 +72,7 @@ async function windowsRuntime(web) {
       if(!supervised)tailnet?.start();
     },
     async close() {
+      push?.close();
       await Promise.all([tailnet?.stop(),connection.close()]);
     }
   };
@@ -93,6 +98,7 @@ server.once('error',async error=>{
 });
 server.listen(4327,'127.0.0.1',()=>{
   console.log('TailAgent · http://127.0.0.1:4327');
+  console.log('连接手机 · http://127.0.0.1:4327/#connect');
   onReady?.();
   report('listening');
 });

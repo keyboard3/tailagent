@@ -9,6 +9,7 @@ export type Thread = {
   updatedAt: number
   running?: boolean
   unreadReply?: UnreadReply
+  reviewPending?: boolean
   pinned?: boolean
   sharedPin?: boolean
   canPin?: boolean

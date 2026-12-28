@@ -1,5 +1,10 @@
 // Network requests always go directly to the application. Never cache thread data.
 const threadIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
+const inboxTitles = new Map([
+  ['waitingAnswer', '有待回答的问题'],
+  ['waitingApproval', '有待审批的请求'],
+  ['waitingBoth', '有待回答和待审批的请求'],
+])
 
 self.addEventListener('install', event => event.waitUntil(self.skipWaiting()))
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()))
@@ -15,6 +20,20 @@ async function windows() {
 self.addEventListener('push', event => {
   let data
   try { data = event.data?.json() } catch { return }
+  if (data?.kind !== undefined || data?.eventId !== undefined) {
+    const title = inboxTitles.get(data.kind)
+    const { eventId } = data
+    if (!title || typeof eventId !== 'string' || !threadIdPattern.test(eventId)) return
+    event.waitUntil((async () => {
+      await self.registration.showNotification(title, {
+        icon: '/icon-192.png',
+        tag: 'inbox-' + eventId,
+        data: { eventId },
+      })
+      for (const client of await windows()) client.postMessage({ type: 'inbox-arrived' })
+    })())
+    return
+  }
   if (typeof data?.threadId !== 'string' || !threadIdPattern.test(data.threadId)) return
   const threadId = data.threadId
   event.waitUntil((async () => {
@@ -33,17 +52,19 @@ self.addEventListener('push', event => {
 
 self.addEventListener('notificationclick', event => {
   event.notification.close()
-  const threadId = event.notification.data?.threadId
-  if (typeof threadId !== 'string' || !threadIdPattern.test(threadId)) return
+  const { eventId, threadId } = event.notification.data ?? {}
+  const inbox = eventId !== undefined
+  const id = inbox ? eventId : threadId
+  if (typeof id !== 'string' || !threadIdPattern.test(id)) return
   event.waitUntil((async () => {
     const [client] = await windows()
     if (client) {
       try {
         await client.focus()
-        client.postMessage({ type: 'open-reply', threadId })
+        client.postMessage(inbox ? { type: 'open-inbox' } : { type: 'open-reply', threadId })
         return
       } catch { /* The old window may have closed. */ }
     }
-    await self.clients.openWindow(new URL('/#reply=' + threadId, self.location.origin).href)
+    await self.clients.openWindow(new URL(inbox ? '/#inbox' : '/#reply=' + threadId, self.location.origin).href)
   })())
 })

@@ -2,9 +2,11 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import {join} from 'node:path'
-import {mkdtemp,realpath,rm} from 'node:fs/promises'
+import {mkdtemp,readFile,realpath,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {createOwnerSession} from '../src/owner-session.mjs'
+
+const revision={repo:'a'.repeat(43),head:'b'.repeat(40),clean:true}
 
 async function fixture(t,platform='win32'){
   const cwd=await mkdtemp(join(await realpath(tmpdir()),'owner-first-'))
@@ -24,8 +26,11 @@ async function fixture(t,platform='win32'){
         created.projectId=null
         return {thread:created}
       }
-      assert.deepEqual(p,{cwd,projectId:row.projectId,ephemeral:false,...(state.full?{sandbox:'danger-full-access',approvalPolicy:'never'}:{})})
+      const permissions=state.verification?{sandbox:'read-only',approvalPolicy:'never'}:
+        state.full?{sandbox:'danger-full-access',approvalPolicy:'never'}:{}
+      assert.deepEqual(p,{cwd,projectId:row.projectId,ephemeral:false,...permissions})
       if(state.change)state.account={...account,userId:'changed'}
+      if(state.verification)return {thread:created,...state.verification}
       return {thread:created,...(state.full&&!state.denied?{sandbox:{type:'dangerFullAccess'},approvalPolicy:'never'}:{})}
     }
     if(method==='turn/start'){
@@ -40,7 +45,11 @@ async function fixture(t,platform='win32'){
   }}
   const options={client,account,legacy:join(cwd,'legacy'),directory:join(cwd,'store'),
     host:{platform,running:async()=>state.running,owners:async()=>state.pids},
-    lookup:async()=>state.visible?[row,created]:[row],verify:async()=>state.account}
+    lookup:async()=>state.visible?[row,created]:[row],verify:async()=>state.account,
+    async inspectCollaborationRevision(path){
+      assert.equal(path,cwd)
+      return state.inspectRevision?state.inspectRevision():revision
+    }}
   const session=createOwnerSession(options)
   const {projects}=await session.projects()
   assert.equal(projects.length,1)
@@ -48,6 +57,19 @@ async function fixture(t,platform='win32'){
   const body={clientId:randomUUID(),text:'第一条',projectKey:projects[0].key}
   return {session,state,body,options,created}
 }
+
+test('the first message can opt into review without creating an additional turn',async t=>{
+  const {session,state,created,body}=await fixture(t)
+  assert.equal((await session.projects()).reviewSupported,true)
+  const result=await session.create({...body,review:true})
+  assert.equal(result.state,'accepted')
+  session.event('turn/completed',{threadId:created.id,turn:{id:result.turnId,status:'completed',items:[
+    {type:'agentMessage',id:randomUUID(),phase:'final_answer',text:'可以检查了。'}
+  ]}})
+  const {threads}=await session.list()
+  assert.deepEqual(threads.filter(row=>row.reviewPending).map(row=>row.id),[created.id])
+  assert.equal(state.submissions,1)
+})
 
 test('scratch first send requires the same verified desktop as project creation',async t=>{
   for(const allowed of [false,true]){
@@ -80,12 +102,69 @@ test('full access requires explicit direct selection and confirmation before the
   }
 })
 
+test('Mac verification accepts only the delegated project and exact request fields',async t=>{
+  const {session,state,body}=await fixture(t,'darwin')
+  const {projects:[project]}=await session.projects(true)
+  const data={...body,projectKey:project.key,verification:revision}
+  assert.deepEqual(await session.verification(project.key),revision)
+  for(const extra of [{files:[]},{accessMode:'full'},{model:'any',effort:'low'},{sandbox:'read-only'},{review:true},
+    {verification:{...revision,extra:true}},{verification:{...revision,head:'invalid'}},{verification:null}]){
+    const result=await session.create({...data,...extra,clientId:randomUUID()},undefined,true)
+    assert.equal(result.state,'rejected')
+  }
+  assert.equal((await session.create({...data,projectKey:body.projectKey})).state,'rejected')
+  state.inspectRevision=()=>({...revision,clean:false})
+  assert.equal((await session.create(data,undefined,true)).state,'rejected')
+  assert.equal(state.attempts,0)
+  assert.equal(state.submissions,0)
+})
+
+test('Mac verification starts only under a confirmed read-only sandbox',async t=>{
+  for(const [verification,accepted] of [
+    [{sandbox:{type:'readOnly',networkAccess:false},approvalPolicy:'never'},true],
+    [{sandbox:{type:'readOnly',networkAccess:true},approvalPolicy:'never'},false],
+    [{sandbox:{type:'workspaceWrite'},approvalPolicy:'never'},false],
+    [{sandbox:{type:'readOnly'},approvalPolicy:'on-request'},false]
+  ]){
+    const {session,state,body}=await fixture(t,'darwin')
+    const {projects:[project]}=await session.projects(true)
+    state.verification=verification
+    const result=await session.create({...body,projectKey:project.key,verification:revision},undefined,true)
+    assert.equal(result.state,accepted?'accepted':'rejected')
+    assert.equal(state.attempts,1)
+    assert.equal(state.submissions,Number(accepted))
+  }
+})
+
+test('Mac verification rejects version drift after reserving the turn and clears the reservation',async t=>{
+  const {session,state,body,options,created}=await fixture(t,'darwin')
+  const {projects:[project]}=await session.projects(true)
+  const pending=join(options.directory,'pending-'+created.id)
+  let reserved=false,rechecked=false
+  state.verification={sandbox:{type:'readOnly'},approvalPolicy:'never'}
+  state.inspectRevision=async()=>{
+    if(!reserved)return revision
+    assert.equal(await readFile(pending,'utf8'),body.clientId)
+    rechecked=true
+    return {...revision,head:'c'.repeat(40)}
+  }
+  const result=await session.create({...body,projectKey:project.key,verification:revision},undefined,true,undefined,stage=>{
+    if(stage==='reserve')reserved=true
+  })
+  assert.equal(result.state,'rejected')
+  assert.equal(rechecked,true)
+  assert.equal(state.submissions,0)
+  assert.deepEqual(await session.creation(body.clientId),{state:'rejected'})
+  await assert.rejects(readFile(pending),{code:'ENOENT'})
+})
+
 for(const platform of ['win32','darwin'])test(platform+' first send uses a known working directory and cannot be replayed',async t=>{
   const {session,body,state,options,created}=await fixture(t,platform)
   const [first,other]=await Promise.all([session.create(body),session.create(body)])
   assert.equal(first.state,'accepted')
   assert.equal(other.state,'unknown')
   assert.equal(first.threadId,created.id)
+  assert.deepEqual(await session.verificationResult(body.clientId),{state:'unconfirmed'})
   const resumed=createOwnerSession(options)
   assert.deepEqual(await resumed.create(body),first)
   assert.equal(state.attempts,1)

@@ -84,6 +84,14 @@ async function scene(mode) {
           if(posts.length===1)return await route.fulfill({status:409,json:{state:'rejected',message:'写入权已变化，未发送。'}})
           return await route.fulfill({status:409,json:{message:'未能确认提交结果。'}})
         }
+        if (body.action === 'answer') {
+          assert.equal(body.requestId, 'mac-check')
+          assert.equal(body.turnId, 'web')
+          assert.equal(body.accept, true)
+          detail.requests = []
+          detail.collaboration = { state:'验证中', device:'MacBook', revision:'c'.repeat(40), project:'extension', taskId:'mac-check' }
+          return await reply({ state:'accepted' })
+        }
         if (body.action === 'desktop') {
           detail.desktop = { phase: 'opening', canSend: false, message: '正在打开桌面' }
           return await reply({ state: 'requested' })
@@ -364,6 +372,14 @@ async function scene(mode) {
     await page.locator('.phone-thread').filter({hasText:'改名后的会话'}).waitFor({state:'attached'})
     assert.equal(posts.length, 4)
     assert.equal('desktop' in posts[3], false)
+    detail.activeId = 'web'
+    detail.turns.at(-1).status = 'inProgress'
+    detail.requests = [{ id:'mac-check', kind:'approval', collaboration:true, title:'允许 Mac 协作验证？', detail:'Safari 测试 <b>原文</b>' }]
+    await sync()
+    await page.getByText('Safari 测试 <b>原文</b>', {exact:true}).waitFor()
+    await page.getByRole('button', {name:'允许本次协作'}).click()
+    await page.getByText('Mac 协作 · MacBook · 验证中').waitFor()
+    assert.equal(posts.length, 5)
   } finally {
     verify.resolve()
     ack.resolve()

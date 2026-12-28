@@ -18,16 +18,31 @@ const check=(ok,message,status=409)=>{if(!ok)throw problem(message,status)}
 const opaque=()=>randomBytes(32).toString('base64url')
 const readReceipt=/^\/threads\/([0-9a-f-]{36})\/read$/
 const browserToolsRoute=/^\/threads\/([0-9a-f-]{36})\/browser-tools$/
-const activeDesktopTasks=new Set(['running','waitingAnswer','waitingApproval','waitingBoth'])
+const attentionStatuses=new Set(['waitingAnswer','waitingApproval','waitingBoth'])
 
-function deviceThreads({threads,activityRevision},canPin=false,active=new Set()){
-  return {activityRevision,threads:threads.filter(row=>!row.sharedPin).map(row=>{
+function deviceThreads({threads,activityRevision,attentionUnavailable},{control=false,desktop=false,tasks}={}){
+  const desktopStatuses=new Map(Array.isArray(tasks)?tasks
+    .filter(task=>task?.thread)
+    .map(task=>[task.thread.id,task.status]):[])
+  const unavailable=attentionUnavailable===true||desktop&&!Array.isArray(tasks)
+  return {activityRevision,...(unavailable&&{attentionUnavailable:true}),threads:threads.filter(row=>!row.sharedPin).map(row=>{
     const {id,title,project,projectKey,updatedAt,pinned,running,unreadReply}=row
+    // An older task-center snapshot must not resurrect a resolved request.
+    const fallback=typeof running==='boolean'?undefined:desktopStatuses.get(id)
+    const attention=attentionStatuses.has(row.attention)?row.attention:fallback
+    const hasAttention=attentionStatuses.has(attention)
+    const attentionAccess=!control||row.attentionAccess==='view'?'view':row.attentionAccess==='origin'?'origin':undefined
     return {id,title,project,updatedAt,pinned,
       projectKey:typeof projectKey==='string'&&/^[\w-]{22}$/.test(projectKey)?projectKey:undefined,
-      running:active.has(id)?true:running,
+      running:fallback==='running'||attentionStatuses.has(fallback)?true:running,
+      ...(control&&row.reviewPending===true&&{reviewPending:true}),
+      ...((row.attentionUnknown===true||fallback==='unknown')&&{attentionUnknown:true}),
       unreadReply:unreadReply&&{turnId:unreadReply.turnId,itemId:unreadReply.itemId},
-      canPin:canPin?row.canPin:undefined}
+      ...(hasAttention&&{attention}),
+      ...(hasAttention&&attentionAccess&&{attentionAccess}),
+      ...(hasAttention&&control&&attentionAccess!=='view'&&typeof row.attentionTarget==='string'&&
+        uuid.test(row.attentionTarget)&&{attentionTarget:row.attentionTarget}),
+      canPin:control?row.canPin:undefined}
   })}
 }
 
@@ -413,7 +428,8 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
         creating=true
         try{
           if(ctx.principal?.key)await recheckSession()
-          return await session.create(data,recheckUpload,delegates.has(ctx),ctx.stage)
+          const verifyPeer=delegated(ctx)&&data.verification!==undefined&&!Object.hasOwn(data,'files')
+          return await session.create(data,verifyPeer?recheckSession:recheckUpload,delegates.has(ctx),ctx.collaboration,ctx.stage)
         }finally{creating=false}
       }
       if(data!==undefined&&id){
@@ -426,11 +442,16 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
         writing.add(id)
         try{
           if(ctx.principal?.key)await recheckSession()
-          return await session.action(id,data,recheckUpload,ctx.stage)
+          const reviewWrite=data.action==='review'||(data.action==='send'&&(data.review||data.reviewOf)&&!data.files)
+          const recheck=reviewWrite?recheckSession:recheckUpload
+          return await session.action(id,data,recheck,ctx.collaboration,ctx.stage)
         }finally{writing.delete(id)}
       }
       if(ctx.principal?.key)await recheckSession()
       if(data===undefined){
+        const canUseFullAccess=workspace(ctx)
+        const shared=canUseFullAccess||delegated(ctx)
+        const requestAccess={canAnswer:canUseSession(ctx),canUseFullAccess,browser:ctx.requestBrowser}
         const browserThread=browserToolsRoute.exec(path)?.[1]
         if(browserThread&&uuid.test(browserThread)){
           const current=session
@@ -439,8 +460,20 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
           check(current===session,'已交还控制权。')
           return result
         }
-        if(path==='/threads')return await session.list(workspace(ctx)||delegated(ctx))
+        if(path==='/threads')return await session.list(shared,requestAccess)
         if(path==='/projects')return await session.projects(delegates.has(ctx))
+        const verification=/^\/verification\/([\w-]{43})$/.exec(path)
+        if(verification&&delegated(ctx)&&host.platform==='darwin'){
+          const result=await session.verification(verification[1])
+          await recheckSession()
+          return {...result,reportVersion:1}
+        }
+        const report=/^\/verification-result\/([a-f0-9-]{36})$/.exec(path)
+        if(report&&uuid.test(report[1])&&delegated(ctx)&&host.platform==='darwin'){
+          const result=await session.verificationResult(report[1])
+          await recheckSession()
+          return result
+        }
         const creation=path.startsWith('/creations/')?path.slice('/creations/'.length):''
         if(uuid.test(creation))return await session.creation(creation)
         if(path==='/models')return await session.models()
@@ -471,13 +504,40 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
           check(current===session&&workspace(ctx),'已交还控制权。',403)
           return result
         }
-        if(id)return await session.detail(id,workspace(ctx)||delegated(ctx),workspace(ctx),threadDesktop&&workspace(ctx),
-          {preview:ctx.preview,knownTurn:ctx.knownTurn,stage:ctx.stage})
+        if(id)return await session.detail(id,shared,canUseFullAccess,threadDesktop&&canUseFullAccess,
+          {preview:ctx.preview,knownTurn:ctx.knownTurn,stage:ctx.stage,...requestAccess})
       }else if(path==='/projects'){
         return await session.manageProject(data,delegates.has(ctx))
       }
       throw problem('未知接口。',404)
     }finally{activeCalls--}
+  }
+  function pushReady(){
+    return mode==='phone'&&!closing&&!transitioning&&!restoring&&!job&&client?.alive&&session&&scope
+  }
+  async function verifyPushAccount(current,expected){
+    let verified
+    try{verified=accountKey(await verify(current))===expected}catch{}
+    check(verified,'Web 主控账号已变化，请重新核对。')
+  }
+  async function pushScope(ctx){
+    check(workspace(ctx)&&!ctx.linkRequest,'请使用当前工作区直连入口。',403)
+    check(pushReady()&&ctx.generation===generation,'控制权已变化，请刷新。')
+    const current=client,expected=scope
+    await recheckIdentity(ctx)
+    await verifyPushAccount(current,expected)
+    await recheckIdentity(ctx)
+    check(workspace(ctx)&&!ctx.linkRequest&&!ctx.cancelled?.(),'请使用当前工作区直连入口。',403)
+    check(pushReady()&&ctx.generation===generation&&client===current&&scope===expected,'控制权已变化，请刷新。')
+    return expected
+  }
+  async function pushRequests(){
+    if(!pushReady())return
+    const current=client,source=session,expected=scope,version=generation
+    if(!source.pushRequests().length)return
+    try{await verifyPushAccount(current,expected)}catch{return}
+    if(!pushReady()||client!==current||session!==source||scope!==expected||generation!==version)return
+    return {scope:expected,requests:source.pushRequests()}
   }
   async function close({maintenance=false}={}){
     check(!closing&&!activeCalls&&!legacyWrites&&!transitioning&&!writing.size&&!creating,'仍有操作待完成。')
@@ -525,12 +585,14 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
         activeCalls++
         try{
           const desktop=mode==='desktop'
-          const snapshot=desktop?await gateway.list(null):await session.list(true)
+          const snapshot=desktop?await gateway.list(null):await session.list(true,{canAnswer:false,canUseFullAccess:false})
           if(!thread){
-            const tasks=desktop&&gateway.tasks?await gateway.tasks().catch(()=>undefined):undefined
-            const active=new Set(tasks?.tasks.filter(task=>activeDesktopTasks.has(task.status)).map(task=>task.thread.id))
+            let tasks
+            if(desktop){
+              try{tasks=(await gateway.tasks?.())?.tasks}catch{}
+            }
             check(permitted()&&generation===target.generation,'设备授权已变化。',403)
-            return deviceThreads(snapshot,false,active)
+            return deviceThreads(snapshot,{desktop,tasks})
           }
           check(permitted()&&generation===target.generation,'设备授权已变化。',403)
           check(snapshot.threads.some(row=>row.id===thread&&!row.sharedPin),'该会话不在当前设备列表内。',404)
@@ -542,18 +604,19 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
         }finally{activeCalls--}
       }
       const allowed=control&&(data===undefined
-        ? /^\/(?:threads(?:\/[a-f0-9-]{36}(?:\/live)?)?|models|projects|account|creations\/[a-f0-9-]{36})$/.test(path)||browserToolsRoute.test(path)
+        ? /^\/(?:verification\/[\w-]{43}|threads(?:\/[a-f0-9-]{36}(?:\/live)?)?|models|projects|account|(?:creations|verification-result)\/[a-f0-9-]{36})$/.test(path)||browserToolsRoute.test(path)
         : path==='/threads'||path==='/projects'||readReceipt.test(path)||
-          thread&&['send','steer','interrupt','answer','pin','rename','settings'].includes(data.action)||
+          thread&&['send','steer','interrupt','answer','pin','rename','settings','review'].includes(data.action)||
           path==='/take'&&data.automatic===true||path==='/release'||path==='/cancel')
       const platformPoll=data===undefined&&/^[/]platforms[/](hermes|deepseek)[/]activity$/.test(path)
       const external=control&&!Object.hasOwn(data??{},'files')&&(platformPoll||/^\/platforms(?:\/(?:hermes|deepseek)(?:\/[\w-]{43}(?:\/\d{1,12})?)?)?$/.test(path))
       check(allowed||external,'此操作超出副端授权范围。',403)
       const result=await request(path,data,target)
       check(permitted(),'授权已变化，请在副端核对操作结果。',403)
-      return path==='/threads'&&data===undefined?deviceThreads(result,true):result
+      return path==='/threads'&&data===undefined?deviceThreads(result,{control:true}):result
     }
     return Object.assign(handle,{permitted})
   }
-  return {request,legacy,close,grantDevice,restore,get mode(){return mode}}
+  return {request,legacy,close,grantDevice,restore,pushScope,pushRequests,
+    get connectionReady(){return Boolean(pushReady())},get mode(){return mode}}
 }

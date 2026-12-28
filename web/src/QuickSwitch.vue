@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { platformKey, type Platform } from './platform'
-import { acrossDevices, visit } from './recent'
+import { acrossDevices, visit, type RequestTarget } from './recent'
 import { deviceKey } from './devices'
 import { activityKey, type ActivityRow } from './activity'
 import { projectLabel } from './thread'
@@ -12,6 +12,8 @@ type Visit = { id: string; at: number }
 const props = defineProps<{
   current: string; items: Row[]; storage: string; previous?: string
   ready: boolean; disabled?: boolean
+  openRequest?: (target:RequestTarget)=>void
+  openReview?: (id:string)=>void
 }>()
 const emit = defineEmits<{ select: [id: string] }>()
 const trigger = ref<HTMLButtonElement>()
@@ -29,14 +31,19 @@ const all=ref(false)
 const query=ref('')
 const here=computed(()=>devices?.current.value?.id||'')
 const keyOf=(r:Choice)=>[r.device??here.value,r.platform,r.session||r.id].join(':')
-const progress=(r:ActivityRow)=>r.running||r.unreadReply||r.ended
+const waitingLabels={waitingAnswer:'待答',waitingApproval:'待审批',waitingBoth:'待答和审批',waitingHermes:'在 Hermes 中确认'}
+const needsAction=(r:ActivityRow)=>!!r.attention||r.reviewPending===true
+const progress=(r:ActivityRow)=>needsAction(r)||r.running||r.unreadReply||r.ended
 const live=computed(()=>(feed?.rows.value||[]).filter(r=>
-  r.device!==here.value||r.platform!==platform||r.id!==props.current))
+  needsAction(r)||r.device!==here.value||r.platform!==platform||r.id!==props.current))
+const pending=computed(()=>live.value.filter(needsAction).length)
 const count=computed(()=>live.value.filter(progress).length)
 watch(()=>props.ready&&feed?.rows.value.find(r=>r.ended&&r.device===here.value&&r.platform===platform&&r.id===props.current),
   row=>{if(row)feed?.seen(row)},{immediate:true})
 const time=(v=0)=>v<1e12?v*1000:v
 function status(r:ActivityRow){
+  if(r.attention)return waitingLabels[r.attention]
+  if(r.reviewPending===true)return '待验收'
   if(r.running)return (r.phase||'运行中')+(r.tools?' · '+r.tools+' 个工具':'')
   return r.unreadReply?'新回复':r.ended?'已结束':''
 }
@@ -50,10 +57,13 @@ const choices=computed(()=>{
     choice.last=!!map.get(key)?.last
     map.set(key,choice)
   }
-  const rows=[...map.values()]
+  // Map replacement keeps the insertion order of recent shortcuts. Rank
+  // the merged rows so a recent visit cannot outrank a pending request.
+  const priority=(r:Choice)=>r.live?.attention?2:r.live?.reviewPending===true?1:0
+  const rows=[...map.values()].sort((a,b)=>priority(b)-priority(a))
   if(all.value){
     const q=query.value.trim().toLowerCase()
-    return rows.filter(r=>[r.title,r.host,labels[r.platform],r.project].join(' ').toLowerCase().includes(q))
+    return rows.filter(r=>[r.title,r.host,labels[r.platform],r.project,r.live?.access,r.live&&status(r.live)].join(' ').toLowerCase().includes(q))
   }
   const active=(r:Choice)=>r.live?!!progress(r.live):!!r.running
   const recent=rows.filter(r=>!active(r))
@@ -178,6 +188,15 @@ function pick({id, platform: dest, device,live}: Choice) {
   if (!opened.value || props.disabled) return
   close()
   if(live){
+    if(device===here.value&&dest===platform&&live.request&&props.openRequest){
+      props.openRequest(live.request)
+      return
+    }
+    if(device===here.value&&dest===platform&&!live.attention&&live.reviewPending===true&&props.openReview){
+      props.openReview(id)
+      return
+    }
+    if(device===here.value&&dest===platform&&id===props.current&&dest!=='codex')return
     if(device===here.value&&dest===platform&&props.items.some(r=>r.id===id&&!r.sharedPin))emit('select',id)
     else feed?.select(live)
     return
@@ -197,24 +216,32 @@ onBeforeUnmount(close)
   <button type="button" class="quick-trigger" ref="trigger" aria-label="快速切换会话" title="快速切换会话"
     aria-haspopup="dialog" :aria-expanded="opened" :disabled="disabled" @click="show">
     <MessagesSquare :size="19" :stroke-width="1.8" aria-hidden="true" />
-    <span v-if="count" class="quick-count" role="status" :aria-label="count+' 条会话有进度'">{{ count>99?'99+':count }}</span>
+    <span v-if="pending" class="quick-count waiting-count" role="status" :aria-label="pending+' 条会话待处理'">{{ pending>99?'99+':pending }}</span>
+    <span v-else-if="count" class="quick-count" role="status" :aria-label="count+' 条会话有进度'">{{ count>99?'99+':count }}</span>
   </button>
   <Teleport to="body">
     <dialog ref="dialog" class="quick-panel" aria-label="常用会话" @click.self="outside" @cancel.prevent="close">
-      <header>{{ feed?'会话与进度':'最近会话' }}
+      <header><span>{{ feed?'会话与进度':'最近会话' }}</span>
+        <span v-if="pending" class="waiting-total">待处理 {{ pending }}</span>
         <button v-if="feed" class="quick-filter" type="button" @click="all=!all;query='';dialog?.scrollTo(0,0)">{{ all?'返回常用':'全部会话' }}</button>
         <button type="button" aria-label="关闭常用会话" @click="close"><X :size="16" /></button></header>
       <input v-if="all" v-model="query" type="search" placeholder="搜索设备、平台、项目或会话" aria-label="搜索全部会话" />
+      <div v-if="feed?.note.value" class="quick-empty" role="status">{{feed.note.value}}</div>
       <div v-if="!choices.length" class="quick-empty">{{ feed?.loading.value?'正在同步…':query?'没有匹配的会话':'暂无其他会话' }}</div>
       <button v-for="(row,index) in choices" :key="keyOf(row)" type="button"
-        class="quick-row" :data-first="index===0" :class="{ previous: row.last }" @click="pick(row)">
+        class="quick-row" :data-first="index===0" :class="{ previous: row.last, waiting: row.live && needsAction(row.live) }" @click="pick(row)">
         <CornerUpLeft v-if="row.last" :size="13" aria-label="上次" />
         <span class="quick-name">{{ row.title || '未命名会话' }}
-          <small v-if="row.live && (progress(row.live)||all)"><b v-if="progress(row.live)" :class="{running:row.running}">{{ status(row.live) }}</b>{{row.project?projectLabel(row.project):''}}</small>
+          <small v-if="row.live && (progress(row.live)||all)">
+            <b v-if="progress(row.live)" :class="{running:row.running&&!needsAction(row.live)}">{{ status(row.live) }}</b>
+            {{ row.project||needsAction(row.live) ? projectLabel(row.project||'') : '' }}
+          </small>
         </span>
-        <span class="quick-tag" :class="row.platform"><span v-if="row.host || devices?.current.value">{{ row.host || 'Mac' }}</span>{{ labels[row.platform] }}</span>
+        <span class="quick-source">
+          <span class="quick-tag" :class="row.platform"><span v-if="row.host || devices?.current.value">{{ row.host || 'Mac' }}</span>{{ labels[row.platform] }}</span>
+          <small v-if="row.live?.access">{{ row.live.access }}</small>
+        </span>
       </button>
-      <div v-if="feed?.note.value" class="quick-empty">{{feed.note.value}}</div>
     </dialog>
   </Teleport>
 </template>
@@ -248,13 +275,20 @@ button.quick-trigger {
 .quick-name,.quick-project { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .quick-name { flex: 1; font-weight: 500; }
 .quick-project { color: var(--muted); font-size: 11px; max-width: 32%; }
-.quick-tag { max-width:49%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color: var(--green); font-size: 11px; font-weight: 550; border-radius: 7px; padding: 4px 7px; background: color-mix(in srgb,currentColor 8%,transparent); }
+.quick-source { max-width:49%; display:grid; justify-items:end; gap:3px; min-width:0; grid-template-columns:minmax(0,1fr); }
+.quick-source small { color:var(--muted); font-size:11px; text-align:right; }
+.quick-tag { max-width:100%; box-sizing:border-box; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color: var(--green); font-size: 11px; font-weight: 550; border-radius: 7px; padding: 4px 7px; background: color-mix(in srgb,currentColor 8%,transparent); }
 .quick-tag.hermes { color: light-dark(#8a5218,#efbd82); }
 .quick-tag{display:flex;align-items:center;gap:4px}
 .quick-tag>span{overflow:hidden;text-overflow:ellipsis;font-weight:400}
 .quick-tag>span::after{content:' ·'}
 .quick-tag.deepseek { color: light-dark(#385ba9,#9bbafa); }
 .quick-panel .previous { background: var(--control-active); color: var(--green); }
+.quick-trigger .waiting-count { background: light-dark(#984600,#ffc582); color: light-dark(white,#3a2109); }
+.waiting-total,.waiting .quick-name b { color: light-dark(#934400,#ffc582); font-weight: 650; }
+.waiting-total { margin-left: 8px; }
+.quick-panel .waiting { color: var(--ink); background: light-dark(#fff5e7,#392c20); }
+.quick-panel .waiting + .waiting { margin-top: 3px; }
 .quick-panel button:active { background: var(--control-hover); }
 .quick-panel button:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
 </style>

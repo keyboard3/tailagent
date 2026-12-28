@@ -4,7 +4,7 @@ const updateOverlapMs = 2_000;
 const parallelReads = 2;
 const terminalStatuses = new Set(['completed', 'failed', 'interrupted']);
 
-function activeStatus(flags) {
+export function activeStatus(flags) {
   if (!Array.isArray(flags)) return 'running';
   const answer = flags.includes('waitingOnUserInput');
   const approval = flags.includes('waitingOnApproval');

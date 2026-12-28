@@ -60,6 +60,23 @@ function fixture(n=1) {
     history:async(...args)=>(await scoped()).history(...args)},state,id:rows[0].id};
 }
 
+test('desktop inbox projects only active flags on authorized rows, without reading turn history',async()=>{
+  const {browser,state}=fixture(6);
+  const flags=['waitingOnUserInput','waitingOnApproval'];
+  for(const [i,activeFlags] of [[flags[0]],[flags[1]],flags,[],undefined,flags].entries()){
+    state.rows[i].status={type:'active',activeFlags,command:'private command'};
+  }
+  state.index.delete(state.rows[5].id);
+  const {threads}=await browser.list();
+  assert.deepEqual(threads.map(t=>t.attention),['waitingAnswer','waitingApproval','waitingBoth',undefined,undefined]);
+  assert.equal(threads[4].attentionUnknown,true);
+  assert.ok(threads.every(t=>t.running));
+  assert.doesNotMatch(JSON.stringify(threads),/activeFlags|private command/);
+  state.rows[0].status={type:'idle',activeFlags:flags};
+  assert.equal((await browser.list()).threads[0].attention,undefined);
+  assert.equal(state.reads,0);
+});
+
 test('direct lookup validates the inclusion hint and falls back on older servers',async()=>{
   const {state:{rows,index}}=fixture(25);
   const target=rows.at(-1);

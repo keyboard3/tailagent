@@ -34,7 +34,7 @@ test('push settings require a same-origin request and never return credentials',
   assert.deepEqual(await (await post()).json(),{subscribed:true})
   assert.deepEqual(calls,[{action:'sync'}])
 })
-test('worker shows generic notification, updates count, and routes clicks only to this application',async()=>{
+test('worker keeps reply and inbox notifications private and routes clicks only to this application',async()=>{
   const origin='https://phone.example.org'
   const listeners={},messages=[],opened=[],badges=[],notifications=[]
   const tabs=[{url:origin+'/unrelated'},{url:'https://example.com/'}]
@@ -52,11 +52,16 @@ test('worker shows generic notification, updates count, and routes clicks only t
     return done
   }
   const threadId=randomUUID()
-  const click=id=>fire('notificationclick',{notification:{data:{threadId:id},close(){}}})
-  await click('https://example.com/')
+  const click=data=>fire('notificationclick',{notification:{data,close(){}}})
+  await click({threadId:'https://example.com/'})
   assert.equal(opened.length,0)
-  await click(threadId)
+  await click({threadId})
   assert.deepEqual(opened,[origin+'/#reply='+threadId])
+  const eventId=randomUUID()
+  await click({eventId:'https://example.com/'})
+  assert.equal(opened.length,1)
+  await click({eventId})
+  assert.deepEqual(opened,[origin+'/#reply='+threadId,origin+'/#inbox'])
   let focused=false
   tabs.push({url:origin+'/',focus:async()=>{focused=true},postMessage:m=>messages.push(m)})
   const data={json:()=>({threadId,count:3,title:'private',text:'private'})}
@@ -65,9 +70,36 @@ test('worker shows generic notification, updates count, and routes clicks only t
   assert.equal(notifications[0].title,'有新回复')
   assert.equal(notifications[0].options.tag,'reply-'+threadId)
   assert.ok(!JSON.stringify(notifications).includes('private'))
-  await click(threadId)
+  await click({threadId})
   assert.equal(focused,true)
-  assert.equal(opened.length,1)
+  assert.equal(opened.length,2)
   assert.deepEqual(messages.map(m=>m.type),['reply-arrived','open-reply'])
   assert.ok(messages.every(m=>m.threadId===threadId))
+
+  const inboxPush=value=>fire('push',{data:{json:()=>value}})
+  for(const value of [{kind:'unknown',eventId,threadId},{kind:'waitingAnswer',eventId:'invalid',threadId},{eventId,threadId}]) {
+    await inboxPush(value)
+  }
+  assert.equal(notifications.length,1)
+  for(const [kind,title] of [
+    ['waitingAnswer','有待回答的问题'],
+    ['waitingApproval','有待审批的请求'],
+    ['waitingBoth','有待回答和待审批的请求'],
+  ]) {
+    await inboxPush({kind,eventId,threadId,count:9,title:'private',text:'private',command:'private'})
+    const notice=notifications.at(-1)
+    assert.equal(notice.title,title)
+    assert.equal(notice.options.tag,'inbox-'+eventId)
+    assert.equal(JSON.stringify(notice.options.data),JSON.stringify({eventId}))
+    assert.ok(!JSON.stringify(notice).includes('private'))
+  }
+  assert.equal(notifications.length,4)
+  assert.deepEqual(badges,[3])
+  focused=false
+  await click(notifications.at(-1).options.data)
+  assert.equal(focused,true)
+  assert.equal(opened.length,2)
+  assert.deepEqual(JSON.parse(JSON.stringify(messages.slice(2))),[
+    {type:'inbox-arrived'},{type:'inbox-arrived'},{type:'inbox-arrived'},{type:'open-inbox'},
+  ])
 })
