@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
-import {createWindowsBrowser} from '../src/windows-browser.mjs';
+import {candidates,createWindowsBrowser} from '../src/windows-browser.mjs';
 import {tailnetHost} from '../src/windows-tailnet.mjs';
 import {mobileServer} from '../src/http.mjs';
 
@@ -27,7 +27,7 @@ function fixture(n=1) {
       }
       if (method==='thread/list') {
         assert.equal(params.useStateDbOnly,true);
-        assert.equal(params.includedThreadIds,undefined);
+        if (params.includedThreadIds) assert.equal(params.includedThreadIds.length,1);
         const i=Number(params.cursor);
         return {data:rows.slice(i,i+10),nextCursor:state.loop?'1':rows.length>i+10?String(i+10):null};
       }
@@ -59,6 +59,28 @@ function fixture(n=1) {
   return {browser:{...browser,list:async(...args)=>(await scoped()).list(...args),
     history:async(...args)=>(await scoped()).history(...args)},state,id:rows[0].id};
 }
+
+test('direct lookup validates the inclusion hint and falls back on older servers',async()=>{
+  const {state:{rows,index}}=fixture(25);
+  const target=rows.at(-1);
+  for (const mode of ['supported','ignored','rejected','wrongPath']) {
+    let calls=0;
+    const client={async request(method,params){
+      calls++;
+      assert.equal(method,'thread/list');
+      if (params.includedThreadIds) {
+        assert.deepEqual(params.includedThreadIds,[target.id]);
+        if (mode==='rejected') throw Object.assign(Error('invalid params'),{rpcCode:-32602});
+        if (mode==='wrongPath') return {data:[{...target,path:rows[0].path}],nextCursor:null};
+        if (mode==='supported') return {data:[target],nextCursor:null};
+      }
+      const i=Number(params.cursor);
+      return {data:rows.slice(i,i+10),nextCursor:i+10<rows.length?String(i+10):null};
+    }};
+    assert.deepEqual(await candidates(client,index,target.id),[target]);
+    assert.equal(calls,mode==='supported'?1:4);
+  }
+});
 
 test('combined navigation uses only authorized rows and still requires final account confirmation',async()=>{
   const {browser,state}=fixture(2);

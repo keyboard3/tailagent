@@ -244,11 +244,12 @@ async function api(path:string,body?:Record<string,unknown>):Promise<any>{
     const data=await res.json()
     if(!res.ok){
       if(path!=='/status'&&!busy.value&&(res.status===403||res.status===409))void refresh()
-      if(!path.startsWith('/platforms/') && requestBody instanceof FormData && data.state==='rejected')return data
+      const threadWrite=/^\/threads\/[0-9a-f-]{36}$/.test(path)&&(body?.action==='send'||body?.action==='steer')
+      if(data?.state==='rejected'&&(threadWrite||(!path.startsWith('/platforms/')&&requestBody instanceof FormData)))return data
       throw new Error(data.message||'请刷新后核对控制状态。')
     }
     if (data?.state === 'accepted' && (body?.action === 'send' || body?.action === 'steer')) {
-      const times = /^prepare;dur=([\d.]+), dispatch;dur=([\d.]+)$/.exec(res.headers.get('Server-Timing') ?? '')
+      const times = /^prepare;dur=([\d.]+), dispatch;dur=([\d.]+)(?:,|$)/.exec(res.headers.get('Server-Timing') ?? '')
       if (times) return { ...data, relayMs: Math.round(Number(times[1]) + Number(times[2])) }
     }
     return data

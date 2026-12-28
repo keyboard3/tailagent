@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {setImmediate} from 'node:timers/promises';
 import {createWindowsBrowser} from '../src/windows-browser.mjs';
+import {createOwnerMode} from '../src/owner-mode.mjs';
+import {createOwnerSession} from '../src/owner-session.mjs';
 
 function fixture() {
   const id=randomUUID(),other=randomUUID(),clientId=randomUUID();
@@ -61,10 +63,43 @@ function fixture() {
     }
   });
   const same=account=>account.userId==='user' && account.accountId==='work' && account.sessionId==='login';
-  return Object.assign(state,{browser,same,bind:()=>browser.ownerThreadDesktop(same,id)});
+  return Object.assign(state,{browser,same,client,row,bind:()=>browser.ownerThreadDesktop(same,id)});
 }
 
 const changed={statusCode:409,scopeChanged:true};
+
+test('Web takeover keeps an existing Desktop writer and queues the first direct text exactly once',async t=>{
+  const s=fixture();
+  s.loaded=true;
+  const ctx={local:true,setTicket(value){this.token=value}};
+  const host={platform:'win32',inspect:async()=>({running:true,instance:'original',executable:'mock'}),
+    owners:async()=>[42]};
+  const owner=createOwnerMode({host,gateway:s.browser,receipts:async()=>true,
+    handoff:{idle:async()=>({idle:true})},
+    verify:async()=>({userId:'user',accountId:'work',sessionId:'login'}),
+    makeClient:()=>({pid:7,alive:true,async start(){},async close(){this.alive=false},
+      async request(method,params){
+        if(method==='thread/goal/get')return {goal:null};
+        return s.client.request(method,params);
+      }}),
+    makeSession:options=>createOwnerSession({...options,lookup:async()=>[s.row]})});
+  t.after(async()=>{s.queue=[];await owner.close()});
+  const status=()=>owner.request('/status',undefined,ctx);
+  await owner.request('/claim',{generation:(await status()).generation},ctx);
+  await owner.request('/take',{automatic:true,generation:(await status()).generation},ctx);
+  for(let i=0;i<50&&owner.mode==='waiting';i++)await setImmediate();
+  assert.equal(owner.mode,'phone');
+  ctx.generation=(await status()).generation;
+  const route='/threads/'+s.id;
+  const detail=await owner.request(route,undefined,ctx);
+  assert.equal(detail.desktop?.canSend,true,detail.desktop?.message??detail.blocked);
+  assert.deepEqual(s.opened,[]);
+  assert.deepEqual(s.writes,[]);
+  const result=await owner.request(route,{action:'send',desktop:true,...s.input},ctx);
+  assert.equal(result.state,'queued');
+  assert.deepEqual(s.writes.map(w=>[w.method,w.threadId,w.clientUserMessageId]),
+    [['thread/queue/add',s.id,s.input.clientId]]);
+});
 
 test('only owner readiness and the bound thread remain available during a pause',async()=>{
   const s=fixture();

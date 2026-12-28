@@ -413,7 +413,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
         creating=true
         try{
           if(ctx.principal?.key)await recheckSession()
-          return await session.create(data,recheckUpload,delegates.has(ctx))
+          return await session.create(data,recheckUpload,delegates.has(ctx),ctx.stage)
         }finally{creating=false}
       }
       if(data!==undefined&&id){
@@ -426,7 +426,7 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
         writing.add(id)
         try{
           if(ctx.principal?.key)await recheckSession()
-          return await session.action(id,data,recheckUpload)
+          return await session.action(id,data,recheckUpload,ctx.stage)
         }finally{writing.delete(id)}
       }
       if(ctx.principal?.key)await recheckSession()
@@ -462,7 +462,8 @@ export function createOwnerMode({host=createOwnerHost(),gateway,recovery,makeCli
           check(current===session&&workspace(ctx),'已交还控制权。',403)
           return result
         }
-        if(id)return await session.detail(id,workspace(ctx)||delegated(ctx),workspace(ctx))
+        if(id)return await session.detail(id,workspace(ctx)||delegated(ctx),workspace(ctx),threadDesktop&&workspace(ctx),
+          {preview:ctx.preview,knownTurn:ctx.knownTurn,stage:ctx.stage})
       }else if(path==='/projects'){
         return await session.manageProject(data,delegates.has(ctx))
       }

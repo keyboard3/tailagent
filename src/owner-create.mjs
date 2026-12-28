@@ -105,7 +105,7 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
     valid(await webAllowed(),'无法确认桌面身份，未新建会话。')
     await authorize()
   }
-  async function create(data,recheckUpload,delegated=false){
+  async function create(data,recheckUpload,delegated=false,stage){
     const {clientId:key,text,projectKey,model,effort,files}=data
     validateOwnerFiles(files)
     valid(typeof key==='string'&&uuid.test(key)&&typeof text==='string'&&(text.trim()||files?.length)&&text.length<=100000,'请输入有效的首条消息。')
@@ -123,7 +123,9 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       if(choice.temporary)await manager.prepareScratch()
       const {cwd,projectId}=choice
       if(model||effort)valid(model&&effort&&(await models()).models.some(m=>m.id===model&&m.efforts.includes(effort)),'模型或思考强度不可用，请重新选择。')
+      stage?.('project')
       await canCreate()
+      stage?.('desktop')
       valid(await checked(cwd),'项目目录不可用，请更换项目。')
       // Only this preset is selectable. Never forward arbitrary client configuration.
       const full=data.accessMode==='full'
@@ -142,6 +144,7 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       loaded.add(id)
       if(full)fullAccess.add(id)
       await write(key,'thread',id)
+      stage?.('start')
       async function checkWriter(){
         const pids=await host.owners(id)
         valid(Number.isSafeInteger(client.pid)&&client.pid>0&&pids.length===1&&pids[0]===client.pid,'未能确认 Web 主控，尚未发送。')
@@ -155,6 +158,7 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       })
       if(full)await recheckUpload?.()
       await reserveFirst(id,key)
+      stage?.('reserve')
       dispatch=true
       const result=await client.request('turn/start',{threadId:id,clientUserMessageId:key,input:prepared.input})
       confirmed=true
@@ -163,12 +167,14 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       if(!ended.has(turnId))active.set(id,turnId)
       await write(key,'accepted',turnId)
       await clearFirst(id,key)
+      stage?.('ack')
       // A new thread is not discoverable until the first turn reaches the index.
       for(const ms of [0,100,220,400,800]){
         if(ms)await new Promise(resolve=>setTimeout(resolve,ms))
         await authorize()
         try{await rowFor(id)}catch{continue}
         await authorize()
+        stage?.('index')
         return {state:'accepted',threadId:id,turnId}
       }
       return {state:'syncing'}

@@ -5,9 +5,10 @@ import {setTimeout as wait} from 'node:timers/promises'
 export function createThreadDesktop({client,host,desktopInstance,gateway,confirmAccount,authorize,rowFor,snapshot,
   loaded,active,requests,problem,uuid,ensureWriter,remember,waitFor=wait}) {
   const entries=new Map()
-  const ids=()=>[...entries.keys()]
+  // Passive observations are rediscovered on demand, not persisted as handoffs.
+  const ids=()=>[...entries].filter(([,entry])=>!entry.detected).map(([id])=>id)
   function forget(id){
-    remember?.(ids().filter(key=>key!==id))
+    if(!entries.get(id)?.detected)remember?.(ids().filter(key=>key!==id))
     entries.delete(id)
   }
   const enabled=host.platform==='win32'&&typeof gateway?.ownerThreadDesktop==='function'
@@ -21,7 +22,9 @@ export function createThreadDesktop({client,host,desktopInstance,gateway,confirm
   }
   async function idle(id,expected){
     inactive(id)
-    const s=await snapshot(id)
+    // Only the latest turn, queue and pending receipt are needed at each
+    // handoff boundary. snapshot still reads full items for unresolved receipts.
+    const s=await snapshot(id,true)
     check(ready(s)&&s.head.id===expected,s.blocked||'会话已更新或尚未结束，请刷新后再试。')
     const {goal}=await client.request('thread/goal/get',{threadId:id})
     check(goal===null||(goal?.threadId===id&&['paused','blocked','complete','budgetLimited','usageLimited'].includes(goal.status)),
@@ -29,17 +32,19 @@ export function createThreadDesktop({client,host,desktopInstance,gateway,confirm
     inactive(id)
     return s
   }
+  async function desktopAllowed(info){
+    if(info.running===false)return true
+    if(info.running!==true||!desktopInstance||info.instance!==desktopInstance)return false
+    if(host.platform==='darwin')return true
+    try{
+      if(host.platform!=='win32'||await gateway?.ownerDesktopCompanion?.(confirmAccount)!==true)return false
+      const after=await host.inspect()
+      return after.running===true&&after.instance===desktopInstance
+    }catch{return false}
+  }
   async function webAllowed(){
     if(desktopInstance!==undefined){
-      try{
-        const info=await host.inspect()
-        if(info.running===false)return true
-        if(info.running!==true||!desktopInstance||info.instance!==desktopInstance)return false
-        if(host.platform==='darwin')return true
-        if(host.platform!=='win32'||await gateway?.ownerDesktopCompanion?.(confirmAccount)!==true)return false
-        const after=await host.inspect()
-        return after.running===true&&after.instance===desktopInstance
-      }catch{return false}
+      try{return await desktopAllowed(await host.inspect())}catch{return false}
     }
     if(!await running())return true
     if(!enabled||!coexisting)return false
@@ -63,13 +68,33 @@ export function createThreadDesktop({client,host,desktopInstance,gateway,confirm
     }
     await authorize()
   }
+  // Desktop may already own the selected thread when Web takes control.
+  // Never open a window, resume the thread or enqueue anything on a read.
+  async function discover(id,defer=false){
+    if(!enabled||!desktopInstance||entries.has(id)||loaded.has(id)||active.has(id))return
+    const blocked='无法确认此会话的桌面写入权，请刷新后再发送。'
+    try{
+      const owners=await host.owners(id)
+      if(!owners.length||loaded.has(id)||entries.has(id))return
+      if(owners.length!==1||owners[0]===client.pid)return blocked
+      if(defer)return 'pending'
+      const link=await gateway.ownerThreadDesktop(confirmAccount,id)
+      if(await link.writer()!=='desktop')return blocked
+      const info=await host.inspect()
+      if(!info.running||info.instance!==desktopInstance)return blocked
+      await authorize()
+      if(entries.has(id)||loaded.has(id))return
+      if(active.has(id)||starting)return blocked
+      entries.set(id,{link,busy:false,seen:true,detected:true,instance:desktopInstance})
+    }catch{return blocked}
+  }
   async function connect(id){
     check(!starting,'桌面正在启动，请稍后再试。')
     starting=true
     try{
       const info=await host.inspect()
       if(info.running&&desktopInstance!==undefined)
-        check(await webAllowed(),'无法核对当前桌面实例。')
+        check(await desktopAllowed(info),'无法核对当前桌面实例。')
       coexisting=true
       if(!info.running){
         await host.reopen()
@@ -89,13 +114,15 @@ export function createThreadDesktop({client,host,desktopInstance,gateway,confirm
       }
     }finally{starting=false}
   }
-  async function handoff(id,data,recheck){
+  async function handoff(id,data,recheck,stage){
     check(!entries.has(id),'该会话已在交接中。')
     await idle(id,data.expectedTurnId)
     const pids=await host.owners(id)
     const mine=loaded.has(id)
     check(mine?pids.length===1&&pids[0]===client.pid:!pids.length,'会话由其他进程持有，未交接。')
+    stage?.('idle')
     const link=await connect(id)
+    stage?.('connect')
     await recheck?.()
     await authorize()
     await rowFor(id)
@@ -114,10 +141,12 @@ export function createThreadDesktop({client,host,desktopInstance,gateway,confirm
     }
     check(!(await host.owners(id)).length,'Web 写锁尚未释放，请稍后核对。')
     loaded.delete(id)
+    stage?.('release')
     await recheck?.()
     await authorize()
     await idle(id,data.expectedTurnId)
     check(await link.writer()==='free','写入权已变化，未打开桌面会话。')
+    stage?.('writer')
     const entry={link,busy:true,seen:false,opened:Date.now()}
     remember?.([...ids(),id])
     entries.set(id,entry)
@@ -126,9 +155,16 @@ export function createThreadDesktop({client,host,desktopInstance,gateway,confirm
       entry.unknown=result?.state!=='requested'
     }catch{entry.unknown=true}
     finally{entry.busy=false}
+    stage?.('open')
     return {state:entry.unknown?'waiting':'requested'}
   }
   async function writer(id,entry){
+    if(entry.detected){
+      const info=await host.inspect()
+      if(!info.running)return (await host.owners(id)).length?'unknown':'free'
+      if(info.instance!==entry.instance)return 'unknown'
+      try{return await entry.link.writer()}catch{return 'unknown'}
+    }
     if(!await running())return (await host.owners(id)).length?'unknown':'free'
     if(entry.link){
       try{return await entry.link.writer()}catch(error){if(!error.scopeChanged)throw error}
@@ -160,6 +196,7 @@ export function createThreadDesktop({client,host,desktopInstance,gateway,confirm
         entry.freeAt=undefined
         if(!ready(s)||s.head.status!=='completed')return view('desktop',s.blocked||'桌面尚未正常完成上一轮，暂时无法排队。')
         const page=await entry.link.history()
+        if(entries.get(id)!==entry||entry.busy||revision!==entry.revision)return view('waiting','会话状态已变化，正在刷新。')
         const canSend=page.writable===true&&page.turns.at(-1)?.id===s.head.id
         return view('desktop',canSend?'桌面已接手，可发送下一条文字消息。':page.reason||'正在等待桌面同步。',canSend)
       }
@@ -180,9 +217,9 @@ export function createThreadDesktop({client,host,desktopInstance,gateway,confirm
     }catch{ /* Keep the transcript available without guessing which process owns it. */ }
     return view('unknown','暂未确认桌面接手或释放，请核对后接回。')
   }
-  async function action(id,data,recheck){
+  async function action(id,data,recheck,stage){
     check(enabled,'当前设备不支持单会话交接。')
-    if(data.action==='desktop')return handoff(id,data,recheck)
+    if(data.action==='desktop')return handoff(id,data,recheck,stage)
     const entry=entries.get(id)
     check(entry&&!entry.busy,'会话控制权已变化，请刷新。')
     entry.busy=true
@@ -190,6 +227,7 @@ export function createThreadDesktop({client,host,desktopInstance,gateway,confirm
     try{
       const s=await idle(id,data.expectedTurnId)
       const state=await writer(id,entry)
+      stage?.('writer')
       await recheck?.()
       await authorize()
       const row=await rowFor(id)
@@ -207,12 +245,18 @@ export function createThreadDesktop({client,host,desktopInstance,gateway,confirm
         typeof data.clientId==='string'&&uuid.test(data.clientId)&&data.clientId===data.clientId.toLowerCase(),
         '桌面模式仅支持 1 至 16000 字的文字消息及有效消息编号。')
       const {clientId,text,expectedTurnId}=data
-      const result=await entry.link.send({clientId,text,expectedTurnId})
-      if(result.state!=='accepted')throw Object.assign(problem('未确认桌面是否收到消息，请勿重发。'),{uncertain:true})
+      let result
+      try{result=await entry.link.send({clientId,text,expectedTurnId})}
+      catch(error){
+        if(error?.notDispatched)throw error
+        // The request may already be in Desktop's queue even if the link broke.
+      }
+      if(result?.state!=='accepted')throw Object.assign(problem('未确认桌面是否收到消息，请勿重发。'),{uncertain:true})
+      stage?.('queue')
       return {state:'queued'}
     }finally{entry.busy=false}
   }
-  return {enabled,has:id=>entries.has(id),action,describe,webAllowed,restore,ids,
+  return {enabled,has:id=>entries.has(id),action,discover,describe,webAllowed,restore,ids,
     async checkRelease(preserveDesktop=false){
       for(const [id,entry] of entries){
         check(!entry.busy,'会话交接仍在进行。')

@@ -7,6 +7,31 @@ import {request} from 'node:http';
 import {mobileServer} from '../src/http.mjs';
 
 const id=randomUUID(), path='/api/threads/'+id;
+test('owner preview forwarding and Server-Timing separate lookup from control checks',async t=>{
+  const head=randomUUID()
+  const owner={async request(route,body,ctx){
+    assert.equal(route,'/threads/'+id)
+    assert.equal(ctx.preview,!body)
+    assert.equal(ctx.knownTurn,head)
+    ctx.stage('lookup')
+    ctx.stage('control')
+    return body?{state:'accepted'}:{unchanged:true}
+  }}
+  const server=mobileServer({},{owner,windows:true})
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  t.after(()=>{server.close();server.closeAllConnections()})
+  const origin='http://127.0.0.1:'+server.address().port
+  for(const method of ['GET','POST']){
+    const response=await fetch(origin+'/api/owner/threads/'+id+'?preview=1&knownTurn='+head,{
+      method,headers:{origin,'x-mobile-request':'1','content-type':'application/json'},
+      body:method==='POST'?JSON.stringify({action:'send'}):undefined
+    })
+    assert.equal(response.status,200)
+    assert.match(response.headers.get('server-timing'),/^prepare;dur=[\d.]+, dispatch;dur=[\d.]+, lookup;dur=[\d.]+, control;dur=[\d.]+$/)
+    assert.deepEqual(await response.json(),method==='POST'?{state:'accepted'}:{unchanged:true})
+  }
+})
 async function setup(t,gateway) {
   await mkdir('.tmp',{recursive:true});
   const records=await mkdtemp('.tmp/http-');

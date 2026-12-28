@@ -261,11 +261,30 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     await authorize()
     return {bytes,mime}
   }
-  async function detail(id,shared=true,previews=false){
+  async function detail(id,shared=true,previews=false,direct=false,{preview=false,knownTurn,stage}={}){
     await authorize()
     const row=await rowFor(id)
+    stage?.('lookup')
+    if(direct&&preview&&desktop.has(id)&&uuid.test(knownTurn)){
+      const current=await snapshot(id,true,row)
+      await authorize()
+      if(current.head?.id===knownTurn&&current.head.status==='completed'&&!current.blocked&&
+        !active.has(id)&&!active.unread(id)&&desktop.has(id)&&![...requests.values()].some(r=>r.threadId===id)){
+        stage?.('summary')
+        return {unchanged:true}
+      }
+    }
+    // Deferred discovery only observes locks. Overlap it with history, and
+    // keep the preview read-only if the probe has not finished by render time.
+    let writerWarning
+    if(direct&&preview){
+      writerWarning='pending'
+      void desktop.discover(id,true).then(value=>{writerWarning=value},()=>{})
+    }else if(direct)writerWarning=await desktop.discover(id)
+    stage?.('discover')
     const s=await snapshot(id,false,row)
     const historyTurns=shared?await includeUnread(id,s):s.turns
+    stage?.('history')
     const turns=await Promise.all([...historyTurns].reverse().map(async t=>{
       const view=await ownerView(id,t,shared&&previews)
       const activity=t===s.head&&desktop.has(id)&&t.status==='inProgress'?desktopActivity(t):completedActivity(t)
@@ -275,13 +294,20 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       return view
     }))
     await authorize()
-    const ownership=desktop.has(id)?await desktop.describe(id,s):undefined
-    if(ownership)await authorize()
+    stage?.('render')
+    // A preview never grants control. A full read must recheck the current
+    // writer, account and turn before the UI enables any desktop action.
+    const pendingControl=direct&&preview&&(writerWarning==='pending'||desktop.has(id))
+    const ownership=pendingControl?{phase:'waiting',canSend:false,message:'正在核对桌面控制权，可先查看消息。'}:
+      desktop.has(id)?await desktop.describe(id,s):undefined
+    if(ownership&&!pendingControl)await authorize()
+    stage?.('control')
     const unreadReply=shared&&active.unread(id)
     return {turns,...(fullAccess.has(id)&&{fullAccess:true}),...(ownership&&{desktop:ownership}),...(shared?{activityRevision:active.revision}:{}),...(unreadReply?{unreadReply}:{}),
       settings:{model:s.info.model??null,reasoningEffort:s.info.reasoningEffort??null},
       activeId:active.get(id)??null,requests:[...requests.values()].filter(v=>v.threadId===id).map(v=>v.view),
-      blocked:s.blocked||undefined,uncertain:s.unresolved}
+      ...(pendingControl&&{pendingControl:true}),
+      blocked:pendingControl?ownership.message:s.blocked||writerWarning,uncertain:s.unresolved}
   }
   async function markRead(id,reply){
     await authorize()
@@ -380,7 +406,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     const writer=await host.owners(id)
     requireOk(loaded.has(id)&&writer.length===1&&writer[0]===client.pid,'无法确认 Web 主控，已暂停写入。')
   }
-  async function action(id,data,recheck){
+  async function action(id,data,recheck,stage){
     await authorize()
     requireOk(!creating.has(id),'新会话仍在创建，请稍候。')
     validateOwnerFiles(data.files)
@@ -415,10 +441,11 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     }
     const row=await rowFor(id)
     const kind=data.action
+    stage?.('lookup')
     if(kind==='desktop'||kind==='reclaim'||data.desktop!==undefined||desktop.has(id)){
       requireOk(data.files===undefined,'桌面模式不支持附件。')
       try{
-        const result=await desktop.action(id,data,recheck)
+        const result=await desktop.action(id,data,recheck,stage)
         if(!loaded.has(id))fullAccess.delete(id)
         return result
       }
@@ -440,6 +467,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       }
     }else requireOk(['send','settings'].includes(kind)&&!current,'正在执行，请使用追加或停止。')
     requireOk(await desktop.webAllowed(),'无法确认桌面身份，请先核对电脑主控状态。')
+    stage?.('desktop')
     if(kind!=='settings')requireOk(typeof data.text==='string'&&(data.text.trim()||data.files?.length)&&data.text.length<=100000,'消息为空或过长。')
     if(kind==='settings'){
       const {models:catalog}=await models()
@@ -471,6 +499,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       throw problem('尚未确认模型变更，请核对当前设置。')
     }
     const checkTurn=()=>requireOk(loaded.has(id)&&active.get(id)===current,'执行轮次已变化，请核对后重试。')
+    stage?.('writer')
     checkTurn()
     requireOk(typeof data.clientId==='string'&&uuid.test(data.clientId),'消息编号无效。')
     const prepared=await prepareInput(uploadStore,id,data,async()=>{
@@ -494,6 +523,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       throw error
     }
     const args={threadId:id,clientUserMessageId:data.clientId,input:prepared.input}
+    stage?.('reserve')
     try{
       const result=kind==='steer'?await rpc('turn/steer',{...args,expectedTurnId:current}):await rpc('turn/start',args)
       const turnId=kind==='steer'?result.turnId:result.turn?.id
@@ -501,6 +531,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       if(!ended.has(turnId))active.set(id,turnId)
       await unlink(pendingFile(id)).catch(()=>{})
       ambiguous.delete(id)
+      stage?.('ack')
       return {state:'accepted',turnId}
     }catch(e){
       if(e.dispatched===false||Number.isInteger(e.rpcCode)){

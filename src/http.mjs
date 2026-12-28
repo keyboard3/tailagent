@@ -157,6 +157,17 @@ export function mobileServer(gateway, {
           if(req.method==='GET'&&path.endsWith('/live'))ctx.stream=res
           const checked=performance.now()
           const route=path.slice('/api/owner'.length)
+          const stages=[]
+          if(route==='/threads'||/^\/threads\/[0-9a-f-]{36}$/.test(route)){
+            ctx.preview=req.method==='GET'&&searchParams.get('preview')==='1'
+            ctx.knownTurn=searchParams.get('knownTurn')
+            let last=checked
+            ctx.stage=name=>{
+              const now=performance.now()
+              stages.push(name+';dur='+(now-last).toFixed(1))
+              last=now
+            }
+          }
           let result
           if(route==='/maintenance'){
             if(h['x-mobidesk-link']!==undefined)return fail(403,'请直接访问本机管理页。')
@@ -175,12 +186,18 @@ export function mobileServer(gateway, {
             res.writeHead(200,{'Content-Type':result.mime,'Content-Length':result.bytes.length})
             return res.end(result.bytes)
           }
-          if(result?.state==='accepted' && ['send','steer'].includes(body?.action))
-            res.setHeader('Server-Timing','prepare;dur='+(checked-started).toFixed(1)+', dispatch;dur='+(performance.now()-checked).toFixed(1))
+          if(ctx.stage)
+            res.setHeader('Server-Timing',['prepare;dur='+(checked-started).toFixed(1),'dispatch;dur='+(performance.now()-checked).toFixed(1),...stages].join(', '))
           return json(res,200,result)
         }catch(error){
           if(res.headersSent||res.destroyed)return res.end()
           if(multipart&&error.uncertain)return json(res,error.statusCode,{message:error.publicMessage})
+          // Only an explicit, definite rejection of a direct thread write can
+          // release the browser's pending message. Never infer this from HTTP alone.
+          if(!multipart&&/^\/api\/owner\/threads\/[0-9a-f-]{36}$/.test(path)&&
+              ['send','steer'].includes(body?.action)&&error.publicMessage&&!error.uncertain&&
+              error.statusCode>=400&&error.statusCode<500)
+            return json(res,error.statusCode,{state:'rejected',message:error.publicMessage})
           return fail(error.publicMessage?error.statusCode:503,error.publicMessage||'暂时无法确认主控服务、登录账号或会话状态，请在本机检查。')
         }
       }

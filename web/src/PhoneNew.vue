@@ -18,6 +18,7 @@ const props = defineProps<{
   newId: () => string
   direct: boolean
   canChooseAccess?: boolean
+  modelsLoading: boolean
   attachments: OwnerAttachmentDraft
 }>()
 const emit = defineEmits<{ open: [thread: string] }>()
@@ -97,8 +98,17 @@ function chooseModel(value: string) {
   const item = props.models.find(m => m.id === value)
   if (!item) return
   model.value = item.id
-  if (!item.efforts.includes(effort.value)) effort.value = item.efforts.includes('medium') ? 'medium' : item.efforts[0]
+  if (!item.efforts.includes(effort.value)) effort.value = item.efforts.includes('low') ? 'low' : item.efforts[0]
 }
+watch([() => props.models, () => props.modelsLoading, pending], ([catalog, loadingModels, key]) => {
+  if (key || loadingModels) return
+  const saved = catalog.find(m => m.id === model.value && m.efforts.length)
+  if (saved) return chooseModel(saved.id)
+  const preferred = catalog.find(m => m.id === 'gpt-6.3-astra' && m.efforts.includes('low'))
+    ?? catalog.find(m => m.id === 'gpt-6.3' && m.efforts.includes('low'))
+  model.value = preferred?.id ?? ''
+  effort.value = preferred ? 'low' : ''
+}, { immediate: true })
 async function load() {
   loading.value = true
   error.value = ''
@@ -156,7 +166,7 @@ async function check() {
   }
 }
 async function submit() {
-  if (locked.value || !hasContent.value || props.attachments.state.preparing || !current.value) return
+  if (locked.value || props.modelsLoading || !hasContent.value || props.attachments.state.preparing || !current.value) return
   const key = props.newId()
   pending.value = key
   pendingFiles.value = props.attachments.state.items.map(item => item.file.name).join('\n')
@@ -199,16 +209,13 @@ defineExpose({canReload:()=>!fullAccess.value&&!working.value&&!loading.value&&!
       <p v-else-if="!loading && !choices.length && !manage">当前执行端尚无可用项目，请在电脑上添加项目或更新执行端。</p>
       <p v-else-if="current">{{ current.parent }} / {{ current.name }}</p>
       <p v-else>先选择一个工作目录</p>
-      <template v-if="direct && canChooseAccess && current">
-        <label class="access-choice">
-          <span>执行权限</span>
-          <select v-model="fullAccess" :disabled="locked" aria-label="执行权限">
-            <option :value="false">Codex 默认权限</option>
-            <option :value="true">完整访问</option>
-          </select>
-        </label>
-        <p v-if="fullAccess" class="access-risk" role="status">本次会话可访问电脑上的文件和网络，执行命令无需逐次确认。仅对可信任务开启。</p>
-      </template>
+      <div class="session-settings">
+        <PhonePicker settings-rows :models="models" :model="model" :effort="effort" :disabled="locked"
+          :show-access="direct && canChooseAccess && !!current" :full-access="fullAccess"
+          @model="chooseModel" @effort="effort = $event" @access="fullAccess = $event" />
+      </div>
+      <p v-if="modelsLoading" role="status">正在读取可用模型…</p>
+      <p v-if="fullAccess" class="access-risk" role="status">本次会话可访问电脑上的文件和网络，执行命令无需逐次确认。仅对可信任务开启。</p>
       <button v-if="!loading && !choices.length" class="phone-secondary" type="button" @click="load"><RefreshCw :size="15" />刷新项目</button>
     </div>
     <div class="phone-composer-region">
@@ -224,11 +231,8 @@ defineExpose({canReload:()=>!fullAccess.value&&!working.value&&!loading.value&&!
               :placeholder="current ? '给 Codex 发消息…' : '先写下想法，再选择项目…'"></textarea>
           </OwnerAttachments>
           <div class="phone-tools">
-            <div class="phone-model-options">
-              <PhonePicker :models="models" :model="model" :effort="effort" :disabled="locked" @model="chooseModel" @effort="effort = $event" />
-            </div>
             <button class="phone-send" type="submit" aria-label="创建并发送"
-              :disabled="locked || !current || !hasContent || attachments.state.preparing">
+              :disabled="locked || modelsLoading || !current || !hasContent || attachments.state.preparing">
               <LoaderCircle v-if="saving" class="phone-spin" :size="20" /><ArrowUp v-else :size="20" />
             </button>
           </div>
@@ -281,8 +285,8 @@ defineExpose({canReload:()=>!fullAccess.value&&!working.value&&!loading.value&&!
 .new-work { grid-row: 1 / -1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .new-sending { flex: 1; overflow: auto; }
 .new-intro { flex: 1; min-height: 0; padding: 20px; overflow: auto; display: flex; align-items: center; justify-content: safe center; flex-direction: column; }
-.access-choice { display:flex; align-items:center; gap:12px; font-size:14px; margin:10px 0 0; }
-.access-choice select { border:1px solid var(--edge); background:var(--panel,Canvas); color:var(--ink); border-radius:10px; padding:8px; font-size:16px; }
+.session-settings { flex: none; width: min(100%, 328px); margin-top: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+.new-work .phone-tools { justify-content: flex-end; }
 .new-intro p.access-risk { max-width:340px; color:var(--danger,#b54e20); line-height:1.55; }
 .new-intro h2 { font-size: 23px; margin: 17px 0 22px; letter-spacing: -.6px; }
 .new-intro p,.project-list p { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; text-align: center; }

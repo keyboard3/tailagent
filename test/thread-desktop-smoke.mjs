@@ -24,12 +24,19 @@ async function scene(mode) {
     turns: [{ id: 'before', status: 'completed', items: [{ id: 'answer', kind: 'answer', text: '上一轮回复' }] }]
   }
   const path = '/api/owner/threads/' + thread.id
+  if(mode==='existing')detail.desktop={phase:'desktop',canSend:true,message:'桌面可接收文字'}
+  if(mode==='steer'){
+    detail.activeId='before'
+    detail.turns[0].status='inProgress'
+  }
   const other = { ...thread, id: randomUUID(), title: '其他会话' }
   const otherPath = '/api/owner/threads/' + other.id
   const webAck = Promise.withResolvers()
   const webStarted = Promise.withResolvers()
   const ack = Promise.withResolvers()
   const started = Promise.withResolvers()
+  const verify = Promise.withResolvers()
+  let holdHistory = false
   await page.route('**/*', async route => {
     try {
       const request = route.request()
@@ -47,6 +54,10 @@ async function scene(mode) {
           return await reply({ state:'confirmed', name:body.name })
         }
         posts.push(body)
+        if(['existing','web','steer'].includes(mode)){
+          if(posts.length===1)return await route.fulfill({status:409,json:{state:'rejected',message:'写入权已变化，未发送。'}})
+          return await route.fulfill({status:409,json:{message:'未能确认提交结果。'}})
+        }
         if (body.action === 'desktop') {
           detail.desktop = { phase: 'opening', canSend: false, message: '正在打开桌面' }
           return await reply({ state: 'requested' })
@@ -78,6 +89,14 @@ async function scene(mode) {
       if (key === '/api/owner/account') return await reply({ limits: [] })
       if (key === path + '/live' || key === otherPath + '/live') return await route.fulfill({ contentType: 'application/x-ndjson', body: '{"type":"ready"}\n' })
       assert.equal(key, path)
+      if (holdHistory) await verify.promise
+      if(mode==='handoff-delay' && detail.desktop)await verify.promise
+      if(mode==='preview'){
+        if(url.searchParams.get('preview')==='1')return await reply({...detail,pendingControl:true,
+          desktop:{phase:'waiting',canSend:false,message:'正在核对桌面控制权'}})
+        await verify.promise
+        return await reply({...detail,desktop:{phase:'desktop',canSend:true,message:'核对完成'}})
+      }
       return await reply(detail)
     } catch (e) {
       errors.push(e)
@@ -92,15 +111,83 @@ async function scene(mode) {
     const handoff = page.locator('.phone-handoff')
     const draft = page.getByLabel('会话草稿')
     const sync = () => page.getByLabel('重新同步会话').click()
+    if(mode==='cache'){
+      await page.getByText('上一轮回复').first().waitFor()
+      const open = async title => {
+        await page.getByRole('button',{name:'最近会话',exact:true}).click()
+        await page.locator('.phone-thread').filter({hasText:title}).click()
+      }
+      await open(other.title)
+      await page.getByText('这段会话还没有可见消息。').waitFor()
+      holdHistory=true
+      detail.turns[0].items[0].text='刷新后的回复'
+      await open(thread.title)
+      await page.getByText('上一轮回复').first().waitFor()
+      await draft.fill('等待同步')
+      assert.ok(await send.isDisabled())
+      verify.resolve()
+      await page.getByText('刷新后的回复').first().waitFor()
+      assert.ok(await send.isEnabled())
+      assert.deepEqual(posts,[])
+      return
+    }
+    if(mode==='preview'){
+      await page.getByText('上一轮回复').first().waitFor()
+      await page.getByText('正在核对桌面控制权').waitFor()
+      await draft.fill('核对中保留草稿')
+      assert.ok(await send.isDisabled())
+      assert.ok(await page.getByText('核对并接回').isDisabled())
+      verify.resolve()
+      await page.getByText('核对完成').waitFor()
+      assert.equal(await draft.inputValue(),'核对中保留草稿')
+      assert.ok(await send.isEnabled())
+      assert.deepEqual(posts,[])
+      return
+    }
+    if(['existing','web','steer'].includes(mode)){
+      const text='保留这条草稿'
+      await draft.fill(text)
+      await send.click()
+      await page.getByText('写入权已变化，未发送。',{exact:true}).waitFor()
+      await page.locator('.phone-send:enabled').waitFor()
+      assert.equal(await draft.inputValue(),text)
+      const recover=page.getByText('已核对会话，恢复操作')
+      assert.equal(await recover.count(),0)
+      assert.equal(posts.length,1)
+      assert.equal(posts[0].action,mode==='steer'?'steer':'send')
+      assert.equal(posts[0].desktop===true,mode==='existing')
+      await send.click()
+      await recover.waitFor()
+      assert.equal(await draft.inputValue(),text)
+      assert.ok(await send.isDisabled())
+      assert.equal(posts.length,2)
+      assert.notEqual(posts[0].clientId,posts[1].clientId)
+      return
+    }
     await draft.fill('交接不会发送这条草稿')
     await model.click()
     await page.locator('.picker-sheet[open]').waitFor()
-    if (mode !== 'windows') {
+    if (mode !== 'windows' && mode !== 'handoff-delay') {
       assert.equal(await handoff.count(), 0)
       assert.deepEqual(posts, [])
       return
     }
     await handoff.click()
+    if(mode==='handoff-delay'){
+      await page.getByText('已请求打开会话，正在确认桌面是否接手…').waitFor()
+      assert.ok(await send.isDisabled())
+      assert.ok(await page.getByText('核对并接回').isDisabled())
+      await page.getByRole('button',{name:'最近会话',exact:true}).click()
+      await page.locator('.phone-thread').filter({hasText:other.title}).click()
+      await draft.fill('另一会话')
+      await page.locator('.phone-send:enabled').waitFor()
+      verify.resolve()
+      await sync()
+      assert.equal(await draft.inputValue(),'另一会话')
+      assert.equal(await page.getByText('正在打开桌面').count(),0)
+      assert.deepEqual(posts,[{action:'desktop',expectedTurnId:'before'}])
+      return
+    }
     await page.getByText('正在打开桌面').waitFor()
     assert.deepEqual(posts, [{ action: 'desktop', expectedTurnId: 'before' }])
     assert.equal(await draft.inputValue(), '交接不会发送这条草稿')
@@ -196,6 +283,7 @@ async function scene(mode) {
     assert.equal(posts.length, 4)
     assert.equal('desktop' in posts[3], false)
   } finally {
+    verify.resolve()
     ack.resolve()
     webAck.resolve()
     await page.close()
@@ -203,6 +291,6 @@ async function scene(mode) {
   }
 }
 try {
-  for (const mode of ['windows', 'mac', 'off']) await scene(mode)
+  for (const mode of ['cache','preview','handoff-delay','existing','web','steer','windows', 'mac', 'off']) await scene(mode)
   console.log('PASS single-thread desktop handoff, queue, progress, reclaim and capability gates')
 } finally { await browser.close() }

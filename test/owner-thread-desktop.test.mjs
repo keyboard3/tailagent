@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {createOwnerSession} from '../src/owner-session.mjs'
+import {createThreadDesktop} from '../src/owner-thread-desktop.mjs'
 
 async function fixture(t,platform){
   const id=randomUUID(),other=randomUUID(),head=randomUUID()
@@ -19,7 +20,10 @@ async function fixture(t,platform){
     f.calls.push([method,p.threadId])
     if(method==='model/list')return {data:[{model:'m',supportedReasoningEfforts:[{reasoningEffort:'low'}]}]}
     if(method==='thread/read')return {thread:{id:p.threadId,status:{type:!a||f.writer==='web'?'idle':'notLoaded'}}}
-    if(method==='thread/turns/list')return {data:[{id:a?f.last:head,status:a?f.status:f.otherStatus??'completed',items:f.items??[]}]}
+    if(method==='thread/turns/list'){
+      ;(f.views??=[]).push(p.itemsView)
+      return {data:[{id:a?f.last:head,status:a?f.status:f.otherStatus??'completed',items:f.items??[]}]}
+    }
     if(method==='turn/steer')return {turnId:p.expectedTurnId}
     if(method==='thread/queue/list')return {data:a?f.queue:[]}
     if(method==='thread/goal/get')return {goal:f.goal}
@@ -36,10 +40,14 @@ async function fixture(t,platform){
     if(method==='turn/start')return {turn:{id:randomUUID()}}
     throw Error(method)
   }}
-  const host={platform:platform??'win32',inspect:async()=>({running:f.running,instance:f.instance}),running:async()=>f.running,
+  const host={platform:platform??'win32',running:async()=>f.running,
+    async inspect(){f.inspections=(f.inspections??0)+1;return {running:f.running,instance:f.instance}},
     async reopen(){f.running=true;f.onLaunch?.()},
-    owners:async target=>target===other||f.writer==='web'?[7]:f.writer==='free'?[]:[8]}
-  const desktopGateway={async ownerDesktopCompanion(confirm){return confirm(f.login)},async ownerThreadDesktop(confirm,target){
+    owners:async target=>{
+      await f.lockWait
+      return target===other||f.writer==='web'?[7]:f.writer==='free'?[]:[8]
+    }}
+  const desktopGateway={async ownerDesktopCompanion(confirm){await f.onCompanion?.();return confirm(f.login)},async ownerThreadDesktop(confirm,target){
     assert.equal(target,id)
     const generation=f.generation
     return {
@@ -58,6 +66,7 @@ async function fixture(t,platform){
       async send(p){
         f.queues.push(p)
         f.queue=[{clientUserMessageId:p.clientId}]
+        if(f.lostAck)throw Object.assign(Error('lost'),{publicMessage:'连接中断',statusCode:409})
         return {state:f.unknown?'unknown':'accepted'}
       }
     }
@@ -72,6 +81,152 @@ async function fixture(t,platform){
   const action=(action,extra={},target=id)=>session.action(target,{action,expectedTurnId:head,...extra})
   return Object.assign(f,{session,action,detail:()=>session.detail(id),send:()=>action('send',{text:'next',desktop:true,clientId:randomUUID()})})
 }
+
+async function existingDesktop(t){
+  const f=await fixture(t,'win32')
+  f.session.loaded.delete(f.id)
+  f.writer='desktop'
+  f.direct=()=>f.session.detail(f.id,true,true,true)
+  return f
+}
+
+test('direct preview shows history before writer discovery and idle polling only returns a summary',async t=>{
+  const f=await existingDesktop(t)
+  const stages=[]
+  const preview=knownTurn=>f.session.detail(f.id,true,true,true,{preview:true,knownTurn,stage:s=>stages.push(s)})
+  const first=await preview()
+  assert.equal(first.turns.at(-1).id,f.head)
+  assert.equal(first.pendingControl,true)
+  assert.equal(first.desktop.canSend,false)
+  assert.ok(first.blocked)
+  assert.equal(f.probes,undefined)
+  assert.deepEqual(stages,['lookup','discover','history','render','control'])
+  assert.equal((await f.direct()).desktop.canSend,true)
+  const probes=f.probes
+  assert.deepEqual(await preview(f.head),{unchanged:true})
+  assert.equal(stages.at(-1),'summary')
+  f.queue=[{}]
+  assert.equal((await preview(f.head)).pendingControl,true)
+  f.queue=[]
+  f.last=randomUUID()
+  assert.equal((await preview(f.head)).turns.at(-1).id,f.last)
+  assert.equal(f.probes,probes)
+  f.instance='new'
+  assert.equal((await f.direct()).desktop.canSend,false)
+})
+
+test('a slow lock probe does not delay history or grant control',async t=>{
+  const f=await existingDesktop(t)
+  const lock=Promise.withResolvers()
+  f.lockWait=lock.promise
+  try{
+    const first=await f.session.detail(f.id,true,true,true,{preview:true})
+    assert.equal(first.turns.at(-1).id,f.head)
+    assert.equal(first.pendingControl,true)
+    assert.equal(first.desktop.canSend,false)
+  }finally{lock.resolve()}
+  assert.equal((await f.direct()).desktop.canSend,true)
+})
+
+test('handoff checks the latest summary at all three boundaries',async t=>{
+  const f=await fixture(t)
+  assert.equal((await f.action('desktop')).state,'requested')
+  assert.deepEqual(f.views,['summary','summary','summary'])
+})
+
+test('deferred discovery reports an external writer candidate without opening the Desktop link',async()=>{
+  const id=randomUUID()
+  let owners=[],links=0
+  const desktop=createThreadDesktop({
+    client:{pid:7},host:{platform:'win32',owners:async()=>owners,inspect:async()=>({running:true,instance:'original'})},
+    desktopInstance:'original',gateway:{async ownerThreadDesktop(){links++;return {writer:async()=>'desktop'}}},
+    authorize:async()=>{},loaded:new Set(),active:new Set()
+  })
+  assert.equal(await desktop.discover(id,true),undefined)
+  owners=[7,8]
+  assert.match(await desktop.discover(id,true),/写入权/)
+  owners=[8]
+  assert.equal(await desktop.discover(id,true),'pending')
+  assert.equal(desktop.has(id),false)
+  assert.equal(links,0)
+  assert.equal(await desktop.discover(id),undefined)
+  assert.equal(desktop.has(id),true)
+  assert.equal(links,1)
+})
+
+test('first direct read after Web takeover discovers an already open Desktop thread without reopening it',async t=>{
+  const f=await existingDesktop(t)
+  assert.equal((await f.detail()).desktop,undefined)
+  assert.equal(f.probes,undefined)
+  const detail=await f.direct()
+  assert.equal(detail.desktop.phase,'desktop')
+  assert.equal(detail.desktop.canSend,true)
+  assert.equal(f.opens,0)
+  assert.equal(f.saved,undefined)
+  assert.equal(f.queues.length,0)
+  assert.equal(f.session.loaded.has(f.id),false)
+  assert.equal(f.session.loaded.has(f.other),true)
+  assert.equal((await f.send()).state,'queued')
+  assert.equal(f.queues.length,1)
+  assert.equal(f.queues[0].expectedTurnId,f.head)
+  assert.equal((await f.send()).state,'rejected')
+  assert.equal(f.queues.length,1)
+  assert.ok(!f.calls.some(([m])=>['thread/resume','thread/unsubscribe','turn/start'].includes(m)))
+})
+
+test('automatic Desktop routing fails closed on identity changes or an unknown writer',async t=>{
+  for(const reason of ['account','instance','unknown']){
+    const f=await existingDesktop(t)
+    if(reason==='account')f.login={...f.account,userId:'other'}
+    if(reason==='instance')f.instance='other'
+    if(reason==='unknown')f.writer='unknown'
+    const detail=await f.direct()
+    assert.equal(detail.desktop,undefined)
+    assert.match(detail.blocked,/写入权/)
+    assert.equal((await f.send()).state,'rejected')
+    assert.equal(f.queues.length,0)
+  }
+})
+
+test('auto-detected Desktop sender rechecks instance and never retries an uncertain enqueue',async t=>{
+  const f=await existingDesktop(t)
+  await f.direct()
+  f.instance='replacement'
+  assert.equal((await f.send()).state,'rejected')
+  assert.equal(f.queues.length,0)
+  f.instance='original'
+  f.unknown=true
+  await assert.rejects(f.send(),{uncertain:true})
+  assert.equal(f.queues.length,1)
+  assert.ok(!f.calls.some(([m])=>m==='turn/start'))
+})
+
+test('a free thread at takeover still resumes on first Web send only',async t=>{
+  const f=await existingDesktop(t)
+  f.writer='free'
+  assert.equal((await f.direct()).desktop,undefined)
+  assert.ok(!f.calls.some(([m])=>m==='thread/resume'))
+  assert.equal((await f.action('send',{clientId:randomUUID(),text:'Web'})).state,'accepted')
+  assert.equal(f.queues.length,0)
+})
+
+test('a lost Desktop acknowledgement cannot be converted to a definitive refusal',async t=>{
+  const f=await existingDesktop(t)
+  await f.direct()
+  f.lostAck=true
+  await assert.rejects(f.send(),{uncertain:true})
+  assert.equal((await f.send()).state,'rejected')
+  assert.equal(f.queues.length,1)
+})
+
+test('a changed account disables the detected Desktop route before dispatch',async t=>{
+  const f=await existingDesktop(t)
+  await f.direct()
+  f.login={...f.account,accountId:'other'}
+  assert.equal((await f.direct()).desktop.canSend,false)
+  assert.equal((await f.send()).state,'rejected')
+  assert.equal(f.queues.length,0)
+})
 
 for(const platform of ['darwin','win32']){
   test(`${platform} first takeover allows only the verified desktop and Web writer`,async t=>{
@@ -116,6 +271,19 @@ test('handoff opens exactly the selected idle thread, Web can send to a sibling 
   assert.equal(f.session.loaded.has(f.id),true)
   assert.equal((await f.detail()).desktop,undefined)
   assert.equal((await f.send()).state,'rejected')
+})
+
+test('handoff reuses its initial Desktop inspection and checks the instance after companion verification',async t=>{
+  const ready=await fixture(t,'win32')
+  ready.onCompanion=()=>assert.equal(ready.inspections,1)
+  assert.equal((await ready.action('desktop')).state,'requested')
+  assert.equal(ready.inspections,2)
+  const changed=await fixture(t,'win32')
+  changed.onCompanion=()=>{changed.instance='replacement'}
+  await assert.rejects(changed.action('desktop'),/桌面实例/)
+  assert.equal(changed.inspections,2)
+  assert.equal(changed.opens,0)
+  assert.equal(changed.calls.some(([method])=>method==='thread/unsubscribe'),false)
 })
 
 test('desk messages require explicit route, last turn, same account, no queue and exact client echo',async t=>{

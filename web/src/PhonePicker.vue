@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { Check, ChevronDown, X } from 'lucide-vue-next'
+import { Brain, Check, ChevronDown, Cpu, ShieldCheck, X } from 'lucide-vue-next'
 
 type Model = { id: string; displayName: string; efforts: string[] }
-type Kind = 'model' | 'effort'
-const props = defineProps<{ models: Model[]; model: string; effort: string; disabled: boolean; hasModelAction?: boolean }>()
-const emit = defineEmits<{ model: [value: string]; effort: [value: string] }>()
+type Kind = 'model' | 'effort' | 'access'
+const props = defineProps<{ models: Model[]; model: string; effort: string; disabled: boolean; hasModelAction?: boolean
+  settingsRows?: boolean; showAccess?: boolean; fullAccess?: boolean }>()
+const emit = defineEmits<{ model: [value: string]; effort: [value: string]; access: [value: boolean] }>()
 
 const efforts: Record<string, string> = {
   none: '无', minimal: '最低', low: '低', medium: '中', high: '高',
@@ -24,9 +25,14 @@ const list = ref<HTMLElement>()
 const closeButton = ref<HTMLButtonElement>()
 const active = ref<Kind>()
 let opener: HTMLButtonElement | undefined
-const title = computed(() => active.value === 'model' ? '选择模型' : '选择思考强度')
-const selected = computed(() => active.value === 'model' ? props.model : props.effort)
-const options = computed(() => active.value === 'model'
+const accessOptions = [
+  { value: 'default', label: 'Codex 默认权限', disabled: false },
+  { value: 'full', label: '完整访问', disabled: false },
+]
+const access = computed(() => accessOptions[props.fullAccess ? 1 : 0])
+const title = computed(() => active.value === 'access' ? '执行权限' : active.value === 'model' ? '选择模型' : '选择思考强度')
+const selected = computed(() => active.value === 'access' ? access.value.value : active.value === 'model' ? props.model : props.effort)
+const options = computed(() => active.value === 'access' ? accessOptions : active.value === 'model'
   ? props.models.map(model => ({ value: model.id, label: modelName(model), disabled: !model.efforts.length }))
   : (currentModel.value?.efforts ?? []).map(effort => ({ value: effort, label: effortName(effort), disabled: false })))
 
@@ -69,6 +75,7 @@ function choose(value: string) {
   const kind = active.value
   if (!kind || props.disabled) return
   close()
+  if (kind === 'access' && props.showAccess) emit('access', value === 'full')
   if (kind === 'model' && value !== props.model) emit('model', value)
   if (kind === 'effort' && value !== props.effort) emit('effort', value)
 }
@@ -89,6 +96,9 @@ function navigate(event: KeyboardEvent) {
   focusOption(buttons[next])
 }
 
+watch(() => props.showAccess && !props.disabled, enabled => {
+  if (!enabled && active.value === 'access') close()
+})
 watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
   if ((active.value === 'model' && noModel) || (active.value === 'effort' && noEffort)) close()
 })
@@ -98,12 +108,18 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
   <button class="picker-trigger model-trigger" type="button" :disabled="modelDisabled"
     :aria-label="model ? '模型，' + modelText : '模型'" aria-haspopup="dialog"
     :aria-expanded="active === 'model'" @click="open('model', $event)">
-    <span>{{ modelText }}</span><ChevronDown :size="13" aria-hidden="true" />
+    <template v-if="settingsRows"><Cpu :size="16" />模型</template>
+    <span>{{ settingsRows && !model ? '遵循 Codex 设置' : modelText }}</span><ChevronDown :size="13" aria-hidden="true" />
   </button>
   <button class="picker-trigger effort-trigger" type="button" :disabled="effortDisabled"
     :aria-label="effort ? '思考强度，' + effortText : '思考强度'" aria-haspopup="dialog"
     :aria-expanded="active === 'effort'" @click="open('effort', $event)">
-    <span>{{ effortText }}</span><ChevronDown :size="13" aria-hidden="true" />
+    <template v-if="settingsRows"><Brain :size="16" />思考强度</template>
+    <span>{{ settingsRows && !effort ? '默认' : effortText }}</span><ChevronDown :size="13" aria-hidden="true" />
+  </button>
+  <button v-if="showAccess" class="picker-trigger access-trigger" type="button" :disabled="disabled"
+    :aria-label="'执行权限，' + access.label" aria-haspopup="dialog" :aria-expanded="active === 'access'" @click="open('access', $event)">
+    <ShieldCheck :size="16" />执行权限<span>{{ access.label }}</span><ChevronDown :size="13" aria-hidden="true" />
   </button>
 
   <Teleport to="body">
@@ -219,6 +235,17 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
   font-weight: 650;
 }
 .picker-option:disabled { color: var(--muted); }
+.session-settings .picker-trigger {
+  width: 100%; max-inline-size: none; min-height: 46px; padding: 0 14px;
+  gap: 8px; color: var(--muted); white-space: nowrap; border-radius: 0;
+}
+.session-settings .picker-trigger + .picker-trigger { border-top: 1px solid var(--line); }
+.session-settings .picker-trigger span { margin-left: auto; color: var(--green); font-weight: 550; }
+.session-settings .picker-trigger:disabled span { color: var(--muted); }
+.session-settings .picker-trigger:focus-visible { outline-offset: -3px; border-radius: 12px; }
+@media (min-width: 701px) {
+  .picker-sheet { inset: 0; margin: auto; border-radius: 20px; border-block-end: 1px solid var(--line); }
+}
 @media (hover: hover) {
   .picker-trigger:not(:disabled):hover,
   .picker-close:hover,

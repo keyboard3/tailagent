@@ -208,6 +208,11 @@ test('owner multipart requires one JSON payload, trusted route and file parts',a
   const rejected=await post(form({...data,text:'rejected'}))
   assert.equal(rejected.status,409)
   assert.deepEqual(await rejected.json(),{state:'rejected',message:'未发送'})
+  for(const action of ['send','steer']){
+    const textPost=text=>post(JSON.stringify({...data,action,text}),path,{'content-type':'application/json'})
+    assert.deepEqual(await (await textPost('rejected')).json(),{state:'rejected',message:'未发送'})
+    assert.deepEqual(await (await textPost('unknown')).json(),{message:'待核对'})
+  }
 })
 
 test('owner mode rechecks remote principal after saving and rejects a stale generation before saving',async t=>{

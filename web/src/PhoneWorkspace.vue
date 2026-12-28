@@ -4,7 +4,7 @@ import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import PlatformMenu from './PlatformMenu.vue'
 import { useProjectPreview } from './projectPreview'
 import { composerKeys, useSlowSend } from './composer'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, Globe, History, LoaderCircle, Menu,
   MessageSquare, Monitor, RefreshCw, Square, X,
@@ -51,6 +51,7 @@ type PhoneRequest = {
   questions?: Question[]
 }
 type Detail = {
+  pendingControl?: boolean
   fullAccess?: boolean
   desktop?: { phase: 'opening' | 'desktop' | 'waiting' | 'unknown'; canSend: boolean; message: string }
   turns: Turn[]
@@ -104,6 +105,7 @@ function resumePending(id: string): Pending | null {
 
 const threads = ref<Thread[]>([])
 const models = ref<Model[]>([])
+const modelsLoading = ref(true)
 const resumed=props.resume?.view==='codex'&&props.resume.scope===props.scope?props.resume:undefined
 const quickTarget = activate('codex', props.scope)||resumed?.id
 const creating = ref(!quickTarget && (!!props.initialNew || (!props.initialId && (resumed?.creating??(restore('writing') === 'new')))))
@@ -112,6 +114,10 @@ const selectedId = ref(creating.value ? '' : quickTarget || props.initialId || r
 const previousId = ref(restore('previous'))
 const drawerOpen = ref(resumed?.drawer??(!selectedId.value && !creating.value))
 const detail = ref<Detail>()
+// Only transcript content survives navigation within this account and generation.
+// Control, receipts and actions always require a fresh detail response.
+const recentTurns = new Map<string, Turn[]>()
+const cachedTurns = shallowRef<Turn[]>([])
 const draft = ref(restore('draft', selectedId.value))
 const direct = !props.base || props.base === '/api/owner'
 const attachmentsFor = useOwnerAttachments()
@@ -228,7 +234,7 @@ const desktopSupported = computed(() => props.threadDesktop === true && props.ba
 const reclaimWaiting = ref(false)
 const desktopTooLong = computed(() => !!desktop.value && draft.value.length > 16000)
 const blockedNotice = computed(() => !uncertain.value && blocked.value !== desktop.value?.message && blocked.value)
-const ready = computed(() => !!detail.value && !loading.value && !syncError.value && !props.busy && !action.value && !desktopSending.value && !checking.value)
+const ready = computed(() => !!detail.value && !detail.value.pendingControl && !loading.value && !syncError.value && !props.busy && !action.value && !desktopSending.value && !checking.value)
 const canSubmit = computed(() => ready.value && !blocked.value && !uncertain.value && !pending.value)
 const writeAllowed = computed(() => canSubmit.value && !desktop.value)
 const settingsAllowed = computed(() => writeAllowed.value && !activeId.value && !liveRequests.value.length)
@@ -250,6 +256,7 @@ const composerHint = computed(() => desktop.value
 const sendLabel = computed(() => desktop.value ? '发送文字到桌面' : activeId.value ? '追加给当前轮次' : '发送消息')
 const syncLabel = computed(() => {
   if (syncError.value) return '连接中断'
+  if (detail.value?.pendingControl) return '正在核对'
   if (desktop.value) return desktop.value.phase === 'unknown' ? '待核对' : '桌面模式'
   if (awaitingEcho.value) {
     return connected.value ? '实时连接' : '同步中'
@@ -278,7 +285,7 @@ const { connected, message, activity } = usePhoneLive(streamThread, props.genera
   if (previous?.id === id) await previous.result
   if (!destroyed && !props.busy && id === selectedId.value) await readDetail()
 },props.base)
-const renderedTurns = computed(() => mergeLive(detail.value?.turns ?? [],
+const renderedTurns = computed(() => mergeLive(detail.value?.turns ?? cachedTurns.value,
   activeId.value === message.value?.turn ? message.value : undefined))
 watch([message, activity], () => { if (followLatest.value) void scrollLatest() })
 function checkOutput() {
@@ -379,6 +386,9 @@ async function readList(force = false, refresh = false) {
     for (const thread of result.threads) filterReceipt(thread.id, thread)
     listActivityRevision.value = result.activityRevision ?? 0
     threads.value = result.threads
+    for (const id of recentTurns.keys()) {
+      if (!result.threads.some(row => row.id === id)) recentTurns.delete(id)
+    }
     listError.value = ''
   } catch (error) {
     if (!destroyed && revision === listRevision) listError.value = readableError(error, '暂时无法读取最近会话。')
@@ -402,9 +412,10 @@ async function readModels() {
     if (!destroyed) modelsError.value = readableError(error, '暂时无法读取可选模型。')
   } finally {
     modelsInFlight = false
+    modelsLoading.value = false
   }
 }
-function readDetail(refresh = false) {
+function readDetail(refresh = false, passive = false) {
   const id = selectedId.value
   if (!id) return Promise.resolve(false)
   if (detailInFlight?.id === id && detailInFlight.read === detailRead) {
@@ -412,7 +423,8 @@ function readDetail(refresh = false) {
     return detailInFlight.result
   }
   const read = ++detailRead
-  const result = readThread(id, read)
+  const preview = desktopSupported.value && (!detail.value || passive)
+  const result = readThread(id, read, preview)
   detailInFlight = { id, read, result }
   void result.finally(() => {
     if (detailInFlight?.read !== read) return
@@ -422,12 +434,21 @@ function readDetail(refresh = false) {
   })
   return result
 }
-async function readThread(id: string, read: number) {
+async function readThread(id: string, read: number, preview = false): Promise<boolean> {
   try {
-    const result = await props.api(threadPath(id)) as Detail
+    const known = preview && desktop.value?.canSend && latestTurn.value?.status === 'completed' ? latestTurn.value.id : ''
+    const query = preview ? '?preview=1' + (known ? '&knownTurn=' + encodeURIComponent(known) : '') : ''
+    const result = await props.api(threadPath(id) + query) as Detail & { unchanged?: boolean }
     if (destroyed || read !== detailRead) return false
+    // An idle poll can leave an unchanged, already verified view in place.
+    // Explicit refreshes and writes always go through the full checks.
+    if (known && result.unchanged) return true
     filterReceipt(id, result)
-    const resume = !detail.value && !!restore('reading', id)
+    const resume = !detail.value && !cachedTurns.value.length && !!restore('reading', id)
+    cachedTurns.value = []
+    recentTurns.delete(id)
+    if (result.turns.length) recentTurns.set(id, result.turns)
+    if (recentTurns.size > 5) recentTurns.delete(recentTurns.keys().next().value!)
     detail.value = result
     if (!result.desktop) reclaimWaiting.value = false
     syncError.value = ''
@@ -440,9 +461,17 @@ async function readThread(id: string, read: number) {
     }
     if (resume) await restoreReading(id)
     else if (followLatest.value) void scrollLatest()
+    if (preview && result.pendingControl && !destroyed && read === detailRead) {
+      loading.value = false
+      return await readThread(id, read)
+    }
     return true
   } catch (error) {
-    if (!destroyed && read === detailRead) syncError.value = readableError(error, '无法同步会话。')
+    if (!destroyed && read === detailRead) {
+      cachedTurns.value = []
+      recentTurns.delete(id)
+      syncError.value = readableError(error, '无法同步会话。')
+    }
     return false
   } finally {
     if (read === detailRead) loading.value = false
@@ -520,6 +549,7 @@ function composeNew() {
   chrome.reset()
   firstOutput = undefined
   selectedId.value = ''
+  cachedTurns.value = []
   detail.value = undefined
   creating.value = true
   store('writing', 'new')
@@ -557,6 +587,11 @@ function select(id: string) {
   desktopErrors.delete(id)
   followLatest.value = true
   loading.value = true
+  cachedTurns.value = pending.value ? [] : recentTurns.get(id) ?? []
+  if (cachedTurns.value.length) {
+    if (restore('reading', id)) void restoreReading(id)
+    else void scrollLatest()
+  }
   void readDetail()
 }
 async function scrollLatest() {
@@ -664,6 +699,7 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
   ++detailRead
   if (desktopSend && submission) return sendDesktop(id, submission, expectedTurnId)
   let rejected = false
+  let openRequested = false
   try {
     const result = await props.api(threadPath(id), { action: kind, ...payload, expectedTurnId })
     if (destroyed) return
@@ -671,6 +707,7 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
       throw new Error(result?.message || '交接结果待核对，请重新同步。')
     }
     if (kind === 'reclaim') reclaimWaiting.value = result.state === 'waiting'
+    if (kind === 'desktop') openRequested = result.state === 'requested'
     if (submission) {
       if (desktopSends.value.get(id)?.clientId !== submission.clientId) return
       if (id !== selectedId.value) {
@@ -717,6 +754,14 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
     } else if (!destroyed) {
       // A live refresh may have begun before the handoff was acknowledged.
       if (kind === 'desktop' || kind === 'reclaim') ++detailRead
+      if (kind === 'desktop' && detail.value) {
+        detail.value = { ...detail.value, pendingControl: true, desktop: {
+          phase: 'opening', canSend: false, message: openRequested ? '已请求打开会话，正在确认桌面是否接手…' : '正在核对桌面状态…'
+        } }
+        action.value = undefined
+        void readDetail()
+        return
+      }
       await readDetail()
       action.value = undefined
     }
@@ -884,7 +929,9 @@ onMounted(() => {
     if (document.hidden || props.busy || action.value || checking.value) return
     ++pollCount
     const fast = desktop.value && (activeId.value || pending.value?.queued || latestTurn.value?.status === 'unknown')
-    if (fast || (pollCount % 3 === 0 && (desktop.value || pending.value?.queued || !connected.value)) || pollCount % 15 === 0) void readDetail()
+    const full = pollCount % 15 === 0
+    if (fast || (pollCount % 3 === 0 && (desktop.value || pending.value?.queued || !connected.value)) || full)
+      void readDetail(false, !full && !fast && !!desktop.value?.canSend && !pending.value && !syncError.value)
     if (pollCount % 15 === 0) void readList()
     if (modelsError.value && pollCount % 15 === 0) void readModels()
   }, 1000)
@@ -1014,7 +1061,7 @@ onBeforeUnmount(() => {
     </aside>
 
     <main class="phone-main" :aria-label="selected ? titleOf(selected) : undefined" :inert="isNarrow && drawerOpen">
-      <PhoneNew v-if="creating" :can-choose-access="canChooseAccess" ref="newPage" :key="projectTarget.join(',')" :sources="projectTarget" :api="api" :models="models" :previous="previousId" :busy="busy"
+      <PhoneNew v-if="creating" :can-choose-access="canChooseAccess" ref="newPage" :key="projectTarget.join(',')" :sources="projectTarget" :api="api" :models="models" :models-loading="modelsLoading" :previous="previousId" :busy="busy"
         :store="store" :restore="restore" :new-id="requestClientId" :direct="direct" :attachments="attachmentsFor('')"
         @open="created" />
       <div v-else-if="!selectedId" class="phone-empty">
@@ -1028,7 +1075,7 @@ onBeforeUnmount(() => {
           @touchend.passive="chrome.onTouchEnd" @touchcancel.passive="chrome.onTouchCancel"
           @wheel.passive="chrome.onWheel" @click="chrome.onTimelineClick">
           <div class="phone-transcript">
-            <div v-if="loading && !detail" class="phone-empty">
+            <div v-if="loading && !detail && !cachedTurns.length" class="phone-empty">
               <LoaderCircle class="phone-spin" :size="25" aria-hidden="true" /><p role="status">正在读取会话…</p>
             </div>
             <div v-else-if="!detail && syncError" class="phone-empty">

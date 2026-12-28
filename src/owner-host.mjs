@@ -20,9 +20,11 @@ const desktopPresent = checkWorker('', String.raw`
   finally { foreach ($app in $apps) { $app.Dispose() } }
 `);
 
-// Initialise the interpreter once. Never reuse an earlier presence result.
+// Start the interpreters early. Each inspection still samples live state.
 export function warmDesktopCheck() {
-  if (process.platform === 'win32') void desktopPresent({}).catch(() => {});
+  if (process.platform !== 'win32') return;
+  void desktopPresent({}).catch(() => {});
+  void defaultWindowsInspector({ warm: true }).catch(() => {});
 }
 
 const exec = promisify(execFile);
@@ -63,6 +65,14 @@ if (!(Test-Path -LiteralPath $desktop -PathType Leaf) -or !(Test-Path -LiteralPa
   throw 'Missing package executable'
 }
 `;
+
+function createWindowsInspector(env) {
+  return checkWorker('Import-Module -Name Appx,CimCmdlets', `
+if ($data.warm -eq $true) { return 'true' }
+${windowsPackage}${windowsInspection}`, { desktop: true, env });
+}
+
+const defaultWindowsInspector = createWindowsInspector(process.env);
 
 const openWindows = windowsPackage + String.raw`
 if (![Diagnostics.Process]::GetCurrentProcess().SessionId) { throw 'Desktop session required' }
@@ -197,6 +207,8 @@ export function createOwnerHost({
 } = {}) {
   if (platform !== 'win32' && platform !== 'darwin') throw new Error('当前主机不支持手机主控。');
   const command = (file, args, options) => commandOutput(run, file, args, options);
+  const useWindowsInspector = platform === 'win32' && process.platform === 'win32' && run === runCommand;
+  const windowsInspector = useWindowsInspector && (env === process.env ? defaultWindowsInspector : createWindowsInspector(env));
 
   function checkedUser() {
     const user = getUser();
@@ -214,7 +226,9 @@ export function createOwnerHost({
   async function inspect() {
     const user = checkedUser();
     if (platform === 'win32') {
-      const { running, executable, instance } = JSON.parse(await windowsOutput(run, env, windowsPackage + windowsInspection));
+      const { running, executable, instance } = windowsInspector
+        ? await windowsInspector({}).catch(() => { throw new Error('无法核对 Windows 官方应用或当前桌面会话。'); })
+        : JSON.parse(await windowsOutput(run, env, windowsPackage + windowsInspection));
       if (typeof running !== 'boolean' || typeof executable !== 'string' || !windowsExecutable.test(executable) ||
           win32.normalize(executable) !== executable || (instance !== null && (!running || !validWindowsInstance(instance)))) {
         throw new Error('无法确认 Windows 官方安装和 Desktop 状态。');

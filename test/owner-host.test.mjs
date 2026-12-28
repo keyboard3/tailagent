@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { win32 } from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { createOwnerHost } from '../src/owner-host.mjs';
+import { checkWorker } from '../src/windows-check-worker.mjs';
 
 const thread = '12345678-1234-1234-1234-123456789abc';
 const winHome = 'C:\\Users\\Fixture';
@@ -53,6 +55,10 @@ test('Windows detects a verified Store installation when the desktop is closed o
       assert.match(script, /Get-AppxPackage -Name OpenAI\.Codex/);
       assert.match(script, /\$package\.SignatureKind -ne 'Store'/);
       assert.match(script, /GetOwnerSid/);
+        assert.match(script, /\$inspectOnly = \$true/);
+        assert.match(script, /-IncludeUserName/);
+        assert.match(script, /\$proc\.SessionId -ne \$row\.SessionId/);
+        assert.match(script, /\$account\.Translate\(\[Security\.Principal\.SecurityIdentifier\]\)\.Value -eq \$sid/);
       assert.match(script, /Get-VerifiedDesktopInstance/);
       assert.doesNotMatch(script, /-AllUsers|Start-Process/);
       return result(JSON.stringify({ running, executable: winExecutable, instance: running ? winInstance : null }));
@@ -62,6 +68,32 @@ test('Windows detects a verified Store installation when the desktop is closed o
   assert.deepEqual(await host.inspect(), { running: false, executable: winExecutable, instance: null });
   running = true;
   assert.deepEqual(await host.inspect(), { running: true, executable: winExecutable, instance: winInstance });
+});
+
+test('Windows check worker samples independently and replaces failed or reconfigured children', {
+  skip: process.platform !== 'win32'
+}, async () => {
+  const env = { ...process.env, PSMODULEPATH: 'C:\\untrusted', TAILAGENT_INSPECT_FIXTURE: 'before' };
+  const inspect = checkWorker('', `
+if ($data.fail) { throw 'Fixture failure' }
+@{ pid=$PID; value=$data.value; fixture=$env:TAILAGENT_INSPECT_FIXTURE; modulePath=$env:PSModulePath } | ConvertTo-Json -Compress
+`, { desktop: true, env });
+
+  const [first, second] = await Promise.all([inspect({ value: 1 }), inspect({ value: 2 })]);
+  assert.equal(first.pid, second.pid);
+  assert.deepEqual([first.value, second.value], [1, 2]);
+  assert.equal(first.modulePath, win32.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules'));
+  assert.equal(first.fixture, 'before');
+
+  await assert.rejects(inspect({ fail: true }), /Windows check unavailable/);
+  const recovered = await inspect({ value: 3 });
+  assert.notEqual(recovered.pid, first.pid);
+  assert.equal(recovered.value, 3);
+
+  env.TAILAGENT_INSPECT_FIXTURE = 'after';
+  const reconfigured = await inspect({ value: 4 });
+  assert.notEqual(reconfigured.pid, recovered.pid);
+  assert.equal(reconfigured.fixture, 'after');
 });
 
 test('Windows refuses an unverified executable, home or process probe', async () => {
@@ -96,6 +128,7 @@ test('Windows distinguishes a normal quit, a window close, and an unverifiable a
     run: async (_, __, { input }) => {
       commands++;
       assert.match(input, /GetOwnerSid/);
+      assert.match(input, /\$inspectOnly = \$false/);
       assert.ok(input.includes(Buffer.from(winInstance).toString('base64')));
       assert.ok(input.includes(Buffer.from(winExecutable).toString('base64')));
       return result(state);

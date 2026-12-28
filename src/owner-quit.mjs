@@ -18,6 +18,23 @@ $ambiguous = !$currentSession -or ![Environment]::UserInteractive
 $mains = @()
 $helpers = @()
 function Test-DesktopOwner($row) {
+  # Match the live process to the CIM sample before using its account.
+  # Only a positive SID match can skip GetOwnerSid. Quit always uses CIM.
+  if ($inspectOnly -and $row.CreationDate) {
+    $proc = $null
+    try {
+      $proc = Get-Process -Id $row.ProcessId -IncludeUserName -ErrorAction Stop
+      $delta = $proc.StartTime.ToUniversalTime().Ticks - $row.CreationDate.ToUniversalTime().Ticks
+      if ($delta -lt 0 -or $delta -ge 10 -or $proc.SessionId -ne $row.SessionId -or $proc.HasExited) {
+        throw 'Desktop changed during inspection'
+      }
+      $account = [Security.Principal.NTAccount]::new($proc.UserName)
+      if ($account.Translate([Security.Principal.SecurityIdentifier]).Value -eq $sid) { return $true }
+    } catch {
+      if ($null -ne $proc) { throw }
+      # IncludeUserName is unavailable without elevation.
+    } finally { if ($null -ne $proc) { $proc.Dispose() } }
+  }
   $owner = Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid
   if ($owner.ReturnValue -ne 0 -or !$owner.Sid) { throw 'Unverified process owner' }
   return $owner.Sid -eq $sid
@@ -63,7 +80,7 @@ function Get-VerifiedDesktopInstance($row, $app) {
 }
 `;
 
-export const windowsInspection = windowsDesktopProbe + String.raw`
+export const windowsInspection = '$inspectOnly = $true\n' + windowsDesktopProbe + String.raw`
 $instance = $null
 if (!$ambiguous -and $mains.Count -eq 1) {
   $app = [Diagnostics.Process]::GetProcessById($mains[0].ProcessId)
@@ -77,7 +94,7 @@ export function windowsQuitScript(info, trayQuit = '') {
   const encode = value => Buffer.from(value, 'utf8').toString('base64');
   const stamps=(info.witnesses??[]).map(w=>({path:w.path,size:w.size,
     filetime:String(BigInt(w.modified)/100n+116444736000000000n)}));
-  return windowsDesktopProbe + `
+  return '$inspectOnly = $false\n' + windowsDesktopProbe + `
 $stamps = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encode(JSON.stringify(stamps))}')) | ConvertFrom-Json
 function Test-RelayActivityUnchanged {
   foreach($stamp in $stamps){

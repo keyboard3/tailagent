@@ -49,21 +49,32 @@ function samePath(a,b) {
 }
 
 export async function candidates(client,index,id) {
-  // Old builds silently ignore both inclusion and account filters. Scan real
-  // pages and intersect with the local account index, even for a direct URL.
+  // Inclusion is only a lookup hint. Old builds may ignore it, so validate
+  // the exact row against the local index and fall back to ordinary paging.
   const seen=new Set(), rows=new Map();
   let cursor=null;
-  for (let n=0;n<100;n++) {
+  const fetchPage=async targeted=>{
     const result=page(await client.request('thread/list',{
       limit:100,cursor,sourceKinds:sources,modelProviders:[],archived:false,
+      ...(targeted?{includedThreadIds:[id]}:{}),
       sortKey:'updated_at',sortDirection:'desc',currentAccountOnly:true,useStateDbOnly:true
     }),100);
     for (const thread of result.data) {
+      if (id && thread?.id!==id) continue;
       const entry=index.get(thread?.id);
       if (!entry || !isOrdinary(thread) || thread.attachedToThreadId!=null ||
           entry.source!==thread.source || !samePath(entry.path,thread.path)) continue;
       if (!rows.has(thread.id)) rows.set(thread.id,thread);
     }
+    return result;
+  };
+  if (id) {
+    try { await fetchPage(true); }
+    catch (error) { if (error.rpcCode!==-32602) throw error; }
+    if (rows.has(id)) return [...rows.values()];
+  }
+  for (let n=0;n<100;n++) {
+    const result=await fetchPage(false);
     if (!result.nextCursor || (id && rows.has(id))) return [...rows.values()];
     cursor=result.nextCursor;
     if (seen.has(cursor)) throw unavailable();
