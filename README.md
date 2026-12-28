@@ -63,6 +63,14 @@ When Desktop and Relay share the bundled App Server (`shared`), eligible threads
 
 On a local or verified same-account direct connection, create shared chats from the sidebar. While a chat is idle, select the model below the composer to change the model, reasoning effort, sandbox or approval policy. Unchanged settings follow Desktop. Full access requires explicit confirmation. Review commands, file changes and turn-scoped permissions in the browser. Handle secret inputs and incomplete requests in Desktop.
 
+**Optional shared startup at macOS login**
+
+After building, run `npm run shared:install` from a stable installation directory as the current user without sudo. At the next graphical login, launchd starts the bundled app-server, sets `CODEX_APP_SERVER_WS_URL` for the login session, opens Desktop and verifies its connection before starting Relay. A health job checks the connection every minute. The installer preserves existing Relay environment settings and accepts `MOBILE_TAILNET_HOST` as shown below. It does not configure Tailscale or SSH forwarding.
+
+- For a fresh install with no existing jobs loaded, quit Desktop and any manual Relay, then run `npm run shared:start` to start immediately. If an independent Desktop started first, quit it normally and the waiting job will reopen it.
+- `npm run shared:status` reports installation and live connection separately. Look for `shared`. Logs and backups live in `~/Library/Application Support/TailAgent/shared/`.
+- Reinstall after moving the checkout or changing Node paths. Run `npm run shared:uninstall` to restore prior login jobs. Installation and removal leave running sessions alone and take effect on logout and login. Keep the directory until logout.
+
 For phone access, install the Tailscale CLI and `jq` and make sure you can configure [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve). Start the web app with the allowed HTTPS host.
 
 ```sh

@@ -7,6 +7,10 @@
     "node": ">=20.19.0"
   },
   "scripts": {
+    "shared:install": "node scripts/macos-shared.mjs install",
+    "shared:start": "node scripts/macos-shared.mjs start",
+    "shared:status": "node scripts/macos-shared.mjs status",
+    "shared:uninstall": "node scripts/macos-shared.mjs uninstall",
     "doctor": "node src/cli.mjs doctor",
     "test": "node --test test/*.test.mjs",
     "test:windows": "node --test test/windows-*.test.mjs test/owner-*.test.mjs test/projects-preview.test.mjs test/platforms.test.mjs",

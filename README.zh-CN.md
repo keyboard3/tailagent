@@ -63,6 +63,14 @@ npm run doctor
 
 在本机或通过同账号验证的直连网页中，可从侧栏新建共享会话，也可在会话空闲时点击输入框下方的模型，调整模型、思考强度、执行权限和审批策略。未修改的设置沿用桌面配置。完全访问需要额外确认。运行时可在网页处理命令、文件变更和本轮权限请求。涉及秘密输入或无法完整展示的请求请在 Desktop 处理。
 
+**可选：登录 macOS 时自动启动共享模式**
+
+构建后，在固定安装目录用当前用户运行 `npm run shared:install`，无需 sudo。下次登录图形桌面时，launchd 会启动内置 app-server，设置本次登录的 `CODEX_APP_SERVER_WS_URL`，打开 Desktop，验证共享连接后启动 Relay。每分钟检查一次连接。安装时可传入下文的 `MOBILE_TAILNET_HOST`，已有 Relay 的环境配置会保留。脚本不会配置 Tailscale 或 SSH 转发。
+
+- 首次安装且没有加载旧服务时，可先正常退出 Desktop 和手动启动的 Relay，再运行 `npm run shared:start` 立即启动。若 Desktop 已通过其他方式独立启动，脚本会等待，请正常退出它，脚本会自动重新打开。
+- `npm run shared:status` 分别显示本脚本是否已安装和实时连接状态。正常连接显示 `shared`。日志和备份位于 `~/Library/Application Support/TailAgent/shared/`。
+- 更新 Node 或移动目录后重新安装。运行 `npm run shared:uninstall` 可还原安装前的登录配置。安装和卸载均不终止当前会话，注销再登录后生效。请在注销后再删除安装目录。
+
 手机访问需要 Tailscale CLI、`jq` 和配置 [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) 的权限。用以下命令启动网页。
 
 ```sh
