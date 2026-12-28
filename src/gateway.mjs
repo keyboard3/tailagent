@@ -357,7 +357,7 @@ function hasSubmission(turns, clientId) {
   return turns.some(turn => turn.items.some(item => item?.type === 'userMessage' && item.clientId === clientId));
 }
 
-export function createGateway({ socket, guard, sharedGuard, sharedAvailable, identity, wake, allowedPins, allowPinnedSend = false, timeoutMs, transport: suppliedTransport,
+export function createGateway({ windows = process.platform === 'win32', socket, guard, sharedGuard, sharedAvailable, identity, wake, allowedPins, allowPinnedSend = false, timeoutMs, transport: suppliedTransport,
   images = createImageRegistry(), uploadStore = createUploadStore(), rolloutRoot = join(homedir(), '.codex', 'sessions') }) {
   const transport = suppliedTransport ?? createTransport(socket, { timeoutMs });
   // A catalog timeout must not disconnect pending conversation requests.
@@ -457,7 +457,22 @@ export function createGateway({ socket, guard, sharedGuard, sharedAvailable, ide
   async function belongsToCurrentScope(id) {
     // thread/read can load metadata for archived threads. Use the discovery filters for access.
     const { data } = await threadPage({ limit: 1, includedThreadIds: [id] });
-    return data.some(thread => isOrdinary(thread) && thread.id === id);
+    const matches = thread => isOrdinary(thread) && thread.id === id;
+    if (data.some(matches)) return true;
+    if (!windows) return false;
+    // Windows builds can miss a targeted lookup. Recheck fresh discovery
+    // pages under the same account filters, never a cached sidebar entry.
+    const seen = new Set();
+    let cursor = null;
+    for (let n = 0; n < 100; n++) {
+      const page = await threadPage({ cursor });
+      if (page.data.some(matches)) return true;
+      if (!page.nextCursor) return false;
+      if (seen.has(page.nextCursor)) break;
+      cursor = page.nextCursor;
+      seen.add(cursor);
+    }
+    throw failure(503, unavailable);
   }
 
   async function pinnedThreads(currentAccountOnly, id) {

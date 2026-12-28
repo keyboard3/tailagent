@@ -34,7 +34,7 @@ async function fixture(t, options = {}) {
   const wakes = [];
   const modes = { listings: [seed], thread: seed, turns: [latest], queue: [], ack: 'normal', pinAck: 'normal' };
   const gateway = createGateway({
-    socket, timeoutMs: options.timeoutMs ?? 500,
+    socket, windows: options.windows ?? false, timeoutMs: options.timeoutMs ?? 500,
     uploadStore: options.uploadStore, sharedGuard: options.sharedGuard,
     guard: options.guard ?? (async () => ({ ok: true })),
     wake: async thread => {
@@ -68,6 +68,8 @@ async function fixture(t, options = {}) {
         if (modes.listFailure === 'close') return ws.terminate();
         if (modes.listFailure === 'timeout') return;
         if (params.sectionId) return ok(page(modes.pins ?? [], modes.pinCursor ?? null));
+        if (modes.discovery) return ok(params.includedThreadIds ? page([{ ...seed, id: secondId }]) :
+          modes.discovery.get(params.cursor) ?? page([]));
         if (params.includedThreadIds) {
           return ok(page(modes.listings.filter(value => value.id === params.includedThreadIds[0] && !value.archived)));
         }
@@ -1305,4 +1307,19 @@ test('only the most recent eligible message is offered for editing, including a 
   assert.equal(page.turns[0].editItemId,'u');
   assert.equal((await send()).state,'accepted');
   assert.deepEqual(writes().map(c=>c.method),['thread/revert','turn/start']);
+});
+
+test('Windows history verifies a missed lookup against fresh account pages', async t => {
+  const { gateway, modes, calls } = await fixture(t, { windows: true });
+  modes.discovery = new Map([[null, page([{...seed,id:secondId}], 'older')], ['older', page([seed])]]);
+  const result = await gateway.history(id, null, {currentOnly:true});
+  assert.equal(result.turns[0].id, latest.id);
+  for (const call of calls.filter(c => c.method === 'thread/list')) {
+    assert.equal(call.params.currentAccountOnly, true);
+    assert.equal(call.params.archived, false);
+  }
+  for (const rows of [[], [{...seed,archived:true}], [{...seed,ephemeral:true}], [{...seed,parentThreadId:secondId}]]) {
+    modes.discovery.set('older', page(rows));
+    await assert.rejects(gateway.history(id, null, {currentOnly:true}), {statusCode:404});
+  }
 });
