@@ -104,3 +104,47 @@ test('full and compact previews keep blank context and exclude descendants of re
   assert.deepEqual(await diff('reverse'), {original:'', modified:'replacement\n'});
   assert.match((await diff('moved/inside')).patch, /rename from moved/);
 });
+
+test('a changed submodule keeps its own gitlink diff in both views', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ta-gitlink-'));
+  t.after(() => rmSync(dir, { recursive:true, force:true }));
+  const git = (...args) => execFileSync('git', ['-c','user.name=Test','-c','user.email=test@example.org',...args], { cwd:dir, stdio:'pipe' });
+  git('init','-b','main');
+  git('init','-b','main','module');
+  git('-C','module','commit','--allow-empty','-m','first');
+  git('add','module');
+  git('commit','-m','track gitlink');
+  git('-C','module','commit','--allow-empty','-m','second');
+  for (const staged of [false,true]) {
+    if (staged) git('add','module');
+    const { files } = await worktreeChanges(dir);
+    const file = files.find(f => f.path === 'module' && f.staged === staged);
+    const {original,modified} = await worktreeChanges(dir,file.key,false,true);
+    assert.match(original,/^Subproject commit /);
+    assert.match(modified,/^Subproject commit /);
+    assert.notEqual(original,modified);
+    assert.match((await worktreeChanges(dir,file.key)).patch,/\+Subproject commit /);
+  }
+});
+
+test('replacing a gitlink with a directory keeps the deleted link separate from its children', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ta-replace-link-'));
+  t.after(() => rmSync(dir, { recursive:true, force:true }));
+  const git = (...args) => execFileSync('git', ['-c','user.name=Test','-c','user.email=test@example.org',...args], { cwd:dir, stdio:'pipe' });
+  git('init','-b','main');
+  git('commit','--allow-empty','-m','init');
+  const oid = git('rev-parse','HEAD').toString().trim();
+  git('update-index','--add','--cacheinfo','160000,'+oid+',module');
+  git('commit','-m','track gitlink');
+  git('rm','--cached','module');
+  mkdirSync(join(dir,'module'));
+  writeFileSync(join(dir,'module','child'),'new child\n');
+  git('add','module');
+  const {files} = await worktreeChanges(dir);
+  const diff = (path,full) => worktreeChanges(dir,files.find(f => f.path === path).key,false,full);
+  assert.deepEqual(await diff('module',true),{original:'Subproject commit '+oid+'\n',modified:''});
+  assert.deepEqual(await diff('module/child',true),{original:'',modified:'new child\n'});
+  const {patch} = await diff('module',false);
+  assert.match(patch,/-Subproject commit /);
+  assert.doesNotMatch(patch,/child/);
+});

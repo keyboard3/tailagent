@@ -20,6 +20,8 @@ async function exercise(touch) {
   const writes = []
   const assetsSeen = []
   const requests = []
+  let updated = false
+  const context = Array.from({length:250}, (_, i) => '// context ' + i + '\n').join('')
   await page.route('**/*', async route => {
     const req = route.request()
     const url = new URL(req.url())
@@ -45,7 +47,8 @@ async function exercise(touch) {
       if (file && url.searchParams.get('full') === '1') {
         const original = 'export const status = "before"\n'
         const modified = 'export const status = "' + (file === 'a' ? 'staged' : 'working') + '"\n'
-        return respond({ original, modified })
+        return respond({ original:original + context, modified:modified +
+          (updated ? context.replaceAll('context', 'updated') : context) })
       }
       if (file) return respond({ patch: '@@ -1 +1 @@\n-old\n+' + (file === 'a' ? 'staged' : 'working') + '\n' })
       return respond({ count:1, files:['a','b'].map(key => ({ path:'src/test.js', status:'M', key, staged:key==='a' })) })
@@ -115,6 +118,86 @@ async function exercise(touch) {
     await diff.locator('.file').last().click()
     await diff.locator('.modified .view-line').filter({hasText:'working'}).first().waitFor()
     assert.deepEqual(requests,['1','1'])
+    const checkWidth = async (viewport, width) => {
+      await page.setViewportSize({width:viewport,height:860})
+      await page.waitForFunction(([screen,panel]) => {
+        const diff = document.querySelector('.diff[open]')
+        const chat = document.querySelector('.phone-workspace')
+        return diff && diff.offsetWidth === panel && diff.getBoundingClientRect().left === screen-panel &&
+          (panel === screen ? diff.matches(':modal') : !diff.matches(':modal') && chat.offsetWidth === screen-panel)
+      },[viewport,width])
+    }
+    await checkWidth(1919,1919)
+    await checkWidth(1920,960)
+    assert.equal(await diff.locator('.files-pane').count(),0)
+    await tree.click()
+    await diff.locator('.files-pane').waitFor()
+    assert.equal(await page.locator('#thread-worktree:popover-open').count(),0)
+    await tree.click()
+    await diff.locator('.files-pane').waitFor({state:'hidden'})
+    assert.equal(requests.length,2)
+
+    const view = diff.locator('.modified .view-lines').first()
+    const originalView = await view.elementHandle()
+    await diff.locator('.modified .monaco-scrollable-element').first().hover()
+    const slider = await diff.locator('.modified .scrollbar.vertical .slider').first().boundingBox()
+    await page.mouse.move(slider.x+4,slider.y+5)
+    await page.mouse.down()
+    await page.mouse.move(slider.x+4,slider.y+310,{steps:6})
+    await page.mouse.up()
+    const marker = view.getByText('context 110',{exact:false}).first()
+    await marker.waitFor()
+    const y = (await marker.boundingBox()).y
+    const refreshTurn = async status => {
+      const loaded = page.waitForResponse(res => res.url().includes('/changes?file='))
+      turn.status = status
+      await page.locator('.phone-sync').first().click()
+      await (await loaded).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    }
+    await refreshTurn('completed')
+    assert.ok(await originalView.evaluate(el => el.isConnected))
+    assert.ok(Math.abs((await marker.boundingBox()).y - y) < 2)
+    updated = true
+    await refreshTurn('inProgress')
+    const changed = view.getByText('updated 110',{exact:false}).first()
+    await changed.waitFor()
+    assert.ok(await originalView.evaluate(el => el.isConnected))
+    assert.ok(Math.abs((await changed.boundingBox()).y - y) < 22)
+    updated = false
+    const draft = page.getByRole('textbox',{name:'会话草稿'})
+    await draft.fill('分屏保留草稿')
+    const handle = diff.getByRole('separator')
+    const drag = async x => {
+      const box = await handle.boundingBox()
+      await page.mouse.move(box.x + box.width/2,400)
+      await page.mouse.down()
+      await page.mouse.move(x,400,{steps:6})
+      await page.mouse.up()
+    }
+    await drag(810)
+    await checkWidth(1920,1110)
+    await diff.locator('.files-pane').waitFor()
+    await drag(1180)
+    await checkWidth(1920,740)
+    await button('左右对比').waitFor()
+    await button('全屏查看').click()
+    await checkWidth(1920,1920)
+    await button('恢复分屏').click()
+    await checkWidth(1920,740)
+    await button('关闭文件差异').click()
+    await diff.waitFor({state:'hidden'})
+    await tree.click()
+    await files.last().click()
+    await checkWidth(1920,740)
+    await handle.dblclick()
+    await checkWidth(1920,960)
+    await checkWidth(2560,1280)
+    await diff.locator('.files-pane').waitFor()
+    assert.equal(await draft.inputValue(),'分屏保留草稿')
+    await draft.fill('')
+    await checkWidth(1280,1280)
+    await diff.locator('.modified .view-line').filter({hasText:'working'}).first().waitFor()
     assert.ok(assetsSeen.some(path => path.includes('GitDiffEditor')))
   }
   await button('返回变更列表').click()

@@ -65,7 +65,7 @@ function versions(patch) {
 async function preview(root, file, full) {
   const { staged, path, from, status } = file;
   if (status === 'U') return { notice: '此文件存在合并冲突，请在电脑上查看。' };
-  const args = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-relative', full ? '--unified=1000000' : '--unified=3'];
+  const args = ['diff', '--submodule=short', '--no-color', '--no-ext-diff', '--no-textconv', '--no-relative', full ? '--unified=1000000' : '--unified=3'];
   if (status === '?') {
     const target = join(root, path);
     const parent = relative(await realpath(root), await realpath(dirname(target)));
@@ -82,8 +82,11 @@ async function preview(root, file, full) {
     args.push('--');
     for (const name of paths) {
       args.push(':(top,literal)' + name);
+      // Git treats a gitlink (mode 160000) as matching "name/" too.
+      // Exclude descendants only, keeping both the gitlink and regular files.
       if (!paths.some(other => other.startsWith(name + '/'))) {
-        args.push(':(top,exclude,literal)' + name + '/');
+        const escaped = name.replace(/[\\*?\[\]]/g, '\\$&');
+        args.push(':(top,exclude,glob)' + escaped + '/**');
       }
     }
   }

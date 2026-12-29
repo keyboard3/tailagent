@@ -235,6 +235,7 @@ const checking = ref(false)
 const syncing = ref<string>()
 const newNotice = ref('')
 const followLatest = ref(true)
+const diffWidth = ref(0)
 const viewportStyle = ref<Record<string, string>>()
 const timeline = ref<HTMLElement>()
 const requestList = ref<HTMLElement>()
@@ -1618,7 +1619,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="phone-workspace" :style="viewportStyle"
+  <div class="phone-workspace" :style="[viewportStyle, { '--diff-width': diffWidth + 'px' }]"
     :class="{ 'phone-mobile-thread': mobileThread, 'phone-reading': immersive, 'phone-submitting': desktopSending || pending?.accepted }"
     @pointerdown.capture="chrome.onPointerDown" @focusin="chrome.onFocus" @focusout="chrome.onBlur"
     @compositionstart="chrome.onCompositionStart" @compositionend="chrome.onCompositionEnd" @keydown="onKey">
@@ -1668,7 +1669,7 @@ onBeforeUnmount(() => {
             <ArrowDown :size="16" aria-hidden="true" /><span>最新消息</span>
           </button>
           <WorktreeChanges v-if="detail?.worktree" :key="[base, selectedId, detail.worktree.name, detail.worktree.branch].join(':')"
-            :tree="detail.worktree" :api="api" :path="threadPath(selectedId) + '/changes'"
+            :tree="detail.worktree" @dock="diffWidth = $event" :api="api" :path="threadPath(selectedId) + '/changes'"
             :revision="activeId || latestTurn?.id + ':' + latestTurn?.status" />
           <span v-if="shared && devices?.autoShared.value" class="execution-host" :title="'执行设备 · ' + executionHost">
             <Monitor :size="13" aria-hidden="true" /><span>{{ executionHost }}</span>

@@ -1,4 +1,5 @@
 .phone-workspace {
+  margin-right: var(--diff-width, 0px);
   --phone-muted: var(--muted);
   --phone-alert: #85540f;
   --phone-alert-bg: #fbf5e9;
@@ -557,6 +558,11 @@
   display: flex; align-items: center; gap: 5px; flex: none; max-width: min(24vw, 280px);
   color: inherit; font-size: 13px; background: transparent; border: 0; border-radius: 8px; padding: 7px;
 }
+.phone-header:has(.diff.docked[open]) { gap: 5px; padding-inline: 12px; }
+.phone-header:has(.diff.docked[open]) .tree-trigger { max-width: min(24%, 240px); }
+.phone-header:has(.diff.docked[open]) .workspace-heading { flex-direction: column; align-items: flex-start; gap: 1px; }
+.phone-header:has(.diff.docked[open]) .workspace-heading > * { max-width: 100%; }
+.phone-header:has(.diff.docked[open]) .breadcrumb { font-size: 11px; }
 .tree-trigger:hover { background: var(--line); }
 .tree-trigger svg { flex: none; }
 .tree-trigger span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

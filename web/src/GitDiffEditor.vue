@@ -54,6 +54,13 @@ onMounted(() => {
     observer.observe(document.documentElement, { attributes:true, attributeFilter:['data-theme'] })
   } catch { emit('failed') }
 })
+watch([() => props.original, () => props.modified], ([before, after], [oldBefore, oldAfter]) => {
+  if (!view || !original || !modified) return
+  const state = view.saveViewState()
+  if (before !== oldBefore) original.setValue(before)
+  if (after !== oldAfter) modified.setValue(after)
+  if (state) view.restoreViewState(state)
+})
 watch(() => [props.split, props.fold], () => {
   view?.updateOptions({ renderSideBySide:props.split, hideUnchangedRegions:{ enabled:props.fold } })
 })
