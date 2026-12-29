@@ -7,6 +7,46 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Net;
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+using System.Text;
+public sealed class TailAgentProcess : IDisposable {
+  [DllImport("kernel32.dll")]
+  static extern SafeProcessHandle OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")]
+  static extern bool GetProcessTimes(SafeProcessHandle handle, out long start, out long exit, out long kernel, out long user);
+  [DllImport("psapi.dll", CharSet=CharSet.Unicode)]
+  static extern uint GetModuleFileNameEx(SafeProcessHandle handle, IntPtr module, StringBuilder path, int length);
+  [DllImport("psapi.dll")]
+  static extern bool EnumProcessModules(SafeProcessHandle handle, out IntPtr first, int bytes, out int needed);
+  [DllImport("kernel32.dll")]
+  static extern bool ProcessIdToSessionId(uint pid, out uint session);
+  [DllImport("kernel32.dll")]
+  static extern uint WaitForSingleObject(SafeProcessHandle handle, uint timeout);
+  readonly SafeProcessHandle handle;
+  public readonly long Started;
+  public readonly string Executable;
+  public readonly uint Session;
+  public bool Alive { get { return WaitForSingleObject(handle, 0) == 258; } }
+  public void Dispose() { handle.Dispose(); }
+  // Avoid .NET Framework process table walks for GetProcessById and SessionId.
+  public TailAgentProcess(uint pid) {
+    handle = OpenProcess(0x100410, false, pid); // SYNCHRONIZE | QUERY_INFORMATION | VM_READ
+    try {
+      long exit, kernel, user;
+      var path = new StringBuilder(32768);
+      // Match MainModule and CIM even when Node was launched through an NVM junction.
+      IntPtr first;
+      int needed;
+      if (handle.IsInvalid || !EnumProcessModules(handle, out first, IntPtr.Size, out needed) ||
+          needed < IntPtr.Size || first == IntPtr.Zero) throw new InvalidOperationException();
+      var length = GetModuleFileNameEx(handle, first, path, path.Capacity);
+      if (length == 0 || length >= path.Capacity ||
+          !GetProcessTimes(handle, out Started, out exit, out kernel, out user) ||
+          !ProcessIdToSessionId(pid, out Session) || !Alive) throw new InvalidOperationException();
+      Executable = path.ToString();
+    } catch { Dispose(); throw; }
+  }
+}
 public static class TailAgentEndpoints {
   [DllImport("iphlpapi.dll")]
   private static extern uint GetExtendedTcpTable(IntPtr table, ref int bytes, bool sort, int family, int kind, uint reserved);
@@ -34,6 +74,7 @@ public static class TailAgentEndpoints {
   }
 }
 '@
+$workerSession = [Diagnostics.Process]::GetCurrentProcess().SessionId
 `;
 const script = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -47,14 +88,13 @@ function Get-Target {
   return $peer
 }
 $target = Get-Target
-$process = [Diagnostics.Process]::GetProcessById($target)
+$process = [TailAgentProcess]::new($target)
 try {
   # Hold the process handle across both endpoint checks and the CIM lookup.
-  $null = $process.Handle
-  $started = [string]$process.StartTime.ToUniversalTime().ToFileTimeUtc()
-  $exe = $process.MainModule.FileName
-  $session = $process.SessionId
-  if (!$exe -or $session -ne [Diagnostics.Process]::GetCurrentProcess().SessionId) { throw 'session' }
+  $started = [string]$process.Started
+  $exe = $process.Executable
+  $session = $process.Session
+  if (!$exe -or $session -ne $workerSession) { throw 'session' }
   # Cache only the SID check for the same process lifetime. The live socket,
   # creation time, session and image path are sampled on every connection.
   $key = "$target/$started/$session/$exe"
@@ -66,12 +106,12 @@ try {
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     if ($owner.ReturnValue -ne 0 -or !$sid -or $owner.Sid -ne $sid -or
         $row.SessionId -ne $session -or $row.ExecutablePath -ne $exe -or !$row.CreationDate) { throw 'identity' }
-    $delta = $process.StartTime.ToUniversalTime().Ticks - $row.CreationDate.ToUniversalTime().Ticks
+    $delta = $process.Started - $row.CreationDate.ToUniversalTime().ToFileTimeUtc()
     if ($delta -lt 0 -or $delta -ge 10) { throw 'generation' }
     if ($verified.Count -ge 32) { $verified.Clear() }
     $verified[$key] = $true
   }
-  if ((Get-Target) -ne $target -or $process.HasExited) { throw 'changed' }
+  if ((Get-Target) -ne $target -or !$process.Alive) { throw 'changed' }
   [pscustomobject]@{
     pid = $target
     started = $started
