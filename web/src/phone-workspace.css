@@ -494,6 +494,8 @@
 @media (width <= 700px) {
   .shared-chat .phone-message .markdown { font-size: 15px; }
   .shared-chat .phone-turn > .phone-message { margin-block: 14px; }
+  .shared-chat .phone-turn > .phone-message--answer:has(+ .shared-steps) { margin-bottom: 0; }
+  .shared-chat .phone-turn > .phone-message--answer + .shared-steps { margin-top: 0; }
   .shared-chat .phone-message--user.phone-message { margin-bottom: 24px; }
   :root .shared-chat .phone-message--user .phone-user-bubble {
     max-width: 90%;

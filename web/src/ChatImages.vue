@@ -51,6 +51,20 @@ watch(sources, list => {
 .chat-pictures { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; margin-top: 8px; max-width: 100%; }
 .chat-thumbnail { display: block; width: fit-content; max-width: 100%; border: 1px solid var(--line); padding: 0; border-radius: 12px; overflow: hidden; background: #f5f6f2; cursor: zoom-in; }
 .chat-thumbnail img { display: block; max-width: 100%; height: auto; }
+:is(.phone-message--user, .user-message) .chat-pictures {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+:is(.phone-message--user, .user-message) .chat-thumbnail {
+  width: 72px;
+  height: 72px;
+}
+:is(.phone-message--user, .user-message) .chat-thumbnail img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
 .image-error { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .picture-preview { width: 100%; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); color: white; background: #111715; }
 .picture-preview[open] { display: flex; flex-direction: column; }
