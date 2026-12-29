@@ -24,6 +24,7 @@ const runId=randomUUID()
 const project = {key:'p'.repeat(43),name:'测试项目',parent:'工作区'}
 let available = false
 let submissions = 0
+const fullList = Promise.withResolvers()
 try {
   const page = await browser.newPage({...devices['iPhone 13']})
   page.setDefaultTimeout(10000)
@@ -57,6 +58,11 @@ try {
           return await route.fulfill({json:{cleared:true}})
         }
         if(target==='/threads/'+id){
+          if(req.postDataJSON().action==='rename'){
+            assert.equal(req.postDataJSON().name,'原生新标题')
+            threads[0].title='原生新标题'
+            return await route.fulfill({json:{state:'confirmed',name:threads[0].title}})
+          }
           assert.equal(edit,undefined)
           edit=req.postDataJSON()
           assert.equal(edit.action,'edit')
@@ -69,11 +75,19 @@ try {
         assert.equal(target,'/threads')
         assert.equal(req.postDataJSON().projectKey,project.key)
         assert.equal(req.postDataJSON().text,'创建测试会话')
-        assert.equal(req.postDataJSON().model,undefined)
+        assert.equal(req.postDataJSON().model,'mock-model')
+        assert.equal(req.postDataJSON().effort,'high')
+        assert.equal(req.postDataJSON().access,'danger-full-access')
+        assert.equal(req.postDataJSON().approval,'on-request')
+        assert.equal(req.postDataJSON().confirmFull,true)
         submissions++
         const threadId = randomUUID()
         threads.unshift({id:threadId,title:'新会话',updatedAt:Date.now()/1000})
         return await route.fulfill({json:{state:'accepted',threadId}})
+      }
+      if(target==='/threads'){
+        if(url.searchParams.get('fast')==='1')return await route.fulfill({json:{threads:[{...threads[0],title:'首屏预览'}]}})
+        await fullList.promise
       }
       const row = threads.find(t=>target==='/threads/'+t.id)
       if(row?.id===id && running)return await route.fulfill({json:{
@@ -89,7 +103,7 @@ try {
           steps:[{after:'p',kind:'command',state:'done',count:2}],
           items:[{id:'user',kind:'user',text:edit?.text??'原始问题',clientId:edit?.clientId},{id:'p',kind:'progress',text:'正在修正共享状态显示'},{id:'answer',kind:'answer',text:row.title+'的答复'}]}],
         activeId:null,requests:[],settings:{},macVerificationSupported:true
-      } : {'/threads':{threads},'/account':{limits:[]},'/models':{models:[]},'/projects':{projects:[project]}}[target]
+      } : {'/threads':{threads},'/account':{limits:[]},'/models':{models:[{id:'mock-model',displayName:'测试模型',efforts:['low','high']}]},'/projects':{projects:[project]}}[target]
       assert.ok(json,target)
       await route.fulfill({json})
     } catch (error) {
@@ -100,9 +114,13 @@ try {
   await page.addInitScript(() => {
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.mockCopy=text}}})
   })
+  await page.addInitScript(key=>localStorage.setItem(key,JSON.stringify({alias:'本地旧名称'})),
+    ['mobidesk','phone',host,session.scope,'display',id].join(':'))
   await page.goto(origin)
   await page.getByText(windows ? '正在等待 Codex 连接。' : '等待桌面任务结束').waitFor()
   available = true
+  await page.getByText('首屏预览',{exact:true}).first().waitFor()
+  fullList.resolve()
   const batch=page.getByRole('button',{name:'全部已读（2）'})
   page.once('dialog',d=>d.dismiss())
   await batch.click()
@@ -133,6 +151,17 @@ try {
   running=false
   await page.getByText('桌面任务的答复').waitFor()
   await page.getByText('原始问题').waitFor()
+  await page.getByRole('button',{name:'重命名会话'}).click()
+  const rename=page.locator('dialog[open] input')
+  assert.equal(await rename.inputValue(),'桌面任务')
+  await rename.fill('原生新标题')
+  await page.getByRole('button',{name:'保存',exact:true}).click()
+  await page.locator('.phone-header h1').filter({hasText:'原生新标题'}).waitFor()
+  assert.equal(threads[0].title,'原生新标题')
+  const draft=page.getByLabel('会话草稿',{exact:true})
+  await draft.fill('等待设置的草稿')
+  assert.equal(await draft.inputValue(),'等待设置的草稿')
+  await draft.fill('')
   assert.equal(await page.locator('.shared-step,.phone-message--progress,.phone-finished,.phone-activity').count(),0)
   assert.equal(await page.getByText(/主控|接管|交还|待验收|完成后验收|将此会话交给桌面|Mac 验证模板/).count(),0)
   assert.equal(await page.locator('.task-review').count(),0)
@@ -165,11 +194,26 @@ try {
   await page.locator('.phone-menu').first().click()
   await page.locator('.phone-new-action').click()
   await page.getByLabel('新会话草稿').fill('创建测试会话')
+  const options=page.locator('.phone-composer .phone-tools').getByRole('button',{name:'会话设置'})
+  await options.click()
+  await page.getByRole('button',{name:'模型',exact:true}).click()
+  await page.getByRole('button',{name:'测试模型'}).click()
+  await page.getByRole('button',{name:/思考强度/}).click()
+  await page.locator('.picker-option').last().click()
+  await page.getByLabel('执行权限',{exact:true}).selectOption('danger-full-access')
+  await page.getByLabel('审批策略',{exact:true}).selectOption('on-request')
+  await page.getByRole('button',{name:'完成',exact:true}).click()
+  assert.equal(await page.getByLabel('创建并发送').isDisabled(),true)
+  await options.click()
+  await page.getByRole('checkbox',{name:/完全访问/}).check()
+  await page.getByRole('button',{name:'完成',exact:true}).click()
+  assert.equal(await page.getByLabel('新会话草稿').inputValue(),'创建测试会话')
   await page.getByLabel('创建并发送').click()
   await page.getByText('新会话的答复').waitFor()
   assert.equal(submissions,1)
   console.log(host+' workspace smoke passed')
 } finally {
+  fullList.resolve()
   await browser.close()
   if (errors.length) throw errors[0]
 }
