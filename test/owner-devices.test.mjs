@@ -403,6 +403,8 @@ test('two relays: independent control, model, actions, live events and revocatio
   assert.equal((await via(path,{action:'send'},{'X-Owner-Generation':'old'})).code,409)
   const actions=['settings','send','steer','interrupt','answer','pin','review']
   for(const action of actions)assert.equal((await via(path,{action})).code,200)
+  assert.equal((await via(path,{action:'settings',access:'workspace-write',version:'test'})).code,403)
+  assert.equal((await via(path,{action:'settings',approval:'never',version:'test'})).code,403)
   assert.deepEqual(mac.actions.map(a=>a.action),actions)
   assert.deepEqual(win.actions,[])
   mac.hold=true

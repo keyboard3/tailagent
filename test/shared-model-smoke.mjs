@@ -16,7 +16,7 @@ const other = randomUUID(), missing = randomUUID()
 const models = ['first','second'].map(id=>({id,displayName:id,efforts:['low','high']}))
 const errors = [], writes = []
 let running = true
-let settings = {version:'v1',model:'first',reasoningEffort:'low'}
+let settings = {version:'v1',model:'first',reasoningEffort:'low',access:'workspace-write',approval:'on-request'}
 try {
   const page = await browser.newPage({...devices['iPhone 13'],serviceWorkers:'block'})
   page.setDefaultTimeout(15000)
@@ -37,6 +37,7 @@ try {
       const target = path.slice(prefix.length)
       if(target==='/status')return await route.fulfill({json:session})
       assert.equal(req.headers()['x-owner-generation'],session.generation)
+      if(target.endsWith('/live'))return route.fulfill({json:{items:[]}})
       if(req.method()==='POST'){
         assert.equal(target,thread)
         const body = req.postDataJSON()
@@ -44,8 +45,8 @@ try {
         assert.equal(running,false)
         if(body.action==='settings'){
           if(writes.length===1)return await route.fulfill({status:400,json:{message:'模拟设置失败'}})
-          settings = {version:'v2',model:body.model,reasoningEffort:body.effort}
-          return await route.fulfill({json:{version:settings.version,model:body.model,effort:body.effort}})
+          settings = {...settings,version:'v2',model:body.model,reasoningEffort:body.effort,access:body.access ?? settings.access}
+          return await route.fulfill({json:{...settings,effort:body.effort}})
         }
         assert.equal(body.action,'send')
         return await route.fulfill({json:{state:'accepted'}})
@@ -55,7 +56,7 @@ try {
       if(target==='/threads/'+other)return route.fulfill({json:{activeId:null,requests:[],settings,
         turns:[{id:randomUUID(),status:'completed',items:[{id:'back',kind:'answer',text:'[回到任务](https://chatgpt.com/c/'+id+')'}]}]}})
       const json = target===thread ? {
-        activeId:running?turnId:null,requests:[],settings:running?{...settings,version:undefined}:settings,
+        activeId:running?turnId:null,requests:[],settings:running&&!windows?{...settings,version:undefined}:settings,
         turns:[{id:turnId,status:running?'inProgress':'completed',finalId:'answer',
           items:[{id:'question',kind:'user',text:'当前任务'},{id:'links',kind:'answer',text:'[站内会话](https://chatgpt.com/c/'+other+') [网页会话](https://chatgpt.com/c/'+missing+')'},...(!running?[{id:'answer',kind:'answer',text:'本轮结束'}]:[])]}]
       } : {'/threads':{threads:[{id,title:'模型测试',updatedAt:Date.now()/1000}]},
@@ -83,7 +84,12 @@ try {
   await page.getByRole('button',{name:'second',exact:true}).click()
   await page.locator('.effort-trigger').click()
   await page.locator('.picker-option').last().click()
-  await page.getByText('取消预选').waitFor()
+  await page.getByRole('button',{name:'取消预选',exact:true}).waitFor()
+  if(windows){
+    await page.locator('.access-choice').click()
+    await page.locator('.mode-panel[open] select').first().selectOption('read-only')
+    await page.getByRole('button',{name:'预选下轮设置'}).click()
+  }
   assert.deepEqual(writes,[])
   running = false
   await page.getByText('本轮结束',{exact:true}).waitFor()
@@ -92,7 +98,8 @@ try {
   await send.click()
   await page.getByText(/草稿已保留/).waitFor()
   assert.equal(await draft.inputValue(),'下一轮草稿')
-  const expected = {action:'settings',model:'second',effort:'high',version:'v1',expectedTurnId:turnId}
+  const expected = {action:'settings',model:'second',effort:'high',version:'v1',expectedTurnId:turnId,
+    ...(windows?{access:'read-only',confirmFull:false}:{})}
   assert.deepEqual(writes,[expected])
   const sent = page.waitForResponse(response=>response.request().method()==='POST' &&
     response.request().postDataJSON().action==='send')

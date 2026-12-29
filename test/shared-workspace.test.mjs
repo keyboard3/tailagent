@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createSharedWorkspace, hasPendingShared } from '../src/shared-workspace.mjs';
+import { createGateway } from '../src/gateway.mjs';
 
 async function fixture(t, platform) {
   const records = await mkdtemp(join(tmpdir(), 'shared-workspace-'));
@@ -105,6 +106,92 @@ test('shared reads check account and connection on both sides of a snapshot', as
   account.userId = 'user';
   shared.epoch = randomUUID();
   await assert.rejects(call('/threads'), { statusCode: 409 });
+});
+
+test('shared settings reuse the scoped catalog, read turn metadata and return confirmed settings', async t => {
+  const { records, id, turnId, account } = await fixture(t);
+  const thread = { id, ephemeral: false, source: 'vscode', status: { type: 'idle' }, canAcceptDirectInput: true };
+  const settings = {
+    model: 'old', effort: 'low', sandboxPolicy: { type: 'readOnly' }, approvalPolicy: 'on-request'
+  };
+  const page = data => ({ data, nextCursor: null });
+  const calls = [];
+  const count = method => calls.filter(call => call.method === method).length;
+  let guardChecks = 0, allowGuard = () => true, failCatalog = false;
+  const gateway = createGateway({
+    transport: {
+      async request(method, params) {
+        calls.push({ method, params });
+        switch (method) {
+          case 'model/list':
+            if (failCatalog) throw Error('offline');
+            return page([{ model: account.accountId, displayName: 'Model', hidden: false,
+              supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }]);
+          case 'thread/list': return page([thread]);
+          case 'thread/turns/list': return page([{ id: turnId, status: 'completed', items: [] }]);
+          case 'thread/read': return { thread };
+          case 'thread/queue/list': return page([]);
+          case 'thread/resume': return { thread, ...settings };
+          case 'thread/settings/update':
+            for (const key of Object.keys(settings)) if (params[key] !== undefined) settings[key] = params[key];
+            return {};
+          default: assert.fail(method);
+        }
+      },
+      close() {}
+    },
+    sharedAvailable: async () => true,
+    sharedGuard: async () => ({ ok: await allowGuard(++guardChecks) }),
+    identity: async () => account
+  });
+  t.after(() => gateway.close());
+  const request = createSharedWorkspace({ gateway, records });
+  const status = () => request('/status', undefined, { method: 'GET' });
+  const { generation } = await status();
+  const getModels = generation => request('/models', undefined, { method: 'GET', generation });
+  const apply = body => request('/threads/' + id, { action: 'settings', expectedTurnId: turnId, ...body },
+    { method: 'POST', generation });
+  const { current } = await gateway.shared.action(id, { action: 'settings', turnId }, undefined, generation);
+  guardChecks = 0;
+  await Promise.all([getModels(generation), getModels(generation)]);
+  const start = calls.length;
+  const changed = await apply({ model: 'account', effort: 'high', access: 'workspace-write', version: current.version });
+  assert.deepEqual(changed, {
+    model: 'account', effort: 'high', access: 'workspace-write', approval: 'on-request', version: changed.version
+  });
+  assert.notEqual(changed.version, current.version);
+  assert.equal(guardChecks, 2);
+  assert.equal(count('model/list'), 1);
+  const checks = calls.slice(start).filter(call => call.method === 'thread/turns/list');
+  assert.deepEqual(checks.map(({ params }) => [params.limit, params.itemsView]), [[1, 'notLoaded'], [1, 'notLoaded']]);
+  assert.equal(calls.slice(start).filter(call => call.method === 'thread/resume' && call.params.excludeTurns === true).length, 2);
+  await assert.rejects(apply({ approval: 'never', version: current.version }), { statusCode: 409 });
+  const guardBlocked = Promise.withResolvers();
+  const guardReady = Promise.withResolvers();
+  allowGuard = check => {
+    if (check === 1) return true;
+    guardReady.resolve();
+    return guardBlocked.promise;
+  };
+  guardChecks = 0;
+  const pending = assert.rejects(apply({ approval: 'never', version: changed.version }), { statusCode: 409 });
+  await guardReady.promise;
+  try {
+    await assert.rejects(apply({ approval: 'untrusted', version: changed.version }), { statusCode: 409 });
+  } finally {
+    guardBlocked.resolve(false);
+  }
+  await pending;
+  assert.equal(count('thread/settings/update'), 1);
+
+  account.accountId = 'new-account';
+  const newGeneration = (await status()).generation;
+  await assert.rejects(getModels(generation), { statusCode: 409 });
+  failCatalog = true;
+  await assert.rejects(getModels(newGeneration), { statusCode: 503 });
+  failCatalog = false;
+  assert.equal((await getModels(newGeneration)).models[0].id, 'new-account');
+  assert.equal(count('model/list'), 3);
 });
 
 test('shared submission passes only explicit shared action and never retries unknown results', async t => {

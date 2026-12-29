@@ -11,7 +11,7 @@ const origin = 'https://mac.example.ts.net:10443'
 const errors = []
 async function exercise(touch) {
   const turn = { id: randomUUID(), status: 'inProgress', items: [] }
-  const settings = { model: 'a', reasoningEffort: 'medium', version: 'v1' }
+  const settings = { model: 'a', reasoningEffort: 'medium', version: 'v1', access:'workspace-write', approval:'on-request' }
   const models = ['a','b'].map(id => ({ id, displayName: id.toUpperCase(), efforts: ['medium','high'] }))
   const page = await browser.newPage(touch ? { ...devices['iPhone 15 Pro'], viewport: { width: 402, height: 874 } } : { viewport: { width: 1280, height: 820 } })
   page.setDefaultTimeout(6000)
@@ -32,9 +32,9 @@ async function exercise(touch) {
     if (!path.startsWith('/api/')) return route.fulfill(await assets(path))
     if (req.method() === 'POST') {
       writes.push([path, req.postDataJSON()])
-      const { model, effort } = req.postDataJSON()
-      Object.assign(settings, { model, reasoningEffort: effort, version: 'v' + (writes.length + 1) })
-      return respond({ state: 'confirmed' })
+      const { model = settings.model, effort = settings.reasoningEffort, access = settings.access, approval = settings.approval } = req.postDataJSON()
+      Object.assign(settings, { model, reasoningEffort: effort, access, approval, version: 'v' + (writes.length + 1) })
+      return respond({ model, effort, access, approval, version: settings.version })
     }
     if (path === '/api/owner/status') return respond({ sharedWorkspace: true, host: 'Mac', mode: 'desktop', trusted: true, generation: 'g'.repeat(43) })
     if (path === '/api/owner/devices') return respond({ autoShared: true, devices: [] })
@@ -203,6 +203,13 @@ async function exercise(touch) {
   await button('返回变更列表').click()
   await files.first().waitFor()
   await tree.click()
+  await button('工作区写入').click()
+  const permissions = page.getByRole('dialog',{name:'执行权限与审批'})
+  await permissions.locator('select').first().selectOption('danger-full-access')
+  assert.ok(await button('预选下轮设置').isDisabled())
+  await permissions.getByRole('checkbox').check()
+  await button('预选下轮设置').click()
+  await button('取消预选').click()
   await select('模型，A', 'B')
   await select('思考强度，中思考', '高思考')
   await button('取消预选').click()
@@ -221,6 +228,12 @@ async function exercise(touch) {
   await button('模型，A').waitFor()
   assert.deepEqual(writes.map(([, body]) => body), [['b','medium'],['b','high'],['b','medium'],['a','medium']].map(([model, effort], i) =>
     ({ action: 'settings', expectedTurnId: turn.id, model, effort, version: 'v' + (i + 1) })))
+  await button('工作区写入').click()
+  await permissions.locator('select').first().selectOption('read-only')
+  await permissions.locator('select').last().selectOption('untrusted')
+  await permissions.getByRole('button',{name:'保存'}).click()
+  await button('只读').waitFor()
+  assert.deepEqual(writes.at(-1)[1],{action:'settings',expectedTurnId:turn.id,version:'v5',access:'read-only',confirmFull:false,approval:'untrusted'})
   assert.deepEqual(errors, [])
 }
 try {

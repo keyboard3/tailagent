@@ -12,7 +12,7 @@ import OwnerAttachments from './OwnerAttachments.vue'
 import { useOwnerAttachments } from './useOwnerAttachments'
 import { composerKeys } from './composer'
 import QuickSwitch from './QuickSwitch.vue'
-import { activate } from './recent'
+import { activate, takeVisitTarget, visit } from './recent'
 import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import { type External, names, localGet, localSet } from './platform'
 import MessageBody from './MessageBody.vue'
@@ -448,7 +448,10 @@ function closePanel(){
   panel.value=undefined
   queueRead()
 }
-async function enter(id?:string,keepDrawer=false,rechecking=false,projectKey?:string){
+function enterOpened(id?: string, projectKey?: string) {
+  return enter(id, false, false, projectKey, true)
+}
+async function enter(id?:string,keepDrawer=false,rechecking=false,projectKey?:string,opened=false){
   if(unavailable.value||(projectKey&&!canChooseProject.value))return
   remember()
   const n=++serial
@@ -466,6 +469,7 @@ async function enter(id?:string,keepDrawer=false,rechecking=false,projectKey?:st
       pendingStop.value=''
     }
     accept(view)
+    if (opened) visit(props.name, view.id, view.title)
     syncing.value=''
     failures=0
     localSet(prefix+'last',view.id)
@@ -557,8 +561,10 @@ async function connect(next=false,quiet=false,initial=false){
   }
   if(startNew&&!gone&&epoch.value&&!unavailable.value){
     startNew=false
-    await enter()
-  }else if(restoreId&&!gone)await enter(restoreId,keepDrawer)
+    await enterOpened()
+  }else if(restoreId&&!gone){
+    await enter(restoreId,keepDrawer,false,undefined,takeVisitTarget(props.name,props.scope,restoreId))
+  }
 }
 async function act(action:'send'|'cancel'){
   const view=current.value
@@ -668,10 +674,10 @@ onBeforeUnmount(()=>{
       <div v-else class="external-bar"><PlatformMenu :disabled="acting" />
         <button v-if="small && current" type="button" aria-label="返回会话" @click="back"><X :size="19"/></button>
       </div>
-      <CombinedThreads v-if="combined" :scope="scope" :selected="current?.id" :disabled="acting||connecting" @open="r=>enter(r.id)" />
+      <CombinedThreads v-if="combined" :scope="scope" :selected="current?.id" :disabled="acting||connecting" @open="r=>enterOpened(r.id)" />
       <template v-else>
       <div class="ext-actions">
-        <button class="ext-new" :disabled="unavailable" @click="enter()"><SquarePen :size="17"/>新建会话</button>
+        <button class="ext-new" :disabled="unavailable" @click="enterOpened()"><SquarePen :size="17"/>新建会话</button>
         <button v-if="canChooseProject" class="ext-new" :disabled="unavailable" aria-haspopup="dialog"
           @click="panel='projects'"><Folder :size="17"/>选择项目</button>
       </div>
@@ -693,7 +699,7 @@ onBeforeUnmount(()=>{
             <small v-if="group.suffix">{{ group.suffix }}</small><small>{{ group.rows.length+group.hidden }}</small>
           </button>
           <button v-for="row in group.rows" :key="row.id" :aria-current="current?.id===row.id?'true':undefined"
-            :disabled="unavailable" class="ext-row" @click="enter(row.id)">
+            :disabled="unavailable" class="ext-row" @click="enterOpened(row.id)">
             <strong :title="row.title">
               <LoaderCircle v-if="row.running" class="spinning" :size="15" aria-hidden="true"/>
               <span v-else-if="row.unreadReply" class="unread-dot" role="img" aria-label="未读回复"></span>
@@ -713,8 +719,8 @@ onBeforeUnmount(()=>{
       </nav>
       </template>
       <div class="external-bar">
-        <QuickSwitch v-if="!small || drawer" :items="orderedRows" :current="current?.id||''" :storage="prefix+'quick'"
-          :ready="!!epoch" :disabled="acting" @select="enter" />
+        <QuickSwitch v-if="!small || drawer" :items="orderedRows" :current="current?.id||''"
+          :ready="!!epoch" :disabled="acting" @select="enterOpened" />
         <button v-if="epoch" class="ext-disconnect" :disabled="unavailable || (!desktop&&list.some(row=>row.running))" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
       </div>
       <button v-if="epoch" class="ext-account" aria-haspopup="dialog" :disabled="unavailable"
@@ -722,7 +728,7 @@ onBeforeUnmount(()=>{
     </aside>
     <PlatformPanels v-if="epoch" :key="epoch" :panel="panel" :platform="names[name]" :source="source"
       :account="capabilities?.account" :session="current" :disabled="unavailable" :request="projectRequest"
-      @close="closePanel" @start="key=>enter(undefined,false,false,key)" />
+      @close="closePanel" @start="key=>enterOpened(undefined,key)" />
     <main v-show="openingInitial || !small || !drawer" class="external-main" :aria-label="names[name]">
       <header ref="header" :inert="immersive" class="external-bar">
         <button v-if="small" :disabled="openingInitial" aria-label="会话列表" @click="openList"><Menu :size="20"/></button>
@@ -791,8 +797,8 @@ onBeforeUnmount(()=>{
             <textarea ref="textarea" :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
               :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="1" maxlength="60000"></textarea>
             <div class="ext-input-tools">
-              <QuickSwitch v-if="small && !drawer" :items="orderedRows" :current="current.id" :storage="prefix+'quick'"
-                :ready="!!epoch" :disabled="unavailable" @select="enter" />
+              <QuickSwitch v-if="small && !drawer" :items="orderedRows" :current="current.id"
+                :ready="!!epoch" :disabled="unavailable" @select="enterOpened" />
               <span v-if="small" class="model-summary"><span>{{ model || source }}</span></span>
               <button v-if="current.running&&current.runId" class="send-button" type="button" :disabled="unavailable||!!pendingStop||!!error||!!syncing||!!pendingCheck"
                 :aria-label="pendingStop?'正在停止':'停止当前轮次'" @click="act('cancel')">

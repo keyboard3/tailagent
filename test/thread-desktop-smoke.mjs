@@ -24,6 +24,9 @@ async function scene(mode) {
     turns: [{ id: 'before', status: 'completed', items: [{ id: 'answer', kind: 'answer', text: '上一轮回复' }] }]
   }
   const path = '/api/owner/threads/' + thread.id
+  if(mode==='permissions') Object.assign(detail.settings,{
+    canChangeAccess:true,access:'workspace-write',approval:'on-request',version:'owner-1'
+  })
   if(mode==='existing')detail.desktop={phase:'desktop',canSend:true,message:'桌面可接收文字'}
   if(mode==='steer'){
     detail.activeId='before'
@@ -87,6 +90,11 @@ async function scene(mode) {
           return await reply({ state:'confirmed', name:body.name })
         }
         posts.push(body)
+        if(mode==='permissions'){
+          assert.deepEqual(body,{action:'settings',expectedTurnId:'before',version:'owner-1',access:'read-only',confirmFull:false})
+          Object.assign(detail.settings,{access:'read-only',version:'owner-2'})
+          return await reply({state:'confirmed',settings:detail.settings})
+        }
         if(['existing','web','steer'].includes(mode)){
           if(posts.length===1)return await route.fulfill({status:409,json:{state:'rejected',message:'写入权已变化，未发送。'}})
           return await route.fulfill({status:409,json:{message:'未能确认提交结果。'}})
@@ -172,6 +180,23 @@ async function scene(mode) {
     const handoff = page.locator('.phone-handoff')
     const draft = page.getByLabel('会话草稿')
     const sync = () => page.getByLabel('重新同步会话').click()
+    if(mode==='permissions'){
+      await draft.fill('保留草稿')
+      await page.getByRole('button',{name:'工作区写入'}).click()
+      const dialog=page.getByRole('dialog',{name:'执行权限与审批'})
+      await dialog.locator('select').first().selectOption('read-only')
+      await dialog.getByRole('button',{name:'保存'}).click()
+      await page.getByRole('button',{name:'只读'}).waitFor()
+      assert.equal(await draft.inputValue(),'保留草稿')
+      assert.equal(posts.length,1)
+      for(const width of [390,320]){
+        await page.setViewportSize({width,height:820})
+        const rect=await send.boundingBox()
+        assert.ok(rect && rect.x+rect.width<=width)
+        assert.ok(await model.evaluate(el=>el.clientWidth>32))
+      }
+      return
+    }
     if(mode==='tools'){
       const tools=page.locator('.phone-turn-tools')
       const summary=tools.locator('summary')
@@ -221,14 +246,16 @@ async function scene(mode) {
       const dialog=page.getByRole('dialog',{name:'重命名会话'})
       await dialog.locator('input').fill('处理中改名')
       await dialog.getByRole('button',{name:'保存'}).click()
+      await dialog.getByText('请等待会话空闲后再改名。').waitFor()
+      await dialog.getByRole('button',{name:'取消'}).click()
       await page.getByRole('button',{name:'复制会话为 Markdown'}).click()
       const preview=page.getByLabel('Markdown 预览')
       await preview.waitFor()
       assert.match(await preview.inputValue(),/早期问题[\s\S]*上一轮回复/)
       await page.getByRole('dialog').getByText('关闭').click()
       await page.getByRole('button',{name:'最近会话',exact:true}).click()
-      await page.getByRole('button',{name:'置顶：处理中改名',exact:true}).click()
-      await page.getByRole('button',{name:'取消置顶：处理中改名',exact:true}).first().waitFor()
+      await page.getByRole('button',{name:'置顶：'+thread.title,exact:true}).click()
+      await page.getByRole('button',{name:'取消置顶：'+thread.title,exact:true}).first().waitFor()
       await page.locator('.phone-new-action').tap()
       await page.getByLabel('新会话草稿').fill('测试草稿')
       await page.getByText('临时会话',{exact:true}).first().waitFor()
@@ -428,6 +455,6 @@ async function scene(mode) {
   }
 }
 try {
-  for (const mode of ['tools','project-plus','actions','cache','preview','handoff-delay','existing','web','steer','windows', 'mac', 'off']) await scene(mode)
+  for (const mode of ['permissions','tools','project-plus','actions','cache','preview','handoff-delay','existing','web','steer','windows', 'mac', 'off']) await scene(mode)
   console.log('PASS single-thread desktop handoff, queue, progress, reclaim and capability gates')
 } finally { await browser.close() }

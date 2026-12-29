@@ -427,6 +427,20 @@
 }
 
 .phone-model-options { display: contents; }
+.phone-composer > .phone-note { grid-column: 1 / -1; }
+.phone-model-options .access-choice {
+  display: inline-flex; flex: none; align-items: center; gap: 4px; white-space: nowrap;
+  min-height: 36px; padding: 0 5px; border: 0; border-radius: 9px;
+  font-size: 13px; color: var(--ink); background: transparent;
+}
+.access-choice:not(:disabled):hover { background: var(--control-hover); }
+.access-choice:disabled { color: var(--muted); }
+.phone-model-options .access-choice.elevated { color: light-dark(#9a410e, #ffb37e); }
+@media (width <= 400px) {
+  .phone-model-options .access-choice { font-size: 12px; padding-inline: 2px; }
+  .access-choice svg { display: none; }
+  .phone-model-options .effort-trigger { flex-shrink: 0; }
+}
 @media (width > 700px) {
   /* Attachments span the card. The action buttons share the textarea row. */
   .phone-workspace .phone-composer {

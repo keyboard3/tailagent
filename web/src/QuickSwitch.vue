@@ -2,16 +2,16 @@
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import AgentIcon from './AgentIcon.vue'
 import { platformKey, type Platform } from './platform'
-import { acrossDevices, visit, type RequestTarget } from './recent'
+import { acrossDevices, type RequestTarget } from './recent'
 import { deviceKey } from './devices'
 import { activityKey, type ActivityRow } from './activity'
 import { projectLabel } from './thread'
+import { orderShortcuts } from './quickOrder'
 import { CornerUpLeft, MessagesSquare, X } from 'lucide-vue-next'
 
 type Row = { id: string; title: string; project: string; updatedAt?: number; pinned?: boolean; running?: boolean; sharedPin?: boolean }
-type Visit = { id: string; at: number }
 const props = defineProps<{
-  current: string; items: Row[]; storage: string; previous?: string
+  current: string; items: Row[]
   ready: boolean; disabled?: boolean
   openRequest?: (target:RequestTarget)=>void
   openReview?: (id:string)=>void
@@ -26,8 +26,8 @@ const devices=inject(deviceKey)
 const platform = hub?.current.value || 'codex'
 const labels = { codex: 'Codex', hermes: 'Hermes', deepseek: 'DeepSeek' }
 const feed=inject(activityKey)
-type Choice = Row & { last: boolean; platform: Platform; device?:string;host?:string;session?:string;live?:ActivityRow }
-const local=ref<Choice[]>([])
+type Choice = Row & { visitedAt?: number; visitOrder?: number; last?: boolean; platform: Platform; device?:string;host?:string;session?:string;live?:ActivityRow }
+const visits=ref<ReturnType<typeof acrossDevices>>([])
 const all=ref(false)
 const query=ref('')
 const here=computed(()=>devices?.current.value?.id||'')
@@ -50,89 +50,39 @@ function status(r:ActivityRow){
 }
 const choices=computed(()=>{
   if(!opened.value)return []
-  const map=new Map(local.value.map(r=>[keyOf(r),r]))
-  const sorted=live.value.slice().sort((a,b)=>time(b.updatedAt)-time(a.updatedAt))
-  for(const row of sorted){
-    const choice={...row,live:row,last:false}
-    const key=keyOf(choice)
-    choice.last=!!map.get(key)?.last
-    map.set(key,choice)
+  const map=new Map<string,Choice>()
+  for(const row of live.value)map.set(keyOf(row),{...row,live:row})
+  for(const row of props.items){
+    if(!row.id||row.sharedPin||row.id===props.current)continue
+    const key=keyOf({...row,platform})
+    const existing=map.get(key)
+    map.set(key,existing?{...existing,pinned:row.pinned}:{...row,platform})
   }
-  // Map replacement keeps the insertion order of recent shortcuts. Rank
-  // the merged rows so a recent visit cannot outrank a pending request.
-  const priority=(r:Choice)=>r.live?.attention?2:r.live?.reviewPending===true?1:0
-  const rows=[...map.values()].sort((a,b)=>priority(b)-priority(a))
+  let first=true
+  for(const [visitOrder,visit] of visits.value.entries()){
+    const sameDevice=visit.device===undefined||visit.device===here.value
+    const sameWorkspace=sameDevice&&visit.platform===platform
+    if(sameWorkspace&&visit.id===props.current)continue
+    if(visit.device!==undefined&&!devices)continue
+    const shortcut={
+      id:visit.alias,session:visit.id,title:visit.title,project:'',platform:visit.platform,
+      device:visit.device,host:visit.host
+    }
+    const key=keyOf(shortcut)
+    const existing=map.get(key)
+    if(existing?.visitedAt!==undefined)continue
+    if(!existing&&(sameWorkspace||visit.device===undefined&&
+      (!hub||visit.platform!=='codex'&&!hub.installed.value.includes(visit.platform))))continue
+    map.set(key,{...(existing??shortcut),visitedAt:visit.at,visitOrder,last:first})
+    first=false
+  }
+  const rows=orderShortcuts([...map.values()].sort((a,b)=>time(b.updatedAt)-time(a.updatedAt)),all.value)
   if(all.value){
     const q=query.value.trim().toLowerCase()
     return rows.filter(r=>[r.title,r.host,labels[r.platform],r.project,r.live?.access,r.live&&status(r.live)].join(' ').toLowerCase().includes(q))
   }
-  const active=(r:Choice)=>r.live?!!progress(r.live):!!r.running
-  const recent=rows.filter(r=>!active(r))
-  // Keep a shortcut to each connected device/platform even without a prior visit.
-  const seen=new Set<string>()
-  const shortcuts=recent.filter((r,i)=>{
-    const key=(r.device??here.value)+':'+r.platform
-    const keep=i<4||!seen.has(key)
-    seen.add(key)
-    return keep
-  })
-  return [...rows.filter(active),...shortcuts]
+  return rows
 })
-watch(() => props.ready && props.items.find(row => !row.sharedPin && row.id === props.current),
-  (row, old) => { if (row && row.id !== (old && old.id)) visit(platform, row.id, row.title || '未命名会话') }, { immediate: true })
-const age = 7 * 24 * 3600_000
-let visits: Visit[] = []
-function read() {
-  const now = Date.now()
-  let saved: unknown = visits
-  if (props.storage) {
-    try { saved = JSON.parse(localStorage.getItem(props.storage) || '[]') } catch { /* session memory */ }
-  }
-  return Array.isArray(saved) ? saved.filter((v): v is Visit => v && typeof v.id === 'string' &&
-    v.id.length < 150 && Number.isFinite(v.at) && v.at <= now && now - v.at < age).slice(0, 32) : []
-}
-watch(() => props.storage, () => { visits = []; close() })
-watch(() => props.ready ? props.current : '', id => {
-  if (!id) return
-  visits = read()
-  if (visits[0]?.id === id) return
-  visits = [{ id, at: Date.now() }, ...visits].slice(0, 32)
-  if (props.storage) {
-    try { localStorage.setItem(props.storage, JSON.stringify(visits)) } catch { /* private browsing */ }
-  }
-}, { immediate: true })
-
-function shortlist() {
-  const available = new Map<string, Row>()
-  for (const row of props.items) {
-    if (row.id && row.id !== props.current && !row.sharedPin && !available.has(row.id)) available.set(row.id, row)
-  }
-  const counts = new Map<string, number>()
-  for (const visit of read()) {
-    if (available.has(visit.id)) counts.set(visit.id, (counts.get(visit.id) || 0) + 1)
-  }
-  const last = props.previous && available.has(props.previous) ? props.previous : counts.keys().next().value
-  const used = [...counts.keys()].sort((a,b) => counts.get(b)! - counts.get(a)!)
-  const others = [...available.values()].sort((a,b) => Number(!!b.running)-Number(!!a.running) ||
-    Number(!!b.pinned)-Number(!!a.pinned) || (b.updatedAt || 0)-(a.updatedAt || 0))
-  const ids = new Set([...(last ? [last] : []), ...used, ...others.map(r => r.id)])
-  const merged: Choice[] = []
-  for (const v of acrossDevices()) {
-    if (v.device!==undefined && devices) {
-      merged.push({id:v.alias,session:v.id,title:v.title,project:'',platform:v.platform,device:v.device,host:v.host,last:!merged.length})
-    } else if (v.platform === platform) {
-      const id = v.id
-      if (id && available.has(id)) {
-        merged.push({ ...available.get(id)!, platform, last: !merged.length })
-        ids.delete(id)
-      }
-    } else if (hub && (v.platform === 'codex' || hub.installed.value.includes(v.platform))) {
-      merged.push({ id: v.alias, session:v.id, title: v.title, project: '', platform: v.platform, last: !merged.length })
-    }
-  }
-  for (const id of ids) merged.push({ ...available.get(id)!, platform, last: !merged.length && id === last })
-  return merged.slice(0,4)
-}
 function position() {
   const el = dialog.value, button = trigger.value
   if (!el?.open || !button) return
@@ -158,7 +108,7 @@ function listeners(add: boolean) {
 }
 async function show() {
   if (props.disabled || opened.value) return
-  local.value = shortlist()
+  visits.value = acrossDevices(platform)
   all.value=false
   query.value=''
   feed?.focus(true)
@@ -208,7 +158,7 @@ function pick({id, platform: dest, device,live}: Choice) {
 }
 watch(() => props.current, close)
 watch([choices,()=>feed?.note.value],()=>{if(opened.value)void nextTick(position)})
-watch(()=>feed?.rows.value,()=>{if(opened.value)local.value=shortlist()})
+watch(()=>feed?.rows.value,()=>{if(opened.value)visits.value=acrossDevices(platform)})
 watch(() => props.disabled, disabled => { if (disabled) close() })
 onBeforeUnmount(close)
 </script>
@@ -224,7 +174,7 @@ onBeforeUnmount(close)
     <dialog ref="dialog" class="quick-panel" aria-label="常用会话" @click.self="outside" @cancel.prevent="close">
       <header><span>{{ feed?'会话与进度':'最近会话' }}</span>
         <span v-if="pending" class="waiting-total">待处理 {{ pending }}</span>
-        <button v-if="feed" class="quick-filter" type="button" @click="all=!all;query='';dialog?.scrollTo(0,0)">{{ all?'返回常用':'全部会话' }}</button>
+        <button class="quick-filter" type="button" @click="all=!all;query='';dialog?.scrollTo(0,0)">{{ all?'返回常用':'全部会话' }}</button>
         <button type="button" aria-label="关闭常用会话" @click="close"><X :size="16" /></button></header>
       <input v-if="all" v-model="query" type="search" placeholder="搜索设备、平台、项目或会话" aria-label="搜索全部会话" />
       <div v-if="feed?.note.value" class="quick-empty" role="status">{{feed.note.value}}</div>

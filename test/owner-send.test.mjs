@@ -39,7 +39,7 @@ async function fixture(t,{cold=false,lock,change,queue=false,malformed=false}={}
   if(loaded)s.loaded.add(id)
   t.after(()=>s.dispose())
   const send=()=>s.action(id,{action:'send',text:'fixture',clientId:randomUUID(),expectedTurnId:head})
-  return {send,calls,probes:()=>probes,prior,marker:join(dir,'pending-'+id),s,id,client}
+  return {send,calls,probes:()=>probes,prior,marker:join(dir,'pending-'+id),s,id,head,client}
 }
 
 test('transcript reads older turns once, in order, without writing or returning progress',async t=>{
@@ -86,4 +86,77 @@ test('outstanding receipts need exact full history proof before another send',as
     }
     assert.ok(f.calls.some(([m,p])=>m==='thread/turns/list'&&p.itemsView==='full'&&p.limit===12))
   }
+})
+
+test('active Web permissions are visible but only the idle direct writer can apply a confirmed change',async t=>{
+  const {s,id,head,client,calls}=await fixture(t)
+  const notify=threadSettings=>s.event('thread/settings/updated',{threadId:id,threadSettings})
+  let effective={sandboxPolicy:{type:'workspaceWrite'},approvalPolicy:'on-request'}
+  notify(effective)
+  const detail=()=>s.detail(id)
+  const initial=(await detail()).settings
+  assert.equal(initial.canChangeAccess,true)
+  const update=(data,allowed=true)=>s.action(id,{action:'settings',expectedTurnId:head,version:initial.version,
+    access:'danger-full-access',approval:'never',confirmFull:true,...data},null,null,null,allowed)
+  s.active.set(id,head)
+  assert.equal((await detail()).settings.version,initial.version)
+  assert.equal((await detail()).settings.canChangeAccess,true)
+  await assert.rejects(update({}))
+  s.event('turn/completed',{threadId:id,turn:{id:head,status:'completed',items:[]}})
+  await assert.rejects(update({confirmFull:false}))
+  await assert.rejects(update({version:'obsolete'}))
+  await assert.rejects(update({},false))
+
+  const request=client.request.bind(client)
+  let sendNotification=true
+  client.request=async (method,p)=>{
+    if(method==='thread/resume'){
+      calls.push([method,p])
+      return {thread:{id},...effective}
+    }
+    if(method!=='thread/settings/update')return request(method,p)
+    calls.push([method,p])
+    effective={sandboxPolicy:p.sandboxPolicy,approvalPolicy:p.approvalPolicy}
+    if(sendNotification)notify(effective)
+    return {}
+  }
+  const result=await update({})
+  assert.equal(result.state,'confirmed')
+  assert.equal(result.settings.access,'danger-full-access')
+  assert.equal(result.settings.approval,'never')
+  assert.notEqual(result.settings.version,initial.version)
+  assert.equal(s.fullAccess.has(id),true)
+  assert.equal(calls.filter(([method])=>method==='thread/settings/update').length,1)
+  assert.equal(calls.filter(([method])=>method==='thread/resume').length,0)
+  sendNotification=false
+  const downgrade=await update({version:result.settings.version,access:'workspace-write',approval:'on-request',confirmFull:false})
+  assert.equal(downgrade.settings.access,'workspace-write')
+  assert.equal(calls.filter(([method])=>method==='thread/resume').length,1)
+  assert.equal(s.fullAccess.has(id),false)
+})
+
+test('model-only settings use one idle snapshot and return the applied model and unchanged permission version',async t=>{
+  const {s,id,head,client,calls}=await fixture(t)
+  const request=client.request.bind(client)
+  const sandboxPolicy={type:'workspaceWrite'}
+  s.event('thread/settings/updated',{threadId:id,threadSettings:{sandboxPolicy,approvalPolicy:'on-request'}})
+  let model='old',effort='low'
+  client.request=async (method,p)=>{
+    if(method==='model/list')return {data:[{model:'new',supportedReasoningEfforts:[{reasoningEffort:'high'}]}]}
+    if(method==='thread/settings/update'){
+      assert.deepEqual(p,{threadId:id,model:'new',effort:'high',sandboxPolicy:undefined,approvalPolicy:undefined})
+      model=p.model
+      effort=p.effort
+      return {}
+    }
+    const result=await request(method,p)
+    if(method==='thread/read')Object.assign(result.thread,{model,reasoningEffort:effort})
+    return result
+  }
+  const initial=(await s.detail(id)).settings
+  calls.length=0
+  const result=await s.action(id,{action:'settings',expectedTurnId:head,model:'new',effort:'high',version:initial.version})
+  assert.deepEqual(result.settings,{...initial,model:'new',reasoningEffort:'high'})
+  assert.equal(calls.filter(([method])=>method==='thread/turns/list').length,1)
+  assert.ok(!calls.some(([method])=>method==='thread/resume'))
 })

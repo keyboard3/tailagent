@@ -28,6 +28,7 @@ const projectLimit = 100;
 const projectPageLimit = 5;
 const modelLimit = 100;
 const modelPageLimit = 5;
+const sharedModelTtlMs = 30_000;
 // codex-rs/state/src/lib.rs PINNED_THREAD_SECTION_ID
 const pinnedSection = '01984de2-8f74-7c91-a3b2-5c5e937cf318';
 const chatSources = ['vscode', 'cli'];
@@ -386,7 +387,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     timeoutMs: timeoutMs ?? 15000, sharedOnly: true, sharedEvents
   }));
   const controls = sharedAvailable && sharedGuard && sharedControls({
-    client: sharedTransport, identity, available: sharedAvailable, models: loadModels, events: sharedEvents, guard: sharedGuard,
+    client: sharedTransport, identity, available: sharedAvailable, models: readModels, events: sharedEvents, guard: sharedGuard,
     prepareInput,
     recent: async () => (await threadPage({ limit: 100, useStateDbOnly: true })).data.filter(isOrdinary)
   });
@@ -398,6 +399,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
   const historyWatches = new Set();
   const imageReads = new Map();
   let modelsRead;
+  let sharedModelsRead;
   let closed = false;
 
   async function query(method, params, channel = transport) {
@@ -429,6 +431,31 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       cursor = nextCursor;
     }
     throw failure(502, unavailable);
+  }
+
+  async function readModels(generation) {
+    if (generation) {
+      if (sharedModelsRead?.generation === generation && sharedModelsRead.expiresAt > performance.now()) {
+        return sharedModelsRead.reading;
+      }
+      const entry = { generation, expiresAt: Infinity, reading: loadModels() };
+      sharedModelsRead = entry;
+      try {
+        const result = await entry.reading;
+        entry.expiresAt = performance.now() + sharedModelTtlMs;
+        return result;
+      } catch (error) {
+        if (sharedModelsRead === entry) sharedModelsRead = undefined;
+        throw error;
+      }
+    }
+    if (modelsRead) return modelsRead;
+    modelsRead = loadModels();
+    try {
+      return await modelsRead;
+    } finally {
+      modelsRead = undefined;
+    }
   }
 
   let recencySupported = true;
@@ -842,9 +869,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
   }
 
   // Never translate a stale shared action into an independent queue submission.
-  async function sharedState(id, latest, read = readThread) {
-    if (!sharedGuard || !latest?.id || !(await sharedGuard(id)).ok) return null;
-    const thread = await read(id);
+  function directInputState(thread, latest) {
     if (!thread || thread.attachedToThreadId != null) return null;
     // Before resume the server reports null. A loaded thread must explicitly
     // accept input on the second check before turn/start can be dispatched.
@@ -854,9 +879,16 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     const idle = ['completed', 'failed', 'interrupted'].includes(latest.status) &&
       ['idle', 'notLoaded'].includes(thread.status?.type);
     if (!active && !idle) return null;
+    return { turnId: latest.id, active, unloaded };
+  }
+
+  async function sharedState(id, latest, read = readThread) {
+    if (!sharedGuard || !latest?.id || !(await sharedGuard(id)).ok) return null;
+    const state = directInputState(await read(id), latest);
+    if (!state) return null;
     const queue = await queuePage(id);
     if (queue.data.length || queue.nextCursor !== null) return null;
-    return { turnId: latest.id, active, unloaded };
+    return state;
   }
 
   async function checkShared(id, action, turnId, clientId) {
@@ -914,7 +946,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     }
   }
 
-  async function sharedAction(value, data, verify = async () => {}) {
+  async function sharedAction(value, data, verify = async () => {}, generation) {
     const id = threadId(value);
     if (sending.has(id)) throw failure(409, busy);
     if (data.action === 'pending' || data.action === 'answer') {
@@ -929,17 +961,26 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     if (!['settings','update'].includes(data.action)) throw failure(400, '无效共享操作。');
     sending.add(id);
     try {
-      const check = async () => {
-        await checkShared(id, 'start', data.turnId);
+      const check = async (loaded = false) => {
+        await readScope(id, false);
+        // Settings depend on the latest turn's identity and status, so the server can omit its items.
+        const [{ data: turns }, thread, queue, guardResult] = await Promise.all([
+          turnPage(id, null, 1, historyTransport, 'notLoaded'), readThread(id), queuePage(id), sharedGuard(id)
+        ]);
+        const state = turns[0] && directInputState(thread, turns[0]);
+        if (!state || state.turnId !== data.turnId || state.active || (loaded && state.unloaded) ||
+            queue.data.length || queue.nextCursor !== null || !guardResult.ok) {
+          throw failure(409, '共享连接或当前轮次已变化，请刷新会话后重试。');
+        }
         await verify();
       };
-      await check();
       if (data.action === 'settings') {
-        const current = await controls.subscribe(id, true);
         await check();
-        return { current, ...await loadModels() };
+        const current = await controls.subscribe(id, true);
+        await check(true);
+        return { current, ...await readModels(generation) };
       }
-      return await controls.update(id, data, check);
+      return await controls.update(id, data, check, generation);
     } finally {
       sending.delete(id);
     }
@@ -1159,8 +1200,9 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       get epoch() { return sharedEvents.epoch; },
       get pending() { return sharedEvents.pending; },
       options: controls.options,
-      async create(data, verify) {
-        const thread = await controls.create(data, verify);
+      projects: controls.projects,
+      async create(data, verify, generation) {
+        const thread = await controls.create(data, verify, generation);
         return { thread: sharedSummary({ ...thread, preview: thread.preview || data.text }) };
       },
       action: sharedAction
@@ -1168,15 +1210,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     recheckSubscriptions: Boolean(allowedPins),
     replies,
     tasks,
-    async models() {
-      if (modelsRead) return modelsRead;
-      modelsRead = loadModels();
-      try {
-        return await modelsRead;
-      } finally {
-        modelsRead = undefined;
-      }
-    },
+    models: readModels,
     async projects() {
       const { projects } = await loadProjects();
       return { projects: [...projects].map(([key, { name }]) => ({ key, name: name.slice(0, 240) })) };

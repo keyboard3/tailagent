@@ -19,7 +19,7 @@ const pathKey=value=>{
   return process.platform==='win32'?path.toLowerCase():path
 }
 
-export function ownerCreation({client,host,authorize,lookup,account,directory,models,loaded,active,ended,ambiguous,rowFor,reserveFirst,clearFirst,projectOptions,uploadStore,fullAccess,webAllowed,team,reviews,inspectCollaborationRevision=inspectRevision}){
+export function ownerCreation({client,host,authorize,lookup,account,directory,models,loaded,active,ended,ambiguous,rowFor,reserveFirst,clearFirst,projectOptions,uploadStore,fullAccess,recordPermissions,verificationThreads,webAllowed,team,reviews,inspectCollaborationRevision=inspectRevision}){
   const manager=projectManager({client,authorize,alone,canCreate,account,...projectOptions})
   let managing=false
   const root=join(directory,'creations',digest([account.userId,account.accountId,account.sessionId]))
@@ -75,6 +75,7 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
     try{return await readFile(join(root,key+'.'+step),'utf8')}
     catch(error){if(error.code==='ENOENT')return null;throw error}
   }
+  const isVerification=async id=>await read(id,'verification')==='1'
   async function creation(key){
     valid(typeof key==='string'&&uuid.test(key),'无效的首条消息编号。')
     await authorize()
@@ -167,6 +168,11 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       creating.add(id)
       loaded.add(id)
       if(full)fullAccess.add(id)
+      if(verificationTask){
+        verificationThreads?.add(id)
+        await write(id,'verification','1')
+      }
+      recordPermissions?.(id,startedThread)
       await write(key,'thread',id)
       stage?.('start')
       async function checkWriter(){
@@ -229,6 +235,6 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       if(id)creating.delete(id)
     }
   }
-  return {create,creation,projects,verification,creating,manageProject,isScratch:manager.isScratch,
+  return {create,creation,projects,verification,isVerification,creating,manageProject,isScratch:manager.isScratch,
     verificationReceipt:key=>verificationKeys.has(key)?creation(key):undefined}
 }

@@ -1,7 +1,7 @@
 import {setThreadName,threadName} from './thread-name.mjs'
 import {randomUUID,createHash,randomBytes,createHmac} from 'node:crypto'
 import {createCollaboration,macTools} from './collaboration.mjs'
-import {macResult} from './mac-report.mjs'
+import {macResult,verificationPrompt} from './mac-report.mjs'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {mkdir,readFile,writeFile,unlink} from 'node:fs/promises'
@@ -25,6 +25,7 @@ import {createUploadStore} from './uploads.mjs'
 import {readLocalImage} from './local-image.mjs'
 import {imageType} from './images.mjs'
 import {ownerItems,prepareInput,validateOwnerFiles} from './owner-attachments.mjs'
+import {settingView,validateOptions} from './shared-controls.mjs'
 
 export const uuid=/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
 export function problem(message,status=409){return Object.assign(new Error(message),{publicMessage:message,statusCode:status})}
@@ -32,6 +33,7 @@ const requireOk=(condition,msg)=>{if(!condition) throw problem(msg)}
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 const same=(a,b)=>a.userId===b.userId && a.accountId===b.accountId && a.sessionId===b.sessionId
 const done=new Set(['completed','interrupted','failed'])
+export const changesPermissions=data=>['access','approval','confirmFull'].some(key=>Object.hasOwn(data,key))
 export function accountKey(account) {
   return createHash('sha256').update(JSON.stringify([account.userId,account.accountId,account.sessionId])).digest('base64url')
 }
@@ -64,6 +66,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
   directory=localPath('owner-submissions'),legacy=localPath('submissions')}){
   const active=new OwnerTurns(), requests=new Map(), loaded=new Set(), ambiguous=new Set()
   const fullAccess=new Set()
+  const permissions=new Map(), verificationThreads=new Set()
   const reviews=ownerReviews(directory,accountKey(account))
   const {ended}=active
   const newerTurns=new Map()
@@ -71,6 +74,24 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
   const team=createCollaboration({active,requests,refresh:id=>live.refresh(id),authorize,inspect:inspectCollaborationRevision})
   let choices
   const rpc=(method,params)=>client.request(method,params)
+  function recordPermissions(id,result){
+    const sandbox=result?.sandboxPolicy??result?.sandbox
+    if(!sandbox?.type||result.approvalPolicy==null)return
+    const view=settingView({sandbox,approvalPolicy:result.approvalPolicy,activePermissionProfile:result.activePermissionProfile})
+    permissions.set(id,view)
+    if(view.access==='danger-full-access')fullAccess.add(id)
+    else fullAccess.delete(id)
+    return view
+  }
+  function clearPermissions(id){permissions.delete(id);fullAccess.delete(id)}
+  function settingsView(info,row,direct){
+    const id=info.id
+    const view=loaded.has(id)&&!desktop.has(id)?permissions.get(id):null
+    return {model:info.model??null,reasoningEffort:info.reasoningEffort??null,
+      ...(view&&{access:view.access,approval:view.approval,version:view.version}),
+      canChangeAccess:!!(direct&&view&&!row.desktopIneligible&&row.attachedToThreadId==null&&
+        !row.parentThreadId&&!verificationThreads.has(id))}
+  }
   const desktop=createThreadDesktop({client,host,desktopInstance,gateway:desktopGateway,confirmAccount:other=>same(other,account),
     authorize,rowFor,snapshot,loaded,active,requests,problem,uuid,ensureWriter,remember})
   async function authorize(){
@@ -403,7 +424,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     return {turns,...(direct&&row.desktopIneligible&&{desktopIneligible:true}),
       ...(fullAccess.has(id)&&{fullAccess:true}),...(collaboration&&{collaboration}),
       ...(supportsMac&&{macVerificationSupported:true}),...(ownership&&{desktop:ownership}),...(shared?{activityRevision:active.revision}:{}),...(unreadReply?{unreadReply}:{}),
-      settings:{model:s.info.model??null,reasoningEffort:s.info.reasoningEffort??null},
+      settings:settingsView(s.info,row,canUseFullAccess),
       activeId,requests:currentRequests,
       ...(reviewSupported&&{reviewSupported:true}),...(review&&{review}),
       ...(pendingControl&&{pendingControl:true}),
@@ -420,6 +441,10 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
   function event(method,p){
     const id=p?.threadId,turn=p?.turn
     if(!loaded.has(id))return
+    if(method==='thread/settings/updated'){
+      if(recordPermissions(id,p.threadSettings))live.refresh(id)
+      return
+    }
     if(method==='turn/started'&&typeof turn?.id==='string'&&turn.id){
       if(active.has(id)||ended.has(turn.id)||done.has(turn.status))return
       active.set(id,turn.id)
@@ -438,7 +463,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       }
       for(const [k,r] of requests)if(r.threadId===id&&r.turnId===turn.id){requests.delete(k);r.reject(problem('任务已结束。'))}
     }
-    if(method==='thread/closed'&&!active.has(id)){loaded.delete(id);fullAccess.delete(id);team.disable(id)}
+    if(method==='thread/closed'&&!active.has(id)){loaded.delete(id);clearPermissions(id);team.disable(id)}
   }
   function onRequest(method,p){
     const threadId=p?.threadId,turnId=p?.turnId
@@ -503,17 +528,106 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       if(s.info.reasoningEffort)params.config={model_reasoning_effort:s.info.reasoningEffort}
       if(row.cwd)params.cwd=row.cwd
       if(bridge&&host.platform==='win32')params.dynamicTools=macTools
-      fullAccess.delete(id)
+      clearPermissions(id)
       const result=await rpc('thread/resume',params)
       requireOk(result.thread?.id===id,'未恢复原会话。')
+      const view=recordPermissions(id,result)
+      loaded.add(id)
+      if(host.platform==='darwin'&&!verificationThreads.has(id)){
+        // Keep permissions locked while the creation marker is checked. Older
+        // verification threads can be identified by their original prompt.
+        verificationThreads.add(id)
+        let protectedThread=await isVerification(id)
+        if(!protectedThread&&view?.access==='read-only'&&view.approval==='never'){
+          const first=(await rpc('thread/turns/list',{threadId:id,sortDirection:'asc',itemsView:'full',limit:1})).data[0]
+          const prefix=verificationPrompt('','').split('预期提交')[0]
+          protectedThread=first?.items?.some(item=>item.type==='userMessage'&&item.content?.some(part=>
+            part.type==='text'&&part.text?.startsWith(prefix)))
+        }
+        if(!protectedThread)verificationThreads.delete(id)
+      }
       if(params.dynamicTools)team.enable(id)
       else team.disable(id)
-      loaded.add(id)
     }
     const writer=await host.owners(id)
     requireOk(loaded.has(id)&&writer.length===1&&writer[0]===client.pid,'无法确认 Web 主控，已暂停写入。')
   }
-  async function action(id,data,recheck,bridge,stage){
+  async function updateSettings(id,row,data,recheck,bridge,stage,canUseFullAccess){
+    const permissionWrite=changesPermissions(data)
+    if(permissionWrite)requireOk(canUseFullAccess,'此权限仅限直连主控页面。')
+    const options=await validateOptions(data,models).catch(error=>{throw problem(error.message,error.statusCode)})
+    requireOk(Object.values(options).some(value=>value!==undefined),'请选择要修改的设置。')
+    if(permissionWrite)requireOk(options.sandboxPolicy||options.approvalPolicy,'请选择要修改的权限设置。')
+    if(!loaded.has(id)){
+      requireOk(!permissionWrite,'请先在 Web 中恢复会话。')
+      requireOk(await desktop.webAllowed(),'无法确认桌面身份，请先核对电脑主控状态。')
+      const unloaded=await snapshot(id,true,row)
+      requireOk(!unloaded.blocked,unloaded.blocked)
+      requireOk((unloaded.head?.id??null)===data.expectedTurnId,'会话已更新，请重新核对。')
+      await ensureWriter(id,row,unloaded,bridge)
+    }
+    await recheck?.()
+    await authorize()
+    const now=await snapshot(id,true,row)
+    requireOk(!now.blocked,now.blocked)
+    requireOk(now.info.status?.type==='idle'&&(now.head?.id??null)===data.expectedTurnId,'会话状态变化，请重新核对。')
+    requireOk(await desktop.webAllowed(),'无法确认桌面身份，请先核对电脑主控状态。')
+    stage?.('desktop')
+    const writer=await host.owners(id)
+    requireOk(loaded.has(id)&&!active.has(id)&&!desktop.has(id)&&writer.length===1&&writer[0]===client.pid,
+      '当前会话的控制权已变化。')
+    requireOk(canUseFullAccess||!fullAccess.has(id),'此权限仅限直连主控页面。')
+    const before=settingsView(now.info,row,canUseFullAccess)
+    if(permissionWrite){
+      requireOk(before.canChangeAccess,'当前会话无法修改执行权限。')
+      requireOk(typeof data.version==='string'&&data.version===before.version,'会话权限已变化，请刷新设置。')
+    }
+    const matches=view=>(data.model===undefined||view.model===data.model)&&
+      (data.effort===undefined||view.reasoningEffort===data.effort)&&
+      (data.access===undefined||view.access===data.access)&&
+      (data.approval===undefined||view.approval===data.approval)
+    if(!permissionWrite&&matches(before))return {state:'confirmed',settings:before}
+    const previousPermissions=permissions.get(id), previousFull=fullAccess.has(id)
+    if(permissionWrite){
+      // Until the applied policy is known, bar delegated writes even if the
+      // request lost its acknowledgement.
+      permissions.delete(id)
+      fullAccess.add(id)
+    }
+    try{await rpc('thread/settings/update',{threadId:id,...options})}
+    catch(error){
+      if(permissionWrite&&loaded.has(id)&&!permissions.has(id)&&(error.dispatched===false||Number.isInteger(error.rpcCode))){
+        if(previousPermissions)permissions.set(id,previousPermissions)
+        if(!previousFull)fullAccess.delete(id)
+      }
+      throw error
+    }
+    if(permissionWrite&&!permissions.has(id)){
+      // The RPC acknowledgement is empty. An already loaded thread can be
+      // queried explicitly when the settings notification has not arrived.
+      await recheck?.()
+      const owner=await host.owners(id)
+      requireOk(loaded.has(id)&&!active.has(id)&&!desktop.has(id)&&owner.length===1&&owner[0]===client.pid,
+        '当前会话的控制权已变化。')
+      const current=await rpc('thread/resume',{threadId:id,excludeTurns:true})
+      requireOk(current.thread?.id===id&&loaded.has(id),'无法确认当前会话设置。')
+      if(!permissions.has(id)&&recordPermissions(id,current))live.refresh(id)
+    }
+    for(let n=0;n<20;n++){
+      const next=await meta(id)
+      requireOk(next?.id===id&&loaded.has(id)&&!desktop.has(id),'无法确认当前会话设置。')
+      const settings=settingsView(next,row,canUseFullAccess)
+      if(matches(settings)){
+        await authorize()
+        await recheck?.()
+        return {state:'confirmed',settings}
+      }
+      if(permissionWrite&&permissions.has(id)&&!matches({...settings,model:data.model,reasoningEffort:data.effort}))break
+      await delay(120)
+    }
+    throw problem('尚未确认设置变更，请核对当前设置。')
+  }
+  async function action(id,data,recheck,bridge,stage,canUseFullAccess=true){
     await authorize()
     requireOk(!creating.has(id),'新会话仍在创建，请稍候。')
     validateOwnerFiles(data.files)
@@ -581,7 +695,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       requireOk(data.files===undefined,'桌面模式不支持附件。')
       try{
         const result=await desktop.action(id,data,recheck,stage)
-        if(!loaded.has(id))fullAccess.delete(id)
+        if(!loaded.has(id))clearPermissions(id)
         return result
       }
       catch(error){
@@ -601,40 +715,23 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
         return {state:'requested',turnId:current}
       }
     }else requireOk(['send','settings'].includes(kind)&&!current,'正在执行，请使用追加或停止。')
+    if(kind==='settings')return updateSettings(id,row,data,recheck,bridge,stage,canUseFullAccess)
     const verifyMessage=async()=>requireOk(await desktop.webAllowed({retryProbe:true}),
       '消息未发送。无法确认桌面身份，请核对电脑端账号和主控状态后重试。')
-    if(kind==='settings')requireOk(await desktop.webAllowed(),'无法确认桌面身份，请先核对电脑主控状态。')
-    else await verifyMessage()
+    await verifyMessage()
     stage?.('desktop')
-    if(kind!=='settings')requireOk(typeof data.text==='string'&&(data.text.trim()||data.files?.length)&&data.text.length<=100000,'消息为空或过长。')
-    if(kind==='settings'){
-      const {models:catalog}=await models()
-      requireOk(catalog.some(m=>m.id===data.model&&m.efforts.includes(data.effort)),'模型或思考强度不在可用列表中。')
-    }
+    requireOk(typeof data.text==='string'&&(data.text.trim()||data.files?.length)&&data.text.length<=100000,'消息为空或过长。')
     const s=await snapshot(id,true)
     if(kind!=='steer'){
       requireOk(!s.blocked,s.blocked)
       requireOk((s.head?.id??null)===data.expectedTurnId,'会话已更新，已保留草稿。')
       await ensureWriter(id,row,s,bridge)
+      requireOk(canUseFullAccess||!fullAccess.has(id),'此权限仅限直连主控页面。')
     }else requireOk(!s.unresolved,'上次提交结果待确认。')
     await authorize()
     if(kind!=='steer'){
       const now=await snapshot(id,true)
       requireOk(loaded.has(id)&&!now.blocked&&!active.has(id)&&now.info.status?.type==='idle'&&(now.head?.id??null)===data.expectedTurnId,'会话状态变化，请重新核对。')
-    }
-    if(kind==='settings'){
-      await recheck?.()
-      requireOk(await desktop.webAllowed(),'无法确认桌面身份，请先核对电脑主控状态。')
-      await authorize()
-      const writer=await host.owners(id)
-      requireOk(loaded.has(id)&&!active.has(id)&&writer.length===1&&writer[0]===client.pid,'当前会话的控制权已变化。')
-      await rpc('thread/settings/update',{threadId:id,model:data.model,effort:data.effort})
-      for(let n=0;n<20;n++){
-        const next=await meta(id)
-        if(next.model===data.model&&next.reasoningEffort===data.effort)return {state:'confirmed'}
-        await delay(120)
-      }
-      throw problem('尚未确认模型变更，请核对当前设置。')
     }
     const checkTurn=()=>requireOk(loaded.has(id)&&active.get(id)===current,'执行轮次已变化，请核对后重试。')
     stage?.('writer')
@@ -725,9 +822,9 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     await authorize()
     return macResult(receipt,turn)
   }
-  const {create,creation,projects,verification,verificationReceipt,creating,manageProject,isScratch}=ownerCreation({
+  const {create,creation,projects,verification,isVerification,verificationReceipt,creating,manageProject,isScratch}=ownerCreation({
     client,account,host,authorize,lookup,directory,models,projectOptions,team,inspectCollaborationRevision,
-    loaded,active,ended,ambiguous,fullAccess,rowFor,reserveFirst:reserve,uploadStore,webAllowed:desktop.webAllowed,reviews,
+    loaded,active,ended,ambiguous,fullAccess,recordPermissions,verificationThreads,rowFor,reserveFirst:reserve,uploadStore,webAllowed:desktop.webAllowed,reviews,
     async clearFirst(id,key){
       const value=await readFile(pendingFile(id),'utf8').catch(()=>null)
       if(value===key)await unlink(pendingFile(id)).catch(()=>{})

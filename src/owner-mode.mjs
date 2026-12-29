@@ -7,7 +7,7 @@ import {createWindowsLedger} from './windows-ledger.mjs'
 import {createOwnerClient} from './owner-client.mjs'
 import {createOwnerHost} from './owner-host.mjs'
 import {identity} from './windows-browser.mjs'
-import {accountKey,createOwnerSession,problem,uuid} from './owner-session.mjs'
+import {accountKey,changesPermissions,createOwnerSession,problem,uuid} from './owner-session.mjs'
 import {createPlatforms} from './platforms.mjs'
 import {peerText} from './attachment-text.mjs'
 import {startHandoff} from './owner-handoff.mjs'
@@ -453,7 +453,8 @@ export function createOwnerMode({sharedWorkspace=false,host=createOwnerHost(),ga
         }finally{creating=false}
       }
       if(data!==undefined&&id){
-        if(data.forSession!==undefined||session.fullAccess?.has(id))
+        const permissionWrite=data.action==='settings'&&changesPermissions(data)
+        if(permissionWrite||data.forSession!==undefined||session.fullAccess?.has(id))
           check(workspace(ctx),'此权限仅限直连主控页面。',403)
         if(['desktop','reclaim'].includes(data.action)||data.desktop!==undefined){
           check(threadDesktop&&workspace(ctx)&&!delegates.has(ctx),'仅限直连 Windows 的主控页面。',403)
@@ -463,8 +464,11 @@ export function createOwnerMode({sharedWorkspace=false,host=createOwnerHost(),ga
         try{
           if(ctx.principal?.key)await recheckSession()
           const reviewWrite=data.action==='review'||(data.action==='send'&&(data.review||data.reviewOf)&&!data.files)
-          const recheck=reviewWrite?recheckSession:recheckUpload
-          return await session.action(id,data,recheck,ctx.collaboration,ctx.stage)
+          const recheck=permissionWrite?async()=>{
+            await recheckSession()
+            check(workspace(ctx),'此权限仅限直连主控页面。',403)
+          }:reviewWrite?recheckSession:recheckUpload
+          return await session.action(id,data,recheck,ctx.collaboration,ctx.stage,workspace(ctx))
         }finally{writing.delete(id)}
       }
       if(ctx.principal?.key)await recheckSession()

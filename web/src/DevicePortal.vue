@@ -112,7 +112,7 @@ if(deviceEntry){
     }
   }catch{}
 }
-function switchTo(p?:Device,platform?:Platform,alias='',row?:Pick<ActivityRow,'platform'|'scope'|'id'|'request'>){
+function switchTo(p?:Device,platform?:Platform,alias='',row?:Pick<ActivityRow,'platform'|'scope'|'id'|'request'>,opened=false){
   savedPeer=undefined
   newAgent.value=undefined
   all.value=false
@@ -123,7 +123,7 @@ function switchTo(p?:Device,platform?:Platform,alias='',row?:Pick<ActivityRow,'p
   initial.value=handoffThread.value?'codex':platform
   changeDevice(p?.id||'',p?.alias||p?.name||localAlias.value||localName)
   aim(alias)
-  if(row)aimThread(row.platform,row.scope,row.id,row.request)
+  if(row)aimThread(row.platform,row.scope,row.id,row.request,opened)
   if(platform)jumpVersion.value++
   current.value=p
   try{
@@ -276,7 +276,7 @@ async function openShared(peer?:Device,row?:ActivityRow,alias='',draft?:{scope:s
     if(draft&&draft.scope!==ready.workspace.scope)throw Error('账号已变化，请刷新列表。')
     const keepAll=all.value&&(!!ready.path||!!draft)
     arrival.value={...ready,project:draft?.project}
-    switchTo(peer,'codex',alias,row)
+    switchTo(peer,'codex',alias,row,!!row)
     all.value=keepAll
     await nextTick()
     arrival.value=undefined
@@ -354,7 +354,7 @@ async function jump(id:string,platform:Platform,alias:string,row?:ActivityRow){
   }
   if(!id){
     const keepAll=all.value&&!!row
-    switchTo(undefined,platform,alias,row)
+    switchTo(undefined,platform,alias,row,!!row)
     all.value=keepAll
     return
   }
@@ -363,13 +363,13 @@ async function jump(id:string,platform:Platform,alias:string,row?:ActivityRow){
     if(autoShared.value){
       const peer=peers.value.find(p=>p.id===id&&availablePeer(p))
       if(!peer)throw Error('设备离线、已禁用或不支持共享。')
-      switchTo(peer,platform,alias,row)
+      switchTo(peer,platform,alias,row,!!row)
       return
     }
     if(!primary.value||!directConnect.value)throw Error('请先更新两台设备的执行端。')
     const peer=peers.value.find(d=>d.id===id&&d.role&&d.online&&Number(d.until)>Date.now()&&(platform==='codex'||d.role==='control'))
     if(!peer){forgetDevice(id);panel.value?.showModal();message.value='设备离线或授权已失效。';return}
-    switchTo(peer,platform,alias,row)
+    switchTo(peer,platform,alias,row,!!row)
   })
   if(message.value)panel.value?.showModal()
 }

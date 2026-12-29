@@ -141,7 +141,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     return { cleared: true };
   }
 
-  async function submit(id, body, scope, verify) {
+  async function submit(id, body, scope, verify, generation) {
     requireState(body && typeof body === 'object' && !Array.isArray(body), '无效操作。', 400);
     const { clientId, text, files, expectedTurnId, action } = body;
     requireState(typeof clientId === 'string' && uuid.test(clientId), '无效请求标识。', 400);
@@ -185,7 +185,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
         const { thread } = await shared.create({
           clientId, text, files, projectKey: body.projectKey, model: body.model, effort: body.effort,
           access: body.access, approval: body.approval, confirmFull: body.confirmFull
-        }, verify);
+        }, verify, generation);
         const threadId = thread?.id;
         if (typeof threadId !== 'string' || !uuid.test(threadId)) return unknown;
         outcome = { state: 'accepted', threadId };
@@ -210,10 +210,10 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     const { scope, generation } = session;
     const cursor = query.get('cursor') || undefined;
     if (method === 'GET') {
-      if (path === '/models') return gateway.models();
+      if (path === '/models') return gateway.models(generation);
       if (path === '/account') return shared.account(verify);
       if (path === '/projects') {
-        const { projects } = await shared.options();
+        const { projects } = await shared.projects();
         return { projects: projects.filter(p => !p.temporary), temporary: projects.find(p => p.temporary),
           manage: true };
       }
@@ -245,7 +245,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       }
     }
     if (method === 'POST' && path === '/projects') return shared.manageProject(body, verify);
-    if (method === 'POST' && path === '/threads') return submit(null, body, scope, verify);
+    if (method === 'POST' && path === '/threads') return submit(null, body, scope, verify, generation);
     const extra = path.match(/^\/threads\/([\w-]+)\/(transcript|read|browser-tools|summary|changes)$/);
     if (extra && uuid.test(extra[1])) {
       if (method === 'GET' && extra[2] === 'changes') {
@@ -285,8 +285,10 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     requireState(typeof turnId === 'string' && uuid.test(turnId), '当前轮次已变化，请刷新会话。');
     if (action === 'send' || action === 'steer' || action === 'edit') return submit(id, body, scope, verify);
     if (action === 'interrupt') return gateway.interrupt(id, turnId, verify);
-    if (action === 'settings') requireState(body.version, '会话设置尚未同步，请刷新后重试。');
-    if (action === 'settings') return shared.action(id, { ...body, action: 'update', turnId }, verify);
+    if (action === 'settings') {
+      requireState(body.version, '会话设置尚未同步，请刷新后重试。');
+      return shared.action(id, { ...body, action: 'update', turnId }, verify, generation);
+    }
     if (action === 'answer') {
       requireState(body.turnId === turnId && !body.forSession, '请在桌面核对请求。');
       await shared.action(id, {

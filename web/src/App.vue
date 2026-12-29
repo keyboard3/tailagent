@@ -6,7 +6,7 @@ import { useProjectPreview } from './projectPreview'
 import { composerKeys, useSlowSend } from './composer'
 import QuickSwitch from './QuickSwitch.vue'
 import ChangePreview from './ChangePreview.vue'
-import { activate, takeExact } from './recent'
+import { activate, takeVisitTarget, visit } from './recent'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   ArrowDown, ArrowUp, Bell, Box, Check, ChevronDown, ChevronRight, ChevronUp, CircleHelp, FileText, Folder, FolderOpen, List, Monitor,
@@ -60,7 +60,9 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ invalidate: [message?: string]; handoffComplete: [message?: string] }>()
 const scope = props.scope
-const quickTarget = scope ? activate('codex', scope) : takeExact('codex', props.desktopGeneration || '')
+const quickScope = scope || props.desktopGeneration || 'local-desktop'
+const quickTarget = activate('codex', quickScope)
+const openedTarget = takeVisitTarget('codex', quickScope, quickTarget)
 const handoffLoading = ref(!!props.handoffReturning)
 const cacheSuffix = scope ? ':windows:' + scope : ''
 const diagnostics = ref(false)
@@ -184,7 +186,7 @@ const approvals = ref<HistoryPage['approvals']>()
 const accessLabel:Record<string,string>={'read-only':'只读','workspace-write':'工作区写入','danger-full-access':'完全访问',custom:'自定义'}
 async function sharedCreated(thread:Thread) {
   void loadThreads(false,true)
-  await openThread(thread)
+  await openVisitedThread(thread)
 }
 async function checkSharedMode(){
   if (scope) return
@@ -393,16 +395,24 @@ function listedThread(id: string) {
     Object.values(projectPages.value).flatMap(page => page.threads).find(thread => thread.id === id)
 }
 const quickThreads = computed(() => [...threads.value, ...Object.values(projectPages.value).flatMap(page => page.threads)])
-function quickOpen(id: string) {
+function quickOpen(id: string, opened = true) {
   const thread = listedThread(id)
-  if (thread && !thread.sharedPin) void openThread(thread)
+  if (thread && !thread.sharedPin) void (opened ? openVisitedThread(thread) : openThread(thread))
+}
+function rememberVisit(thread: Thread) {
+  if (!disposed && !thread.sharedPin && selected.value?.id === thread.id && confirmedThread.value === thread.id)
+    visit('codex', thread.id, titleOf(thread))
+}
+async function openVisitedThread(thread: Thread) {
+  await openThread(thread, true, true)
+  rememberVisit(thread)
 }
 
 const unreadThreads = computed(() => unreadReplies.value.map(reply => listedThread(reply.thread.id) ?? reply.thread))
 const unreadThreadIds = computed(() => new Set(unreadThreads.value.map(thread => thread.id)))
 const unreadProjectKeys = computed(() => new Set(unreadThreads.value.map(thread => thread.projectKey)))
 
-async function openReply(id: string, target?: Reply) {
+async function openReply(id: string, target?: Reply, opened = true) {
   const resolveThread = () => listedThread(id) ?? target?.thread ?? replies.value.find(reply => reply.thread.id === id)?.thread
   let thread = resolveThread()
   if (!thread) {
@@ -416,12 +426,13 @@ async function openReply(id: string, target?: Reply) {
   if (!thread) return false
   const alreadySelected = selected.value?.id === id
   readingPositions.delete(id)
-  const opening = openThread(thread, true, !!target)
+  const opening = openThread(thread, true, !!target || opened)
   if (target) {
     const jump = { epoch: selectionEpoch }
     pendingReplyJump = jump
     try {
       await opening
+      if (opened) rememberVisit(thread)
       if (pendingReplyJump === jump && !await jumpToReply(target, jump) && pendingReplyJump === jump) {
         replyJumpError.value = '暂时无法定位这条回复。'
       }
@@ -431,6 +442,7 @@ async function openReply(id: string, target?: Reply) {
     return true
   }
   await opening
+  if (opened) rememberVisit(thread)
   if (alreadySelected && selected.value?.id === id) await scrollToBottom()
   return true
 }
@@ -448,7 +460,7 @@ async function openNotificationReply() {
   if (!id || openingNotification || document.visibilityState !== 'visible') return
   openingNotification = true
   try {
-    if (await openReply(id)) {
+    if (await openReply(id, undefined, false)) {
       if (notificationReply.value === id) notificationReply.value = undefined
       if (location.hash === '#reply=' + id) history.replaceState(history.state, '', location.pathname + location.search)
     }
@@ -556,7 +568,7 @@ function applyList(page: ListPage, pages: ListPage[]) {
     const resume = scope && takeResume(scope)
     openingTarget.value = false
     if (quickTarget) {
-      if (listedThread(quickTarget)) quickOpen(quickTarget)
+      if (listedThread(quickTarget)) quickOpen(quickTarget, openedTarget)
       else pinFeedback.value = '无法找到目标会话，请刷新列表。'
     }
     else if (resume) void resumeAfterUpdate(resume)
@@ -1886,7 +1898,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <TaskCenter v-show="tasksOpen" :poll-interval="scope ? 90_000 : 20_000" :active="taskCenterVisible" :selected-id="selected?.id" :unread-ids="unreadThreadIds"
-        :replies="replies" :load="signal => json('/api/tasks', { signal })" @open="openThread"
+        :replies="replies" :load="signal => json('/api/tasks', { signal })" @open="openVisitedThread"
         @open-reply="reply => openReply(reply.thread.id, reply)" />
 
       <p v-if="pinFeedback" class="inline-feedback pin-feedback" role="status">{{ pinFeedback }}</p>
@@ -1910,7 +1922,7 @@ onBeforeUnmount(() => {
           <h2 class="navigation-heading"><Pin :size="13" /> 已置顶</h2>
           <ThreadRow v-for="thread in pinnedThreads" :key="thread.id" :thread="thread" :active="selected?.id === thread.id"
             :unread="unreadThreadIds.has(thread.id)" :busy="pinBusy" :waiting="pinBusy && pinActionId === thread.id"
-            @open="openThread" @pin="togglePin" />
+            @open="openVisitedThread" @pin="togglePin" />
         </section>
 
         <section v-if="visibleProjects.length || projectsError" class="navigation-section" aria-label="项目">
@@ -1934,7 +1946,7 @@ onBeforeUnmount(() => {
               <p v-if="projectPages[group.key]?.sharedRoot" class="inline-feedback">含同名项目共用目录下尚未分配的会话。</p>
               <ThreadRow v-for="thread in group.preview.visible" :key="thread.id" :thread="thread" :active="selected?.id === thread.id"
                 :unread="unreadThreadIds.has(thread.id)" :busy="pinBusy" :waiting="pinBusy && pinActionId === thread.id"
-                @open="openThread" @pin="togglePin" />
+                @open="openVisitedThread" @pin="togglePin" />
               <p v-if="projectPages[group.key]?.error" class="inline-feedback" role="status">{{ projectPages[group.key].error }}
                 <button class="text-button" type="button" @click="loadProject(group.key)">重新读取</button>
               </p>
@@ -1962,7 +1974,7 @@ onBeforeUnmount(() => {
           </p>
           <ThreadRow v-for="thread in recentThreads" :key="thread.id" :thread="thread" :active="selected?.id === thread.id"
             :unread="unreadThreadIds.has(thread.id)" :busy="pinBusy" :waiting="pinBusy && pinActionId === thread.id"
-            @open="openThread" @pin="togglePin" />
+            @open="openVisitedThread" @pin="togglePin" />
         </section>
         <button v-if="threadCursor" class="text-button list-more" :disabled="listBusy" type="button" @click="loadThreads(true)">
           {{ loadingMore ? '正在读取更多会话' : '加载更多会话' }}
@@ -2219,7 +2231,7 @@ onBeforeUnmount(() => {
             </dialog>
             <div class="composer-caption">
               <QuickSwitch v-if="narrowLayout" :items="quickThreads" :current="selected.id"
-                :storage="scope ? 'tailagent:desktop:quick:' + scope : ''" :ready="confirmedThread === selected.id && !selected.sharedPin"
+                :ready="confirmedThread === selected.id && !selected.sharedPin"
                 :disabled="controlling || preparing || handoffLoading" @select="quickOpen" />
               <DesktopControls v-if="scope" :key="selected.id" ref="controlPanel" :thread-id="selected.id"
                 :change="settingsChange" @reservation="settingsChange = $event"

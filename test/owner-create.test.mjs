@@ -136,6 +136,28 @@ test('Mac verification starts only under a confirmed read-only sandbox',async t=
   }
 })
 
+test('the direct owner cannot change a Mac verification thread’s permissions',async t=>{
+  const {session,state,body,options,created}=await fixture(t,'darwin')
+  const {projects:[project]}=await session.projects(true)
+  state.verification={sandbox:{type:'readOnly',networkAccess:false},approvalPolicy:'never'}
+  const createdTurn=await session.create({...body,projectKey:project.key,verification:revision},undefined,true)
+  assert.equal(createdTurn.state,'accepted')
+  session.event('turn/completed',{threadId:created.id,turn:{id:createdTurn.turnId,status:'completed',items:[]}})
+  const request=options.client.request.bind(options.client)
+  options.client.request=async(method,p)=>{
+    if(method==='thread/read')return {thread:created}
+    if(method==='thread/queue/list')return {data:[]}
+    if(method==='thread/turns/list')return {data:[{id:createdTurn.turnId,status:'completed',items:[]}]}
+    if(method==='thread/settings/update')assert.fail('verification policy cannot be updated')
+    return request(method,p)
+  }
+  const {settings}=await session.detail(created.id)
+  assert.equal(settings.access,'read-only')
+  assert.equal(settings.canChangeAccess,false)
+  await assert.rejects(session.action(created.id,{action:'settings',expectedTurnId:createdTurn.turnId,
+    version:settings.version,access:'danger-full-access',confirmFull:true}),{statusCode:409})
+})
+
 test('Mac verification rejects version drift after reserving the turn and clears the reservation',async t=>{
   const {session,state,body,options,created}=await fixture(t,'darwin')
   const {projects:[project]}=await session.projects(true)

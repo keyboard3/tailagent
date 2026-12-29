@@ -110,3 +110,18 @@ test('recheck settings version and roundtrip updates without forcing a new sandb
   events.receive({ method: 'thread/settings/updated', params: { threadId, threadSettings: { model: 'a', effort: 'low' } } });
   assert.equal((await controls.subscribe(threadId)).effort, 'low');
 });
+
+test('a settings read cannot overwrite a newer Desktop notification', async () => {
+  const events = createSharedEvents();
+  const pending = Promise.withResolvers();
+  const previous = { thread: { id: threadId }, model: 'a', effort: 'low' };
+  const controls = sharedControls({ client: { request: () => pending.promise }, models, events });
+  const reading = assert.rejects(controls.subscribe(threadId, true), /已变化/);
+  events.receive({
+    method: 'thread/settings/updated',
+    params: { threadId, threadSettings: { model: 'a', effort: 'high' } }
+  });
+  pending.resolve(previous);
+  await reading;
+  assert.equal((await controls.subscribe(threadId)).effort, 'high');
+});

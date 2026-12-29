@@ -7,6 +7,7 @@ import PlatformMenu from './PlatformMenu.vue'
 import MessageBody from './MessageBody.vue'
 import CopyAnswer from './CopyAnswer.vue'
 import QuickSwitch from './QuickSwitch.vue'
+import { takeVisitTarget, visit } from './recent'
 
 const props=defineProps<{name:string;control:boolean;scope:string;resume?:WorkspaceResume;initialThread?:string;api:(path:string)=>Promise<any>}>()
 const library=ref<HTMLElement>()
@@ -37,7 +38,8 @@ function isExpanded(section: Section) {
 }
 
 let seq=0,timer=0,refreshing=false
-async function load(id='',quiet=false){
+function loadOpened(id: string) { return load(id, false, true) }
+async function load(id='',quiet=false,opened=false){
   if(quiet&&refreshing)return
   refreshing=true
   const n=++seq
@@ -48,7 +50,11 @@ async function load(id='',quiet=false){
   try{
     const value=await props.api('/threads'+(id?'/'+encodeURIComponent(id):''))
     if(n!==seq)return
-    if(id)turns.value=value.turns
+    if(id){
+      turns.value=value.turns
+      const row = rows.value.find(item => item.id === id)
+      if (opened && row && !row.sharedPin) visit('codex', id, titleOf(row))
+    }
     else rows.value=value.threads
     error.value=''
   }catch(e){if(n===seq){turns.value=[];rows.value=[];error.value=e instanceof Error?e.message:'请重新连接副端。'}}
@@ -62,7 +68,7 @@ async function loadInitial() {
     const request = seq
     await initial
     if (request !== seq || !initialThread || !rows.value.some(row => row.id === initialThread)) return
-    await load(initialThread)
+    await load(initialThread,false,takeVisitTarget('codex',props.scope,initialThread))
   } finally { openingInitial.value = false }
   await nextTick()
   if(library.value&&selected.value===resumed?.id&&Number.isFinite(resumed?.offset))library.value.scrollTop=resumed!.offset!
@@ -111,7 +117,7 @@ onBeforeUnmount(()=>{++seq;clearInterval(timer)})
             </button>
           </h2>
           <template v-if="!section.path || isExpanded(section)">
-            <button v-for="row of section.rows" :key="row.id" type="button" class="row" @click="load(row.id)">
+            <button v-for="row of section.rows" :key="row.id" type="button" class="row" @click="loadOpened(row.id)">
               <span>
                 {{ titleOf(row) }}
                 <small v-if="!section.path && row.project">{{ projectLabel(row.project) }}</small>
@@ -127,7 +133,7 @@ onBeforeUnmount(()=>{++seq;clearInterval(timer)})
       </template>
     </div>
     <footer class="remote-tools">
-      <QuickSwitch :current="selected" :items="rows" storage="" :ready="!openingInitial&&!loading&&!error" @select="load"/>
+      <QuickSwitch :current="selected" :items="rows" :ready="!openingInitial&&!loading&&!error" @select="loadOpened"/>
     </footer>
   </main>
 </template>
