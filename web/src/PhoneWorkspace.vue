@@ -30,6 +30,7 @@ import TaskReview, { type Review } from './TaskReview.vue'
 import { activate, incomingRequest, type RequestTarget } from './recent'
 import { activityKey } from './activity'
 import PinButton from './PinButton.vue'
+import PinnedThreadRow from './PinnedThreadRow.vue'
 import RenameThread from './RenameThread.vue'
 import CopyConversation from './CopyConversation.vue'
 import { useImmersiveConversation } from './immersive'
@@ -1586,7 +1587,15 @@ onBeforeUnmount(() => {
               {{ showAll ? '收起项目' : '查看全部 ' + projects.length + ' 个项目' }}
             </button>
           </template>
-          <div v-for="thread in (group.name === '已置顶' && !showPins ? group.rows.slice(0, 5) : group.rows)" :key="thread.id" class="phone-row" :data-thread-id="thread.id">
+          <template v-if="group.name === '已置顶'">
+            <PinnedThreadRow v-for="thread in (showPins ? group.rows : group.rows.slice(0, 5))" :key="thread.id"
+              :thread="thread" :selected="thread.id === selectedId" :disabled="!!action || checking"
+              :busy="busy || !!pinning || !!action || checking" :waiting="pinning === thread.id"
+              :running="!!(thread.id === selectedId && currentActivity ? activeId : thread.running)"
+              :unread="!!(thread.id === selectedId && currentActivity ? currentActivity.unreadReply : thread.unreadReply)"
+              @select="select(thread.id)" @unpin="togglePin(thread)" />
+          </template>
+          <div v-else v-for="thread in group.rows" :key="thread.id" class="phone-row" :data-thread-id="thread.id">
             <button class="phone-thread" type="button"
               :aria-current="thread.id === selectedId ? 'true' : undefined" :disabled="!!action || checking" @click="select(thread.id)">
               <LoaderCircle v-if="group.name === '处理中'" class="phone-running phone-spin" :size="16" aria-hidden="true" />
