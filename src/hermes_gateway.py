@@ -1,4 +1,5 @@
 """Narrow, local adapter to the installed Hermes desktop gateway. Hermes manages native image uploads and storage."""
+from collections import OrderedDict
 import asyncio
 import base64
 import hashlib
@@ -488,12 +489,24 @@ class View:
                     activity=activity[-12:],
                     stop=self.stop, owned=bool(self.mine), admission=self.mine, unconfirmed=bool(self.unconfirmed))
 
+# Only recognized human-facing channels. Never expose tool, cron or subagent sessions.
+CHANNELS = {
+    'feishu': '飞书', 'lark': 'Lark', 'weixin': '微信', 'wecom': '企业微信',
+    'dingtalk': '钉钉', 'qqbot': 'QQ', 'telegram': 'Telegram', 'discord': 'Discord',
+    'slack': 'Slack', 'whatsapp': 'WhatsApp', 'whatsapp_cloud': 'WhatsApp',
+    'signal': 'Signal', 'matrix': 'Matrix', 'mattermost': 'Mattermost',
+    'teams': 'Teams', 'google_chat': 'Google Chat', 'line': 'LINE',
+    'email': '邮件', 'sms': '短信', 'irc': 'IRC', 'bluebubbles': 'iMessage',
+}
+
 class Gateway:
     def __init__(self, client):
         self.g = client
         self.rows = {}
         self.models = {}
         self.views = {}
+        self.channels = {}
+        self.channel_views = OrderedDict()
         self.failed = False
 
     async def pump(self):
@@ -514,11 +527,20 @@ class Gateway:
                             emit(dict(method='session/activity',
                                       params=dict(sessionId=sid, revision=v.rev, **progress)))
 
+    def remember_channels(self, sessions):
+        # A live row may describe a stored channel as local. Never downgrade
+        # a known external session for the lifetime of this gateway connection.
+        for item in sessions:
+            sid, source = item.get('session_id'), item.get('source')
+            if isinstance(sid, str) and sid and isinstance(source, str) and source in CHANNELS:
+                self.channels.setdefault(sid, CHANNELS[source])
+
     async def activity(self):
         # Keep the stored pages and their cursor intact. A full live page is
         # incomplete, so absence there cannot settle a previously running row.
         revisions = {sid: view.rev for sid, view in self.views.items()}
         live = (await self.g.rpc('session.list', scope='live', limit=200))['sessions']
+        self.remember_channels(live)
         states = {row['session_id']: row['running'] for row in live if type(row.get('running')) is bool}
         rows = []
         for sid in self.rows:
@@ -534,7 +556,11 @@ class Gateway:
                 running = view.running
             else:
                 continue
-            rows.append(dict(sessionId=sid, running=running))
+            item = dict(sessionId=sid, running=running)
+            if sid in self.channels:
+                item['channel'] = self.channels[sid]
+                self.rows[sid].update(item)
+            rows.append(item)
         return dict(rows=rows)
 
     async def listing(self, cursor=None):
@@ -543,9 +569,15 @@ class Gateway:
             self.g.rpc('session.list', scope='stored', **args, **({'cursor':cursor} if cursor else {})))
         rows = self.rows.copy() if cursor else {}
         models = self.models.copy() if cursor else {}
-        for r in stored['sessions'] + live['sessions']:
+        sessions = stored['sessions'] + live['sessions']
+        self.remember_channels(sessions)
+        for r in sessions:
             sid = r.get('session_id')
-            if not sid or r.get('source') not in ('local','gui','desktop','cli','tui','acp'):
+            source = r.get('source')
+            channel = self.channels.get(sid)
+            if not sid or (not channel and source not in ('local','gui','desktop','cli','tui','acp')):
+                continue
+            if channel and not r.get('message_count'):
                 continue
             if not r.get('message_count') and not r.get('running') and sid not in self.views:
                 continue
@@ -557,6 +589,8 @@ class Gateway:
             rows[sid] = dict(sessionId=sid, title=(title or ['Hermes 会话'])[0][:110],
                 **project_fields(cwd), running=bool(r.get('running')),
                 pinned=bool(r.get('pinned')), ts=r.get('last_active_at') or r.get('started_at') or 0)
+            if channel:
+                rows[sid]['channel'] = channel
         self.rows = rows
         self.models = models
         return dict(rows=sorted(rows.values(), key=lambda r:(not r['running'],not r['pinned'],-r['ts'])),
@@ -575,6 +609,33 @@ class Gateway:
         if method == 'catalog':
             return await self.listing(p.get('cursor'))
         sid = p.get('sid')
+        row = self.rows.get(sid, {})
+        if sid in self.channels:
+            # Only list membership permits a read. Cached metadata never grants access.
+            if not row or method not in ('open', 'read', 'older'):
+                raise ValueError('read-only channel')
+            view = self.channel_views.get(sid)
+            if method == 'older':
+                if not view:
+                    return {'conflict': True}
+                page = await view.older(g, sid, p.get('cursor'))
+                if not page.get('conflict'):
+                    self.channel_views.move_to_end(sid)
+                return page
+            cached = view is not None
+            if not cached:
+                view = View(dict(session_id=sid, subscription_id=None, running=row['running']))
+            await view.refresh_history(g)
+            if view.running != row['running']:
+                view.running = row['running']
+                view.rev += 1
+            self.channel_views[sid] = view
+            self.channel_views.move_to_end(sid)
+            if len(self.channel_views) > 20:
+                self.channel_views.popitem(last=False)
+            if cached and method == 'read' and view.rev == p.get('revision'):
+                return {'unchanged': True}
+            return dict(sessionId=sid, channel=self.channels[sid], **view.result(sid))
         if method == 'older':
             view = self.views.get(sid)
             if not view:
@@ -644,6 +705,8 @@ class Gateway:
             self.views[sid].dirty = True
             self.views[sid].last_check = 0
         v = self.views[sid]
+        if method in ('send', 'cancel') and v.sid in self.channels:
+            raise ValueError('read-only channel')
         if method == 'send':
             try:
                 await v.read(g)
@@ -755,6 +818,10 @@ def select_environment():
             raise RuntimeError('package')
         payload = packages[0] / 'app' / 'resources' / 'agent-payload'
         sys.path[:0] = [str(payload / 'hermes-agent'), str(payload / 'venv' / 'Lib' / 'site-packages')]
+        return
+    payload = Path('/Applications/Hermes Agent.app/Contents/Resources/agent-payload')
+    if sys.platform == 'darwin' and Path(sys.executable) == payload / 'venv/bin/python':
+        sys.path.insert(0, str(payload / 'hermes-agent'))
         return
     # Use the install's selected dependency generation without invoking the
     # updater, creating a venv, or accepting a path from the web workspace.

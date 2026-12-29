@@ -152,6 +152,73 @@ class TestWorkspace(unittest.IsolatedAsyncioTestCase):
 
 
 class TestGateway(unittest.IsolatedAsyncioTestCase):
+    async def test_channel_stays_read_only_across_live_and_stored_conflicts(self):
+        class MixedClient(Client):
+            local_only = False
+            async def rpc(self, name, **kw):
+                if name == 'session.list':
+                    source = 'local' if self.local_only or kw['scope']=='live' else 'feishu'
+                    return {'sessions': [dict(session_id='same', source=source, message_count=1)]}
+                if name != 'session.transcript':
+                    raise AssertionError(name)
+                return await super().rpc(name, **kw)
+        client = MixedClient()
+        api = Gateway(client)
+        for local_only in (False, True):
+            client.local_only = local_only
+            self.assertEqual((await api.listing())['rows'][0]['channel'], '飞书')
+            self.assertEqual((await api.handle('open', {'sid':'same'}))['channel'], '飞书')
+            with self.assertRaises(ValueError):
+                await api.handle('send', {'sid':'same'})
+
+    async def test_channel_cache_only_counts_successes_and_evicts_least_recent(self):
+        class History(Client):
+            async def rpc(self, name, **kw):
+                if name == 'session.list':
+                    return {'sessions': [dict(session_id=str(i), source='feishu', message_count=1)
+                                         for i in range(41)]}
+                if int(kw['session_id']) < 20:
+                    raise TimeoutError()
+                return await super().rpc(name, **kw)
+        api = Gateway(History())
+        await api.listing()
+        for i in range(20):
+            with self.assertRaises(TimeoutError):
+                await api.handle('open', {'sid':str(i)})
+        self.assertFalse(api.channel_views)
+        for i in range(20,40):
+            await api.handle('open', {'sid':str(i)})
+        await api.handle('read', {'sid':'20'})
+        await api.handle('open', {'sid':'40'})
+        self.assertEqual(len(api.channel_views),20)
+        self.assertIn('20', api.channel_views)
+        self.assertNotIn('21', api.channel_views)
+        self.assertEqual(await api.handle('older', {'sid':'21'}), {'conflict':True})
+        self.assertIn('messages', await api.handle('read', {'sid':'21','revision':2}))
+        self.assertFalse(api.views)
+
+    async def test_channel_history_never_resumes_or_writes(self):
+        class ChannelClient(Client):
+            async def rpc(self, name, **kw):
+                if name == 'session.list':
+                    return {'sessions': [dict(session_id=source, source=source, message_count=count)
+                        for source, count in [('feishu', 2), ('telegram', 1), ('gui', 0),
+                                              ('tool', 9), ('cron', 5), ('subagent', 8), ('unknown', 1)]]}
+                if name != 'session.transcript':
+                    raise AssertionError(name)
+                return await super().rpc(name, **kw)
+        api = Gateway(ChannelClient())
+        rows = (await api.handle('catalog', {}))['rows']
+        self.assertEqual([row['channel'] for row in rows], ['飞书', 'Telegram'])
+        view = await api.handle('open', {'sid': 'feishu'})
+        self.assertTrue(view['messages'])
+        self.assertFalse(view['owned'])
+        params = {'sid': 'feishu', 'revision': view['revision']}
+        self.assertEqual(await api.handle('read', params), {'unchanged': True})
+        for method in ('send', 'cancel'):
+            with self.assertRaises(ValueError):
+                await api.handle(method, params)
+
     async def test_waiting_activity_without_prompt_content(self):
         c = Client()
         g = Gateway(c)

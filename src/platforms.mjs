@@ -8,7 +8,7 @@ import {mkdir} from 'node:fs/promises'
 import {localPath} from './install-root.mjs'
 import {discoverPlatforms} from './platform-discovery.mjs'
 import {createOwnerClient} from './owner-client.mjs'
-import {createDeepSeekHistory} from './deepseek-history.mjs'
+import {createDeepSeekArchive,createDeepSeekHistory} from './deepseek-history.mjs'
 
 import {createProjectFolders} from './project-folders.mjs'
 import {acpInfo,capabilities} from './platform-capabilities.mjs'
@@ -105,7 +105,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
   async function connect(name,entry,scope){
     const cwd=join(workspace,name)
     await mkdir(cwd,{recursive:true,mode:0o700})
-    const p={cwd,name,scope,rows:new Map(),sessions:new Map(),previews:new Map(),activity:new Map(),revision:0,epoch:randomUUID()}
+    const p={cwd,name,scope,channels:new Map(),rows:new Map(),sessions:new Map(),previews:new Map(),activity:new Map(),revision:0,epoch:randomUUID()}
     if(name==='hermes'&&entry.desktop){
       const bridge=makeClient({...entry.desktop,cwd,
         onEvent(method,state){
@@ -170,9 +170,12 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       p.replay=caps.loadSession===true
       p.canList=!!caps.sessionCapabilities?.list
       p.canResume=!!caps.sessionCapabilities?.resume
-      if(name==='deepseek'&&p.canList&&!p.replay){
+      if(name==='deepseek'){
         const dir=entry.env?.DSH_HOME||join(home,'.dsh')
-        if(isAbsolute(dir))p.history=makeHistory(dir)
+        if(isAbsolute(dir)){
+          p.archivedIds=createDeepSeekArchive(dir)
+          if(p.canList&&!p.replay)p.history=makeHistory(dir)
+        }
       }
       return p
     }catch(error){void client.close().catch(()=>{});throw error}
@@ -231,18 +234,33 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       }
     }
   }
+  function visibleRows(p){
+    const archived=p.archivedIds?.()
+    const rows=[...p.rows.values()]
+    return archived?.size?rows.filter(row=>row.run||!archived.has(row.sessionId)):rows
+  }
   function listing(p){
     const base={epoch:p.epoch,more:!!p.cursor}
     if(p.desktop)return {...base,replay:true,desktop:true,
       rows:[...p.rows.values()].map(({sessionId,...row})=>({...row,unreadReply:p.sessions.get(row.id)?.unreadReply}))}
-    return {...base,replay:p.replay,rows:[...p.rows.values()].map(summary),fallback:p.fallback}
+    return {...base,replay:p.replay,rows:visibleRows(p).map(summary),fallback:p.fallback}
+  }
+  function markChannel(p,row,channel){
+    if(channel&&!p.channels.has(row.id))p.channels.set(row.id,channel)
+    const label=p.channels.get(row.id)
+    if(label&&!row.channel){
+      row.channel=label
+      row.title='【'+label+'】'+row.title
+    }
   }
   function catalog(p,page,more){
     const rows=more?new Map(p.rows):new Map()
-    for(const {sessionId,title,project,projectKey,running,pinned,ts} of page.rows){
+    for(const {sessionId,title,project,projectKey,running,pinned,ts,channel} of page.rows){
       if(!valid(sessionId))continue
       const id=key(p.name,'gateway',sessionId)
-      rows.set(id,{id,sessionId,title,project,projectKey,running,pinned,updatedAt:ts})
+      const row={id,sessionId,title,project,projectKey,running,pinned,updatedAt:ts}
+      markChannel(p,row,channel)
+      rows.set(id,row)
     }
     for(const [id,s] of p.sessions){
       if(!rows.has(id)&&p.rows.has(id)&&(s.created||s.run||s.pendingReply||s.unreadReply||page.cursor))
@@ -311,9 +329,10 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         const page=await p.client.request(paged?'activity':'catalog',{})
         if(!current()||slot.version!==version)return
         if(paged){
-          for(const {sessionId,running} of page.rows){
+          for(const {sessionId,running,channel} of page.rows){
             const id=key(p.name,'gateway',sessionId)
             const row=p.rows.get(id)
+            if(row&&channel)markChannel(p,row,channel)
             if(row&&typeof running==='boolean'&&!p.sessions.get(id)?.run)row.running=running
           }
         }else catalog(p,page,false)
@@ -329,11 +348,12 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
   async function desktopView(p,id,version,data,recheck,cwd){
     const what=data?.action??'read'
     const row=p.rows.get(id)
+    if(row?.channel&&!['read','open','older'].includes(what))fail('外部渠道会话仅支持查看，请在原渠道操作。',403)
     if(what!=='new'&&!row)fail('请刷新 Hermes 会话列表。',404)
     let s=p.sessions.get(id)
     if(s)s.version=(s.version??0)+1
-    if(!s&&!['new','open'].includes(what))fail('请重新打开会话。')
-    if(!s&&p.sessions.size>=20)fail('已打开 20 条会话，请在 Web 任务结束后断开再连接。')
+    if(!row?.channel&&!s&&!['new','open'].includes(what))fail('请重新打开会话。')
+    if(!row?.channel&&!s&&p.sessions.size>=20)fail('已打开 20 条会话，请在 Web 任务结束后断开再连接。')
     if(what==='older'){
       if(!valid(data.cursor))fail('请重新打开会话再加载历史。',400)
       const page=await p.client.request('older',{sid:row.sessionId,cursor:data.cursor})
@@ -395,6 +415,12 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       if(p.rows.has(id))fail('请刷新核对会话。')
       p.rows.set(id,{id,title:'新会话',project:view.project||'Hermes',projectKey:view.projectKey,sessionId})
     }else if(row.sessionId!==sessionId)fail('会话已变化，请重新打开。')
+    // Read-only history is cached by the gateway, not as an attached control session.
+    if(row&&(row.channel||view.channel)){
+      markChannel(p,row,view.channel)
+      return {id,title:row.title,project:row.project,projectKey:row.projectKey,updatedAt:row.updatedAt,
+        pinned:row.pinned,...view,channel:row.channel,desktop:true}
+    }
     if(!s){
       const canonical=canonicalSessionId??sessionId
       s=[...p.sessions.values()].find(existing=>existing.canonical===canonical)
@@ -520,7 +546,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     const result=await dispatch(path,data,principal,recheck,access)
     if(result?.epoch&&Array.isArray(result.rows))result.capabilities=capabilities(result,access)
     if(result?.id&&Array.isArray(result.messages)){
-      if(data?.action!=='older')result.attachments=true
+      if(data?.action!=='older'&&!result.channel)result.attachments=true
       // Project only the browser copy. Replayed text and history signatures
       // must retain their original values for the next revision check.
       result.messages=result.messages.map(m=>m.role==='user'&&typeof m.text==='string'
@@ -544,7 +570,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       const slot=instances.get(match[1])
       const p=slot?.scope===scope&&!(slot.local&&access.proxy)?slot.p:undefined
       if(!p||p.dead)return {connected:false,scope,rows:[]}
-      return {connected:true,scope,rows:[...p.rows.values()].map(row=>overviewRow(p,row))}
+      return {connected:true,scope,rows:visibleRows(p).map(row=>overviewRow(p,row))}
     }
     const found=await installed(path==='/platforms')
     if(path==='/platforms'&&data===undefined)return {scope,installed:names.filter(n=>found[n]),autoConnect:!access.proxy}
