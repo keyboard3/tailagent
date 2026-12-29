@@ -535,3 +535,17 @@
   .shared-actions { margin-left: -14px; }
   .shared-actions summary { width: 44px; height: 44px; }
 }
+
+.phone-switches { container-type: inline-size; position: relative; display: flex; gap: 8px; margin: 4px 0 5px; }
+.phone-switches + .phone-new-action { margin: 0; padding-inline: 9px; min-height: 48px; }
+.phone-navigation-top:has(.phone-switches) { border-bottom: 1px solid var(--line); margin-inline: 12px; padding-inline: 0; }
+.phone-navigation-top:has(.phone-switches):not(:has(.phone-previous)) { padding-bottom: 3px; }
+
+@container (max-width: 245px) {
+  .phone-switches .device-list .device-trigger,
+  .phone-switches .platform-menu.compact .platform-current { gap: 4px; padding-inline: 6px; font-size: 13px; }
+}
+@container (max-width: 276px) {
+  .phone-switches .device-trigger svg:first-child { display: none; }
+}
+.phone-folder-thread.device-thread time { max-width: 48%; overflow-wrap: anywhere; }

@@ -11,7 +11,7 @@ import { hashProjectKey } from '../src/shared-display.mjs'
 
 const source = await readFile(new URL('../web/src/sidebarProjects.ts', import.meta.url), 'utf8')
 const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-const { groupProjects } = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'))
+const { groupProjects, groupDeviceThreads } = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'))
 
 test('empty Desktop projects keep their order, legacy roots bind only when unique, and later pages fill the same group', async t => {
   const root = join(homedir(), 'develop', 'sample')
@@ -65,4 +65,19 @@ test('shared picker binds an empty Desktop project to its own creation key witho
   assert.notEqual(rows[0].key,rows[0].groupKey)
   assert.equal(rows[0].source,'')
   assert.ok(!JSON.stringify(rows).includes(cwd))
+})
+
+test('all devices use device and project identities, while status groups remain combined', () => {
+  const row = { platform:'codex', host:'Mac', device:'', project:'demo', projectKey:'one', updatedAt:1 }
+  const other = { ...row, device:'remote' }
+  const feed = [row, other, { ...row, projectKey:'two' }, { ...row, running:true }, { ...other, running:true }]
+  const { groups, labels } = groupDeviceThreads(feed)
+  assert.equal(groups.length, 4)
+  assert.equal(groups[0].label, '处理中')
+  assert.equal(groups[0].rows.length, 2)
+  assert.notEqual(labels.get(''), labels.get('remote'))
+  assert.deepEqual(groups.slice(1).map(g => g.rows.length), [1,1,1])
+  assert.equal(new Set(groups.map(g => g.key)).size, 4)
+  const renamed = groupDeviceThreads(feed.map(r => r.device ? { ...r, host:'工作电脑' } : r))
+  assert.deepEqual(renamed.groups.map(g => g.key), groups.map(g => g.key))
 })

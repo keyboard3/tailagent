@@ -1,3 +1,4 @@
+import type { ActivityRow } from './activity'
 import type { Thread } from './thread'
 
 export type SidebarProject = { key: string; name: string; aliases?: string[] }
@@ -24,4 +25,35 @@ export function groupProjects(catalog: SidebarProject[], threads: Thread[], labe
     }
   }
   return [...registered.values(), ...[...other.values()].sort((a,b) => latest.get(b.key)! - latest.get(a.key)!)]
+}
+
+export function groupDeviceThreads(feed: ActivityRow[]) {
+  const recent = (row: ActivityRow) => row.recencyAt ?? row.updatedAt
+  const rows = feed.filter(row => row.platform === 'codex').sort((a,b) => recent(b) - recent(a))
+  const hosts = new Map<string, Set<string>>()
+  for (const { host, device } of rows) {
+    if (!hosts.has(host)) hosts.set(host, new Set())
+    hosts.get(host)!.add(device)
+  }
+  const labels = new Map<string, string>()
+  for (const [host, ids] of hosts) {
+    const remote = [...ids].filter(Boolean).sort()
+    for (const id of ids) {
+      const suffix = !id ? '本机' : remote.length === 1 ? '远端' : '远端 ' + (remote.indexOf(id) + 1)
+      labels.set(id, ids.size === 1 ? host : host + '（' + suffix + '）')
+    }
+  }
+  const groups = new Map<string, { key: string; label: string; priority: number; rows: ActivityRow[] }>()
+  for (const row of rows) {
+    // Status sections intentionally span devices. Project sections use stable identities.
+    const status = row.running ? '处理中' : row.unreadReply ? '未读回复' : row.pinned ? '已置顶' : ''
+    const key = status || JSON.stringify([row.device, row.projectKey ?? null, row.projectKey ? null : row.project])
+    if (!groups.has(key)) {
+      const label = status || labels.get(row.device) + ' · ' + (row.project || '其他会话')
+      const priority = ['处理中','未读回复','已置顶'].indexOf(status) + 1 || 4
+      groups.set(key, { key, label, priority, rows: [] })
+    }
+    groups.get(key)!.rows.push(row)
+  }
+  return { labels, groups: [...groups.values()].sort((a,b) => a.priority - b.priority) }
 }

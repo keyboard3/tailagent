@@ -27,7 +27,7 @@ export const activityKey:InjectionKey<Feed>=Symbol('activity')
 export const rowKey=(r:ActivityRow)=>[r.device,r.platform,r.scope,r.id].join(':')
 
 // Only list metadata, kept in this tab. Never connect a platform or issue a grant on a timer.
-export function provideActivity(windows:boolean,select:Feed['select'],allowPeers:boolean){
+export function provideActivity(windows:boolean,select:Feed['select'],allowPeers:boolean,localAlias=()=> ''){
   const rows=shallowRef<ActivityRow[]>([]),loading=shallowRef(false),note=shallowRef('')
   let timer=0,version=0,focused=false,last=0,stopped=false
   const sources=new Map<string,ActivityRow[]>()
@@ -69,7 +69,7 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
     loading.value=true
     const notes=new Set<string>()
     async function collect(peer?:Device){
-      const device=peer?.id||'',host=peer?.name||(windows?'Windows':'Mac')
+      const device=peer?.id||'',host=peer?.alias||peer?.name||localAlias()||(windows?'Windows':'Mac')
       const base=peer?'/via/'+device:''
       try{
         const sharedRoot=peer?'/api/owner'+base+'/shared':'/api/shared'

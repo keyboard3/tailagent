@@ -165,3 +165,37 @@ test('two HTTP relays route the workspace in either direction without owner take
     await assert.rejects(call(i,'/via/'+device.id+'/take',{}))
   }
 })
+
+test('entry-specific device display names persist without changing names, links or disable state',async t=>{
+  const [a,b]=await fixture(t)
+  const rename=(id,alias)=>a.call('/devices/alias',{id,alias})
+  assert.equal((await a.call('/devices')).alias,'')
+  await rename('local','  家里的电脑  ')
+  await rename(b.peer.id,'工作电脑')
+  a.start()
+  const info=await a.call('/devices')
+  assert.equal(info.alias,'家里的电脑')
+  assert.equal(info.devices[0].alias,'工作电脑')
+  assert.equal(info.devices[0].name,b.peer.name)
+  assert.equal(info.devices[0].shared,true)
+  assert.equal((await b.call('/devices')).alias,'')
+  await a.disable(true)
+  await rename(b.peer.id,'')
+  const disabled=(await a.call('/devices')).devices[0]
+  assert.equal(disabled.alias,'')
+  assert.equal(disabled.disabled,true)
+  await rename('local','')
+  assert.equal((await a.call('/devices')).alias,'')
+})
+
+test('device names reject unknown devices, malformed names and unauthorized writes',async t=>{
+  const [a]=await fixture(t)
+  const path='/devices/alias'
+  const body={id:'local',alias:'desk'}
+  for(const alias of ['a'.repeat(49),'a\nb','\u202eexe',42,null]){
+    await assert.rejects(a.call(path,{...body,alias}),{statusCode:400})
+  }
+  for(const id of ['../bad','z'.repeat(43)])await assert.rejects(a.call(path,{...body,id}),{statusCode:403})
+  await assert.rejects(a.relay.route(path,body,{...a.ctx,linkRequest:true}),{statusCode:403})
+  await assert.rejects(a.relay.route(path,body,{principal:{key:'me',recheck:async()=>false}}),{statusCode:403})
+})

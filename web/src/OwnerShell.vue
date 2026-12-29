@@ -11,7 +11,7 @@ import PhoneWorkspace from './PhoneWorkspace.vue'
 import RemoteLibrary from './RemoteLibrary.vue'
 import type { Device } from './devices'
 import { takeWorkspaceResume, useWorkspaceUpdates } from './updates'
-const props=defineProps<{device?:Device;initialPlatform?:Platform;handoffThread?:string}>()
+const props=defineProps<{ localAlias?:string; device?:Device;initialPlatform?:Platform;handoffThread?:string}>()
 const emit=defineEmits<{devices:[];home:[];restricted:[value:boolean];selection:[id:string];control:[]}>()
 const device=props.device
 const resume=ref(takeWorkspaceResume(device?.id||''))
@@ -503,7 +503,8 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
   <PlatformWorkspace v-else-if="platform !== 'codex' && platformScope && state?.platforms" :key="platform + platformScope"
     :name="platform" :scope="platformScope" :api="api" :resume="resume" :remote="!!device" />
   <PhoneWorkspace v-else-if="shared && workspace" :key="workspace.generation+':'+workspace.scope"
-    :host="device?.name || workspace.host || label" :scope="workspace.scope" :generation="workspace.generation" :base="sharedBase"
+    :host="device?.name || workspace.host || label" :host-alias="device ? props.device?.alias : props.localAlias"
+    :scope="workspace.scope" :generation="workspace.generation" :base="sharedBase"
     :api="workspaceApi" :resume="resume" :busy="!sharedReady||disconnected" :initial-id="initialId"
     @refresh="refresh()" @selected="id=>phoneSelected=id||undefined" />
   <main v-else-if="shared || (!device&&!state)" class="control-landing launch-screen" role="status">
