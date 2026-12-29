@@ -8,8 +8,10 @@ defineProps<{ title?: string; context?: string; web?: boolean; shared?: boolean;
   <div class="workspace-heading">
     <h1 v-if="title" :title="title">{{ title }}</h1>
     <div class="breadcrumb" :title="context">
-      <Globe v-if="web" :size="15" aria-hidden="true" /><Monitor v-else :size="15" aria-hidden="true" />
-      <span>{{ fullAccess ? '完整访问' : shared ? '共享工作区' : web ? 'Web 主控' : '桌面主控' }}</span>
+      <slot name="source">
+        <Globe v-if="web" :size="15" aria-hidden="true" /><Monitor v-else :size="15" aria-hidden="true" />
+        <span>{{ fullAccess ? '完整访问' : shared ? '共享工作区' : web ? 'Web 主控' : '桌面主控' }}</span>
+      </slot>
       <span v-if="context" class="workspace-context">· {{ context }}</span>
     </div>
   </div>

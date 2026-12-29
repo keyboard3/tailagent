@@ -1,18 +1,22 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, shallowReactive, watch } from 'vue'
 import { parseMessage, renderMessage, type DiagramResult } from './markdown'
+import type { Suggestion } from '../../../web/src/markdownSuggestions'
 import { renderDiagram } from './diagram-renderer'
 import DiagramPreview from '../../../web/src/DiagramPreview.vue'
 import { shallowRef, watchPostEffect } from 'vue'
+import { useCodeCopy } from '../../../web/src/useCodeCopy'
 import DiffView from '../../../web/src/DiffView.vue'
 
 defineOptions({ inheritAttrs: false })
-const props = defineProps<{ text: string; compact?: boolean }>()
+const props = defineProps<{ text: string; compact?: boolean; actions?: Suggestion[] }>()
+const emit = defineEmits<{ agree: [text: string] }>()
+const all = computed(() => props.actions?.find(action => !action.anchor))
 const maxDiagrams = 6
 const parsed = computed(() => parseMessage(props.text, props.compact))
 const results = shallowReactive(new Map<string, DiagramResult>())
 const pending = new Map<string, symbol>()
-const html = computed(() => renderMessage(parsed.value.tokens, results))
+const html = computed(() => renderMessage(parsed.value.tokens, results, props.actions))
 const body = shallowRef<HTMLElement>()
 const viewer = shallowRef<InstanceType<typeof DiagramPreview>>()
 const blocks = shallowRef<{ target: HTMLElement; source: string }[]>([])
@@ -55,13 +59,27 @@ watch(() => parsed.value.diagrams, diagrams => {
 
 onScopeDispose(() => pending.clear())
 
-async function handleLocalLink(event: MouseEvent) {
+const copyCode = useCodeCopy()
+
+async function handleMarkdownClick(event: MouseEvent) {
   if (!(event.target instanceof Element)) return
   const diagram = event.target.closest('.mermaid-preview')?.querySelector('svg')
   if (diagram) {
     event.stopPropagation()
     void viewer.value?.open(diagram, event)
     return
+  }
+  const reply = event.target.closest<HTMLButtonElement>('button.quick-agree[data-action]')
+  if (reply) {
+    event.stopPropagation()
+    const action = props.actions?.[Number(reply.dataset.action)]
+    if (action?.anchor) emit('agree', action.text)
+    return
+  }
+  const copy = event.target.closest<HTMLButtonElement>('button.copy-code')
+  if (copy) {
+    event.stopPropagation()
+    return copyCode(copy)
   }
   const button = event.target.closest<HTMLButtonElement>('.markdown-local-toggle, .markdown-local-copy')
   const path = button?.closest('.markdown-local-link')?.querySelector<HTMLElement>('.markdown-local-path')
@@ -89,12 +107,15 @@ async function handleLocalLink(event: MouseEvent) {
 
 <template>
   <DiagramPreview v-if="parsed.diagrams.length" ref="viewer" />
-  <div ref="body" v-bind="$attrs" class="markdown" v-html="html" @click="handleLocalLink"></div>
+  <div ref="body" v-bind="$attrs" class="markdown" v-html="html" @click="handleMarkdownClick"></div>
   <Teleport v-for="(block, index) in blocks" :key="index" :to="block.target">
     <DiffView :source="block.source" />
   </Teleport>
+  <button v-if="all" class="quick-agree agree-all" type="button" @click.stop="emit('agree', all.text)">{{ all.label }}</button>
 </template>
 
+<style scoped src="../../../web/src/codeBlocks.css"></style>
+<style scoped src="../../../web/src/quickAgree.css"></style>
 <style scoped>
 .markdown :deep(.markdown-local-toggle),
 .markdown :deep(.markdown-local-copy) {

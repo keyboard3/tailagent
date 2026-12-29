@@ -7,6 +7,8 @@ import { deviceKey } from './devices'
 import { activityKey, type ActivityRow } from './activity'
 import { projectLabel } from './thread'
 import { orderShortcuts } from './quickOrder'
+import QuickSwipe from './QuickSwipe.vue'
+import { protectedRow, useQuickDismissals, type QuickState } from './quickDismiss'
 import { CornerUpLeft, MessagesSquare, X } from 'lucide-vue-next'
 
 type Row = { id: string; title: string; project: string; updatedAt?: number; pinned?: boolean; running?: boolean; sharedPin?: boolean }
@@ -26,14 +28,14 @@ const devices=inject(deviceKey)
 const platform = hub?.current.value || 'codex'
 const labels = { codex: 'Codex', hermes: 'Hermes', deepseek: 'DeepSeek' }
 const feed=inject(activityKey)
-type Choice = Row & { visitedAt?: number; visitOrder?: number; last?: boolean; platform: Platform; device?:string;host?:string;session?:string;live?:ActivityRow }
+type Choice = Row & QuickState & { source?:string; visitOrder?: number; last?: boolean; platform: Platform; device?:string;host?:string;session?:string;live?:ActivityRow }
 const visits=ref<ReturnType<typeof acrossDevices>>([])
 const all=ref(false)
 const query=ref('')
 const here=computed(()=>devices?.current.value?.id||'')
 const keyOf=(r:Choice)=>[r.device??here.value,r.platform,r.session||r.id].join(':')
 const waitingLabels={waitingAnswer:'待答',waitingApproval:'待审批',waitingBoth:'待答和审批',waitingHermes:'在 Hermes 中确认'}
-const needsAction=(r:ActivityRow)=>!!r.attention||r.reviewPending===true
+const needsAction=protectedRow
 const progress=(r:ActivityRow)=>needsAction(r)||r.running||r.unreadReply||r.ended
 const live=computed(()=>(feed?.rows.value||[]).filter(r=>
   needsAction(r)||r.device!==here.value||r.platform!==platform||r.id!==props.current))
@@ -48,7 +50,7 @@ function status(r:ActivityRow){
   if(r.running)return (r.phase||'运行中')+(r.tools?' · '+r.tools+' 个工具':'')
   return r.unreadReply?'新回复':r.ended?'已结束':''
 }
-const choices=computed(()=>{
+const candidates=computed(()=>{
   if(!opened.value)return []
   const map=new Map<string,Choice>()
   for(const row of live.value)map.set(keyOf(row),{...row,live:row})
@@ -73,10 +75,14 @@ const choices=computed(()=>{
     if(existing?.visitedAt!==undefined)continue
     if(!existing&&(sameWorkspace||visit.device===undefined&&
       (!hub||visit.platform!=='codex'&&!hub.installed.value.includes(visit.platform))))continue
-    map.set(key,{...(existing??shortcut),visitedAt:visit.at,visitOrder,last:first})
+    map.set(key,{...(existing??shortcut),visitedAt:visit.at,source:visit.source,visitOrder,last:first})
     first=false
   }
-  const rows=orderShortcuts([...map.values()].sort((a,b)=>time(b.updatedAt)-time(a.updatedAt)),all.value)
+  return [...map.values()].sort((a,b)=>time(b.updatedAt)-time(a.updatedAt))
+})
+const {dismiss,visible}=useQuickDismissals(candidates,r=>JSON.stringify([r.source,keyOf(r)]))
+const choices=computed(()=>{
+  const rows=orderShortcuts(all.value?candidates.value:candidates.value.filter(visible),all.value)
   if(all.value){
     const q=query.value.trim().toLowerCase()
     return rows.filter(r=>[r.title,r.host,labels[r.platform],r.project,r.live?.access,r.live&&status(r.live)].join(' ').toLowerCase().includes(q))
@@ -179,21 +185,24 @@ onBeforeUnmount(close)
       <input v-if="all" v-model="query" type="search" placeholder="搜索设备、平台、项目或会话" aria-label="搜索全部会话" />
       <div v-if="feed?.note.value" class="quick-empty" role="status">{{feed.note.value}}</div>
       <div v-if="!choices.length" class="quick-empty">{{ feed?.loading.value?'正在同步…':query?'没有匹配的会话':'暂无其他会话' }}</div>
-      <button v-for="(row,index) in choices" :key="keyOf(row)" type="button"
-        class="quick-row" :data-first="index===0" :class="{ previous: row.last, waiting: row.live && needsAction(row.live) }" @click="pick(row)">
-        <CornerUpLeft v-if="row.last" :size="13" aria-label="上次" />
-        <AgentIcon v-if="all" :name="row.platform" />
-        <span class="quick-name">{{ row.title || '未命名会话' }}
-          <small v-if="row.live && (progress(row.live)||all)">
-            <b v-if="progress(row.live)" :class="{running:row.running&&!needsAction(row.live)}">{{ status(row.live) }}</b>
-            {{ row.project||needsAction(row.live) ? projectLabel(row.project||'') : '' }}
-          </small>
-        </span>
-        <span class="quick-source">
-          <span class="quick-tag" :class="row.platform"><span v-if="row.host || devices?.current.value">{{ row.host || 'Mac' }}</span>{{ labels[row.platform] }}</span>
-          <small v-if="row.live?.access">{{ row.live.access }}</small>
-        </span>
-      </button>
+      <QuickSwipe v-for="(row,index) in choices" :key="keyOf(row)" :title="row.title"
+        :enabled="!all && !needsAction(row)" @dismiss="dismiss(row)">
+        <button type="button" class="quick-row" :data-first="index===0"
+          :class="{ previous: row.last, waiting: row.live && needsAction(row.live) }" @click="pick(row)">
+          <CornerUpLeft v-if="row.last" :size="13" aria-label="上次" />
+          <AgentIcon v-if="all" :name="row.platform" />
+          <span class="quick-name">{{ row.title || '未命名会话' }}
+            <small v-if="row.live && (progress(row.live)||all)">
+              <b v-if="progress(row.live)" :class="{running:row.running&&!needsAction(row.live)}">{{ status(row.live) }}</b>
+              {{ row.project||needsAction(row.live) ? projectLabel(row.project||'') : '' }}
+            </small>
+          </span>
+          <span class="quick-source">
+            <span class="quick-tag" :class="row.platform"><span v-if="row.host || devices?.current.value">{{ row.host || 'Mac' }}</span>{{ labels[row.platform] }}</span>
+            <small v-if="row.live?.access">{{ row.live.access }}</small>
+          </span>
+        </button>
+      </QuickSwipe>
     </dialog>
   </Teleport>
 </template>
@@ -220,7 +229,7 @@ button.quick-trigger {
   overflow: auto; overscroll-behavior: contain;
 }
 .quick-panel::backdrop { background: rgba(10,28,26,.12); }
-.quick-panel header { position:sticky;top:-5px;background:var(--raised);padding: 0 0 0 11px; display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 12px; font-weight: 550; }
+.quick-panel header { position:sticky;z-index:1;top:-5px;background:var(--raised);padding: 0 0 0 11px; display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 12px; font-weight: 550; }
 .quick-panel button { display: flex; align-items: center; border: 0; background: transparent; color: inherit; touch-action: manipulation; }
 .quick-panel header button { width: 36px; height: 34px; justify-content: center; border-radius: 10px; }
 .quick-panel .quick-row { width: 100%; min-height: 44px; padding: 7px 11px; gap: 10px; border-radius: 12px; text-align: left; font-size: 14px; }
@@ -240,7 +249,7 @@ button.quick-trigger {
 .waiting-total,.waiting .quick-name b { color: light-dark(#934400,#ffc582); font-weight: 650; }
 .waiting-total { margin-left: 8px; }
 .quick-panel .waiting { color: var(--ink); background: light-dark(#fff5e7,#392c20); }
-.quick-panel .waiting + .waiting { margin-top: 3px; }
+.quick-panel .quick-swipe:has(.waiting) + .quick-swipe:has(.waiting) { margin-top: 3px; }
 .quick-panel button:active { background: var(--control-hover); }
 .quick-panel button:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
 </style>

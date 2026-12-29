@@ -13,6 +13,8 @@ const added={key:'a'.repeat(43),name:folder.name}
 const created={key:'c'.repeat(43),name:'新项目'}
 const info={model:'demo-model',provider:'demo-provider',totalTokens:12345,contextUsed:0,contextSize:64000}
 const draft='第一行\n第二行\n第三行'
+const code='const value = "<demo>"'
+const answer=['模拟回复完成','','~~~js',code,'~~~','','- **D1（推荐）**：保留图片。','- **D2**：到期删除。'].join('\n')
 
 async function checkComposer(page,mobile){
   const input=page.getByLabel('平台消息',{exact:true})
@@ -65,11 +67,15 @@ async function checkComposer(page,mobile){
   await input.fill(draft)
   await send.click()
   await page.getByText('模拟回复完成',{exact:true}).waitFor()
+  await page.getByRole('button',{name:'复制回答',exact:true}).click()
+  assert.equal(await page.evaluate(()=>window.copiedText),answer)
+  await page.getByRole('button',{name:'复制代码',exact:true}).click()
+  assert.equal(await page.evaluate(()=>window.copiedText.trimEnd()),code)
   assert.equal(await input.inputValue(),'')
   assert.ok(await send.isDisabled())
 }
 
-async function scene(browser,companion,mobile){
+async function scene(browser,companion,mobile,name){
   const origin=companion?'https://fixture.invalid':mobile?'https://relay.example.ts.net:10443':'http://127.0.0.1:4327'
   const page=await browser.newPage({...mobile?devices['Pixel 7']:{viewport:{width:1260,height:850}},serviceWorkers:'block'})
   page.setDefaultTimeout(8500)
@@ -77,8 +83,7 @@ async function scene(browser,companion,mobile){
   page.on('pageerror',error=>errors.push(error))
   const asset=createWebAssets({dist:fileURLToPath(new URL(companion?'../platform-companion/dist/':'../dist/',import.meta.url))})
   const api=companion?'/api/platforms':'/api/owner/platforms'
-  const name=mobile?'hermes':'deepseek'
-  const other=mobile?'deepseek':'hermes'
+  const other=name==='hermes'?'deepseek':'hermes'
   const desktop=name==='hermes'
   const rows=[]
   const views=new Map()
@@ -109,6 +114,9 @@ async function scene(browser,companion,mobile){
     await panel.waitFor({state:'detached'})
   }
   await page.addInitScript(({scope,name})=>localStorage.setItem('tailagent:active:'+scope,name),{scope,name})
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,'clipboard',{value:{async writeText(text){window.copiedText=text}}})
+  })
   await page.route('**/*',async route=>{
     try{
       const req=route.request()
@@ -150,10 +158,15 @@ async function scene(browser,companion,mobile){
       assert.equal(data.epoch,epoch)
       if(data.action==='send'){
         const view=views.get(id)
-        assert.deepEqual(data,{epoch,action:'send',revision:view.revision,text:draft})
+        assert.deepEqual(data,{epoch,action:'send',revision:view.revision,text:sends===0?draft:'D1 保留图片。'})
         sends++
         view.revision++
-        view.messages=[{role:'user',text:draft},{role:'answer',text:'模拟回复完成'}]
+        if(sends===1){
+          view.messages=[{role:'user',text:draft},{role:'tool',text:'查看文件成功'},
+            {role:'tool',text:'运行命令失败'},{role:'answer',text:answer}]
+        }else{
+          view.messages.push({role:'user',text:data.text},{role:'answer',text:'已收到快捷回复'})
+        }
         return await reply(view)
       }
       assert.equal(id,undefined)
@@ -214,6 +227,20 @@ async function scene(browser,companion,mobile){
     await account({})
     await button('新建会话').click()
     await checkComposer(page,mobile)
+    const tools=page.locator('.phone-message--tool')
+    const toggle=tools.locator('summary,button').first()
+    const detail=tools.getByText('运行命令失败',{exact:true})
+    assert.equal(await detail.isVisible(),false)
+    await toggle.click()
+    await detail.waitFor()
+    await toggle.click()
+    await detail.waitFor({state:'hidden'})
+    const input=page.getByLabel('平台消息',{exact:true})
+    await input.fill('保留这段草稿')
+    await button('采用').evaluate(el=>{el.click();el.click()})
+    await page.getByText('已收到快捷回复',{exact:true}).waitFor()
+    assert.equal(await input.inputValue(),'保留这段草稿')
+    assert.equal(await button('采用').count(),0)
     if(!companion){
       await button('快速切换会话').click()
       await button('全部会话').click()
@@ -221,7 +248,7 @@ async function scene(browser,companion,mobile){
       await button('关闭常用会话').click()
     }
     assert.deepEqual(selected,[added.key,created.key,undefined])
-    assert.equal(sends,1)
+    assert.equal(sends,2)
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     assert.deepEqual(errors,[])
     console.log('PASS',companion?'companion':'main',mobile?'mobile':'desktop',name,'projects, account, auto-connect and composer')
@@ -233,5 +260,7 @@ async function scene(browser,companion,mobile){
 
 const browser=await chromium.launch({channel:'chrome'})
 try{
-  for(const companion of [false,true])for(const mobile of [false,true])await scene(browser,companion,mobile)
+  for(const companion of [false,true])for(const mobile of [false,true]){
+    for(const name of ['hermes','deepseek'])await scene(browser,companion,mobile,name)
+  }
 }finally{await browser.close()}

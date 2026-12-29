@@ -1,0 +1,60 @@
+.shared-chat .phone-message .markdown { font-size: 16px; line-height: 1.65; }
+@media (width > 700px) {
+  :root:not([data-theme="dark"]) .shared-chat .phone-message:not(.phone-message--user) .markdown {
+    color: #1b1e21;
+  }
+  :root:not([data-theme="dark"]) .shared-chat .phone-message .markdown a {
+    color: #006de5;
+    text-decoration: none;
+  }
+  :root:not([data-theme="dark"]) .shared-chat .phone-message .markdown a:is(:hover, :focus-visible) {
+    text-decoration: underline;
+  }
+  .shared-chat .phone-message .markdown > p + p { margin-top: 1em; }
+  .shared-chat .phone-message .markdown :is(ul, ol) {
+    padding-inline-start: 2em;
+    margin-block: 0;
+  }
+  .shared-chat .phone-message .markdown > p:has(+ :is(ul, ol)) { margin-bottom: .25em; }
+  .shared-chat .phone-message .markdown > :is(ul, ol) + p { margin-top: .5em; }
+}
+:is(.shared-chat .phone-turn, .shared-chat.phone-turn) > .phone-message { margin-block: 19px; }
+.shared-chat.phone-turn > .phone-message.phone-message--tool { margin-block: 6px; }
+.shared-chat .phone-message--user.phone-message { margin-bottom: 40px; }
+:root .shared-chat .phone-message--user .phone-user-bubble {
+  background: #e7f3ff;
+  color: #0c294f;
+  max-width: 70%;
+  padding: 10px 16px;
+  border-radius: 22px;
+  font-size: 16px;
+  line-height: 1.65;
+}
+.shared-chat .question-replies dt {
+  font-size: inherit;
+  color: inherit;
+  opacity: .66;
+  border: none;
+  padding: 0;
+}
+.shared-chat .question-replies dd { margin-top: 4px; font-weight: 400; }
+:root[data-theme="dark"] .shared-chat .phone-message--user .phone-user-bubble {
+  background: #173655;
+  color: #e0efff;
+}
+@media (width <= 700px) {
+  .shared-chat .phone-message .markdown { font-size: 15px; }
+  :is(.shared-chat .phone-turn, .shared-chat.phone-turn) > .phone-message { margin-block: 14px; }
+  .shared-chat.phone-turn > .phone-message--answer:has(+ .phone-message--tool, + .progress) { margin-bottom: 0; }
+  .shared-chat.phone-turn > .phone-message--answer + .phone-message--tool,
+  .shared-chat.phone-turn > .phone-message--answer + .phone-message--tool .shared-steps { margin-top: 0; }
+  .shared-chat .phone-turn > .phone-message--answer:has(+ .shared-steps) { margin-bottom: 0; }
+  .shared-chat .phone-turn > .phone-message--answer + .shared-steps { margin-top: 0; }
+  .shared-chat .phone-message--user.phone-message { margin-bottom: 24px; }
+  :root .shared-chat .phone-message--user .phone-user-bubble {
+    max-width: 90%;
+    padding: 8px 13px;
+    font-size: 15px;
+    border-radius: 18px;
+  }
+}

@@ -3,6 +3,7 @@ import { names, type Platform } from './platform'
 type Visit = { platform: Platform; alias: string; title: string; at: number; id?: string }
 type Local = Visit & { id: string }
 const sources = new Map<Platform, string>()
+export const visitSource = (platform: Platform) => sources.get(platform)
 const isPrivateHost = location.protocol === 'https:' && /^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(location.hostname)
 export const splitCodex = isPrivateHost && location.port === '10443' && document.documentElement.hasAttribute('data-companion')
 const maxAge = 30 * 60 * 1000

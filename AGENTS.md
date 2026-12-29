@@ -1,3 +1,11 @@
+# TailAgent 跨平台体验
+
+- Codex、Hermes 和 DeepSeek Harness 的共同能力应有一致的视觉和交互。改动会话 UI 时，先核对主站和 platform-companion 的对应入口，优先渐进复用公共组件。平台适配层负责提供真实能力、权限和执行状态，界面只展示有依据的操作和反馈。
+
+# TailAgent 部署
+
+- 日常重新部署默认直接更新安装目录，不再额外保留旧版程序或网页备份。先构建验证，最后切换网页入口并核对线上资源。
+
 # TailAgent 效果图交付
 
 - 回复中要展示本轮生成的界面截图、效果图时，先检查图片，再运行 `node scripts/export-preview.mjs .tmp/example.png`。一次可列出多张图片，只传准备分享的文件。

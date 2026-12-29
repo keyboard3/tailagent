@@ -18,7 +18,7 @@ pending.updatedAt = 2
 const deepseek = { id: randomUUID(), title: '从未访问的 DeepSeek 会话', project: '', updatedAt: 999 }
 const threads = [restored, first, second, last, pending]
 
-const browser = await chromium.launch({ channel: 'msedge' })
+const browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : 'chrome' })
 const errors = []
 try {
   const page = await browser.newPage({ ...devices['Pixel 7'], deviceScaleFactor: 1, serviceWorkers: 'block' })
@@ -91,6 +91,36 @@ try {
   await quick.click()
   await row(pending.title).waitFor()
   assert.deepEqual(await names(), [pending.title, last.title, second.title, first.title])
+  async function swipeLeft(title) {
+    const target = row(title)
+    const box = await target.boundingBox()
+    const x = box.x + box.width - 50
+    const y = box.y + box.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x - 150, y, { steps: 10 })
+    await page.mouse.up()
+  }
+  assert.equal(await panel.getByRole('button', { name: '从常用移出 ' + pending.title }).count(), 0)
+  await swipeLeft(pending.title)
+  await row(pending.title).waitFor()
+  await swipeLeft(second.title)
+  await row(second.title).waitFor({ state: 'detached' })
+  await row(pending.title).waitFor()
+  await close()
+  await quick.click()
+  await row(pending.title).waitFor()
+  assert.equal(await row(second.title).count(), 0)
+  await close()
+  await select(second)
+  await select(last)
+  await quick.click()
+  await row(second.title).waitFor()
+  await swipeLeft(second.title)
+  await row(second.title).waitFor({ state: 'detached' })
+  second.running = true
+  ++status.activityRevision
+  await row(second.title).getByText('运行中', { exact: true }).waitFor()
   assert.deepEqual(errors, [])
 } finally {
   await browser.close()

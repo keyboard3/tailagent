@@ -9,6 +9,7 @@ import { useProjectPreview } from './projectPreview'
 import { pinnedFirst, projectLabel, titleOf, type Thread } from './thread'
 import AgentIcon from './AgentIcon.vue'
 import PinnedThreadRow from './PinnedThreadRow.vue'
+import { usePlatformPins } from './platformPins'
 
 const props=defineProps<{
   scope:string; selected?:string; disabled:boolean; localRows?:Thread[]; projects?:SidebarProject[]
@@ -18,6 +19,7 @@ const emit=defineEmits<{open:[row:ActivityRow]; unpin:[row:ActivityRow]; create:
 const devices=inject(deviceKey)!
 const feed=inject(activityKey)!
 const hub=inject(platformKey)!
+const pins=usePlatformPins()
 const agent=computed(()=>devices.filter.value)
 const mixed=computed(()=>agent.value==='all')
 const here=computed(()=>devices.current.value?.id??'')
@@ -38,7 +40,7 @@ const selected=(r:ActivityRow)=>current(r)&&r.id===props.selected
 const recent=(r:Thread)=>r.recencyAt??r.updatedAt??0
 const rows=computed(()=>{
   const visible=feed.rows.value.filter(r=>within(r.device)&&(mixed.value||agent.value===r.platform))
-  const combined=new Map(visible.map(r=>[rowKey(r),r]))
+  const combined=new Map(visible.map(r=>[rowKey(r),r.platform==='codex'?r:pins.withPin(r.scope,r.platform,r)]))
   if(mixed.value||agent.value==='codex'){
     for(const source of catalogs.value){
       const local=activeCatalog(source)&&props.localRows
@@ -102,6 +104,11 @@ function open(row:ActivityRow){
   if(current(row))emit('open',row)
   else feed.select(row)
 }
+function unpin(row:ActivityRow){
+  if(props.disabled||props.pinning||!row.pinned)return
+  if(row.platform!=='codex')pins.setPin(row.scope,row.platform,row.id,false)
+  else if(current(row))emit('unpin',row)
+}
 const dialog=ref<HTMLDialogElement>()
 function create(source:DeviceCatalog,key=''){
   dialog.value?.close()
@@ -129,6 +136,7 @@ function createExternal(name:External){
   <nav ref="list" @scroll.passive="rememberScroll" class="phone-thread-list combined-list" :aria-label="devices.all.value?'全部设备会话':'全部智能体会话'">
     <p v-if="listError" class="phone-list-note" role="status">{{listError}}</p>
     <p v-if="pinError" class="phone-list-note" role="status">{{pinError}}</p>
+    <p v-if="pins.pinError.value" class="phone-list-note" role="alert">{{pins.pinError.value}}</p>
     <p v-if="feed.note.value" class="phone-list-note">{{ feed.note.value }}</p>
     <p v-if="!groups.length" class="phone-list-note">{{feed.loading.value?'正在同步设备…':'暂无可用会话'}}</p>
     <section v-for="g of groups" :key="g.name" class="phone-group" :data-group="g.name">
@@ -156,9 +164,9 @@ function createExternal(name:External){
       <template v-else-if="g.name==='已置顶'">
         <template v-if="!expanded.has('hidePins')">
           <PinnedThreadRow v-for="r in showPins?g.rows:g.rows.slice(0,5)" :key="rowKey(r)"
-            :thread="current(r)&&r.platform==='codex'?r:{...r,canPin:undefined}" :selected="selected(r)" :disabled="disabled"
+            :thread="r.platform!=='codex'?{...r,canPin:false}:current(r)?r:{...r,canPin:undefined}" :selected="selected(r)" :disabled="disabled"
             :busy="disabled||!!pinning" :waiting="current(r)&&pinning===r.id" :running="!!r.running" :unread="!!r.unreadReply"
-            @select="open(r)" @unpin="emit('unpin',r)">
+            @select="open(r)" @unpin="unpin(r)">
             <template #icon><AgentIcon v-if="mixed" :name="r.platform" :title="agentLabels[r.platform]"/></template>
             <template #device><time v-if="devices.all.value" class="host">{{host(r.device)}}</time></template>
           </PinnedThreadRow>

@@ -47,11 +47,11 @@ try{
     if(path==='/api/owner/status')return send({sharedWorkspace:true,platforms:true,platformOverview:true,host:'Mac',mode:'desktop',trusted:true,generation:randomUUID()})
     if(path==='/api/owner/platforms')return send({scope:'e'.repeat(43),installed:['hermes','deepseek']})
     if(path==='/api/owner/platforms/hermes/'+'h'.repeat(43)){
-      return send({id:'h'.repeat(43),title:'整理会议纪要',revision:1,messages:[{role:'answer',text:'会议正文'}]})
+      return send({id:'h'.repeat(43),title:'整理会议纪要',pinned:true,revision:1,messages:[{role:'answer',text:'会议正文'}]})
     }
     if(path==='/api/owner/platforms/hermes'||path==='/api/owner/platforms/deepseek'){
       const hermes=path.endsWith('hermes')
-      return send({scope:'e'.repeat(43),connected:true,epoch:'epoch',rows:[{id:'h'.repeat(43),title:hermes?'整理会议纪要':'分析行业趋势',running:false,pinned:hermes,updatedAt:1750000000}]})
+      return send({scope:'e'.repeat(43),connected:true,epoch:'epoch',rows:[{id:'h'.repeat(43),title:hermes?'整理会议纪要':'分析行业趋势',running:false,pinned:true,updatedAt:1750000000}]})
     }
     const remote=path.startsWith(prefix+'/')
     const root=remote?prefix:'/api/shared'
@@ -69,6 +69,7 @@ try{
     if(path===root+'/workspace/status')return send({host:remote?'Windows':'Mac',available:true,scope:remote?remoteScope:'x'.repeat(43),generation})
     if(path.startsWith(root+'/workspace/')&&req.headers()['x-owner-generation']===generation&&req.method()==='GET'){
       const target=path.slice(root.length+10)
+      if(target==='/threads/'+id+'/live')return send({items:[]})
       if(target==='/threads'){
         if(remote&&holdList)await listGate
         if(remote&&remoteError)return route.fulfill({status:remoteError,json:{}})
@@ -135,16 +136,29 @@ try{
     await folders.filter({hasText:'远端'}).click()
     await btn('切换平台').click()
     await btn('全部智能体').click()
-    await list.getByText('整理会议纪要',{exact:true}).waitFor()
-    await list.getByText('分析行业趋势',{exact:true}).waitFor()
+    await list.locator('.phone-thread').getByText('整理会议纪要',{exact:true}).waitFor()
+    await list.locator('.phone-thread').getByText('分析行业趋势',{exact:true}).waitFor()
     await page.waitForFunction(()=>['codex','hermes','deepseek'].every(n=>document.querySelector('.combined-list img.'+n)?.naturalWidth>0))
+    const pins=list.locator('[data-group="已置顶"]')
+    const recent=list.locator('[data-group="最近会话"]')
+    for(const title of ['整理会议纪要','分析行业趋势']){
+      const row=pins.locator('.phone-thread').filter({hasText:title})
+      await row.dispatchEvent('pointerdown',{pointerType:'touch',isPrimary:true})
+      const menu=page.getByRole('dialog',{name:'置顶会话操作'})
+      await menu.getByRole('button',{name:'取消置顶',exact:true}).click()
+      await recent.getByText(title,{exact:true}).waitFor()
+    }
     await btn('新建会话').click()
     assert.equal(await page.getByRole('dialog',{name:'选择执行设备和智能体'}).locator('button').count(),5)
     await btn('关闭').click()
     await page.reload()
-    await list.getByText('整理会议纪要',{exact:true}).waitFor()
-    await list.getByText('整理会议纪要',{exact:true}).click()
+    await recent.getByText('整理会议纪要',{exact:true}).waitFor()
+    await recent.getByText('分析行业趋势',{exact:true}).waitFor()
+    await list.locator('.phone-thread').getByText('整理会议纪要',{exact:true}).click()
     await page.getByText('会议正文',{exact:true}).first().waitFor()
+    await page.locator('.current-thread').getByRole('button',{name:'置顶：整理会议纪要',exact:true}).click()
+    await pins.locator('.phone-thread').getByText('整理会议纪要',{exact:true}).waitFor()
+    assert.equal(await recent.getByText('分析行业趋势',{exact:true}).count(),1)
     await list.locator('.phone-folder-add').filter({visible:true}).last().waitFor()
     await list.getByRole('button',{name:/在 Mac（远端.*） 的 demo 新建会话/}).click()
     await page.locator('.new-project',{hasText:'远端目录'}).waitFor()
@@ -153,8 +167,8 @@ try{
     await btn('切换平台').click()
     await page.locator('.platform-choices button').filter({hasText:'DeepSeek'}).click()
     assert.equal(await list.getByText('本机测试',{exact:true}).count(),0)
-    assert.equal(await list.getByText('整理会议纪要',{exact:true}).count(),0)
-    assert.equal(await list.getByText('分析行业趋势',{exact:true}).count(),1)
+    assert.equal(await list.locator('.phone-thread').getByText('整理会议纪要',{exact:true}).count(),0)
+    assert.equal(await list.locator('.phone-thread').getByText('分析行业趋势',{exact:true}).count(),1)
     await btn('切换平台').click()
     await page.locator('.platform-choices button').filter({hasText:'Codex'}).click()
     const local=list.getByText('本机测试',{exact:true})

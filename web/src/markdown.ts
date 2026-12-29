@@ -1,5 +1,6 @@
+import { codeBlocks } from './codeBlocks'
 import MarkdownIt from 'markdown-it'
-import type { Suggestion } from './suggestion'
+import { buttonsFor, suggestionButtons, type Suggestion } from './markdownSuggestions'
 import { windowsLinks } from '../../src/markdown-windows.mjs'
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true })
@@ -89,18 +90,14 @@ function diagramKey(index: number, token: Token) {
   return `${index}:${token.content}`
 }
 
-function codeBlock(html: string, language = '') {
-  return `<div class="code-block"><div class="code-toolbar"><span>${escape(language)}</span><button type="button" class="copy-code" aria-label="复制代码"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg><span role="status">复制代码</span></button></div>${html}</div>\n`
-}
-
-const originalCodeRenderer = markdown.renderer.rules.code_block!
-markdown.renderer.rules.code_block = (...args) => codeBlock(originalCodeRenderer(...args))
+markdown.use(codeBlocks)
+markdown.use(suggestionButtons)
 const originalFenceRenderer = markdown.renderer.rules.fence!
 markdown.renderer.rules.fence = (tokens, index, options, env, renderer) => {
   const token = tokens[index]
   if (token.meta?.diff) return '<div data-diff-block="' + index + '"></div>\n'
   const diagrams = env?.diagrams as ReadonlyMap<string, DiagramResult> | undefined
-  const source = codeBlock(originalFenceRenderer(tokens, index, options, env, renderer), token.info.trim().split(/\s+/)[0])
+  const source = originalFenceRenderer(tokens, index, options, env, renderer)
   if (!token.meta?.diagram || !diagrams) return source
   const result = diagrams.get(diagramKey(index, token))
   const preview = result && 'svg' in result
@@ -124,44 +121,6 @@ export function parseMessage(text: string, compact = false) {
   return { tokens, diagrams }
 }
 
-export function inlineText(token: Token) {
-  if (token.type === 'text' || token.type === 'code_inline') return token.content
-  return token.type === 'softbreak' || token.type === 'hardbreak' ? '\n' : ''
-}
-
-// Only the numeric action index enters the markup. The actual reply stays in Vue.
-type Insertion = { offset: number; html: string }
-for (const type of ['text', 'code_inline']) {
-  const original = markdown.renderer.rules[type]!
-  markdown.renderer.rules[type] = (tokens, index, options, env, renderer) => {
-    const token = tokens[index]
-    const inserts = (env?.buttons as Map<Token, Insertion[]> | undefined)?.get(token)
-    if (!inserts) return original(tokens, index, options, env, renderer)
-    if (type === 'code_inline') return original(tokens, index, options, env, renderer) + inserts[0].html
-    let from = 0, html = ''
-    for (const { offset, html: button } of inserts) {
-      html += escape(token.content.slice(from, offset)) + button
-      from = offset
-    }
-    return html + escape(token.content.slice(from))
-  }
-}
-
 export function renderMessage(tokens: Token[], diagrams: ReadonlyMap<string, DiagramResult>, actions?: Suggestion[]) {
-  const buttons = new Map<Token, Insertion[]>()
-  actions?.forEach(({ anchor, label }, index) => {
-    if (!anchor) return
-    let offset = anchor.end
-    for (const child of tokens[anchor.block]?.children ?? []) {
-      const length = inlineText(child).length
-      if (offset > length) { offset -= length; continue }
-      if (child.type !== 'text' && child.type !== 'code_inline') return
-      const html = `<button type="button" class="quick-agree" data-action="${index}" title="发送选择并保留草稿">${escape(label)}</button>`
-      const list = buttons.get(child) ?? []
-      list.push({ offset, html })
-      buttons.set(child, list)
-      break
-    }
-  })
-  return markdown.renderer.render(tokens, markdown.options, { diagrams, buttons })
+  return markdown.renderer.render(tokens, markdown.options, { diagrams, buttons: buttonsFor(markdown, tokens, actions) })
 }

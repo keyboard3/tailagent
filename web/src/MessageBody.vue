@@ -7,6 +7,7 @@ import { parseMessage, renderMessage, type DiagramResult } from './markdown'
 import { renderDiagram } from './diagram-renderer'
 import DiagramPreview from './DiagramPreview.vue'
 import { shallowRef, watchPostEffect } from 'vue'
+import { useCodeCopy } from './useCodeCopy'
 import DiffView from './DiffView.vue'
 
 defineOptions({ inheritAttrs: false })
@@ -73,28 +74,7 @@ function comparablePath(path: string) {
   return /^[a-z]:[\\/]/i.test(path) ? path.replaceAll('\\', '/') : path
 }
 
-const copyTimers = new Map<HTMLButtonElement, number>()
-onScopeDispose(() => copyTimers.forEach(timer => window.clearTimeout(timer)))
-
-async function copyCode(button: HTMLButtonElement) {
-  const code = button.closest('.code-block')?.querySelector('pre > code')
-  const label = button.querySelector('span')
-  if (!code || !label) return
-  window.clearTimeout(copyTimers.get(button))
-  try {
-    await navigator.clipboard.writeText(code.textContent ?? '')
-    label.textContent = '已复制'
-  } catch {
-    if (!button.isConnected) return
-    window.getSelection()?.selectAllChildren(code)
-    label.textContent = '已选中，请手动复制'
-  }
-  if (!button.isConnected) return
-  copyTimers.set(button, window.setTimeout(() => {
-    label.textContent = '复制代码'
-    copyTimers.delete(button)
-  }, 2200))
-}
+const copyCode = useCodeCopy()
 
 async function handleMarkdownClick(event: MouseEvent) {
   if (!(event.target instanceof Element)) return
@@ -164,37 +144,9 @@ async function handleMarkdownClick(event: MouseEvent) {
   </ul>
 </template>
 
+<style scoped src="./codeBlocks.css"></style>
+<style scoped src="./quickAgree.css"></style>
 <style scoped>
-.markdown :deep(.quick-agree), .agree-all {
-  display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;
-  white-space: nowrap; margin-inline: 5px; padding: 0 11px; min-height: 29px;
-  font-family: inherit; font-size: 13px; font-weight: 550; line-height: 1.3;
-  border: 1px solid var(--edge); border-radius: 999px; color: var(--ink); background: var(--surface);
-  cursor: pointer; touch-action: manipulation; user-select: none;
-}
-.markdown :deep(.quick-agree:hover) { background: var(--control-active); }
-.agree-all { margin: 8px 0 2px; min-height: 34px; color: var(--on-accent); background: var(--accent); border-color: transparent; }
-@media (pointer: coarse) { .markdown :deep(.quick-agree), .agree-all { min-height: 36px; padding-inline: 14px; } }
-.markdown :deep(.code-block) {
-  min-width: 0; margin: .7em 0; border-radius: 13px; background: var(--surface);
-  border: 1px solid var(--line); overflow: hidden;
-}
-.markdown :deep(.code-toolbar) {
-  display: flex; justify-content: space-between; align-items: center; gap: 8px;
-  padding: 2px 6px 2px 14px; font-size: 12px; color: var(--muted); user-select: none;
-}
-.markdown :deep(.code-toolbar > span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.markdown :deep(.copy-code) {
-  display: inline-flex; align-items: center; gap: 5px; flex: none; padding: 0 8px;
-  min-height: 34px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit;
-}
-.markdown :deep(.copy-code:hover), .markdown :deep(.copy-code:focus-visible) {
-  color: var(--ink); background: var(--control-hover);
-}
-.markdown :deep(.code-block > pre) {
-  margin: 0; padding: 6px 14px 14px; border-radius: 0; background: transparent; color: var(--ink);
-}
-@media (pointer: coarse) { .markdown :deep(.copy-code) { min-height: 42px; } }
 .sent-files.sent-files--pictures.assistant-pictures { justify-content: flex-start; }
 .assistant-pictures :deep(.sent-picture) { flex: 0 1 100%; width: 100%; height: auto; min-height: 44px; }
 .assistant-pictures :deep(.sent-thumbnail), .assistant-pictures :deep(.sent-thumbnail img) {
