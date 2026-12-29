@@ -98,5 +98,11 @@ export function createSharedEvents() {
     await entry.reply(result);
     return { state: 'submitted' };
   }
-  return { receive, reset, list, answer, settings, get pending() { return requests.size; }, get epoch() { return epoch; } };
+  function pendingSignals() {
+    return Array.from(requests, ([key, { message }]) => ({
+      key, thread: message.params.threadId,
+      kind: message.method === 'item/tool/requestUserInput' ? 'answer' : 'approval'
+    }));
+  }
+  return { receive, reset, list, answer, settings, pendingSignals, get pending() { return requests.size; }, get epoch() { return epoch; } };
 }

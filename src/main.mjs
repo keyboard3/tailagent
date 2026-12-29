@@ -2,6 +2,7 @@ import {localPath} from './install-root.mjs'
 import {readFile} from 'node:fs/promises';
 import {createAllowedPins} from './pinned-accounts.mjs';
 import {createPush} from './push.mjs';
+import {createIOSNotifications} from './ios-notifications.mjs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {createGuard,wake} from './guard.mjs';
@@ -53,14 +54,17 @@ async function macRuntime(web) {
     sharedAvailable,identity,wake,allowedPins,allowPinnedSend});
   const owner=mac?createOwnerMode({gateway,currentAccountOnly,sharedWorkspace:true}):undefined;
   const workspace=mac?createSharedWorkspace({gateway,records:localPath('submissions')}):undefined;
+  const ios=mac ? await createIOSNotifications({
+    root:localPath('ios-push'), shared:gateway.shared, workspace
+  }).catch(()=>console.warn('iOS 通知服务启动失败，会话服务继续运行。')) : undefined;
   const push=await startPush(gateway,owner);
   return {
     server:mobileServer(gateway,{
-      tailnetHost:process.env.MOBILE_TAILNET_HOST,push,listWatchRoot:join(homedir(),'.codex'),owner,web,maintenance,workspace,startup
+      tailnetHost:process.env.MOBILE_TAILNET_HOST,push,ios,listWatchRoot:join(homedir(),'.codex'),owner,web,maintenance,workspace,startup
     }),
     owner,
     onReady() { if(mac)startup.start(); },
-    close() { startup.close(); push?.close(); gateway.close(); }
+    close() { startup.close(); ios?.close(); push?.close(); gateway.close(); }
   };
 }
 

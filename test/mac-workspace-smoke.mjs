@@ -168,6 +168,22 @@ try {
   await page.getByLabel('创建并发送').click()
   await page.getByText('新会话的答复').waitFor()
   assert.equal(submissions,1)
+  if (!windows) {
+    const open = target => page.evaluate(detail => !window.dispatchEvent(
+      new CustomEvent('tailagent-open',{detail,cancelable:true})
+    ),target)
+    assert.equal(await open('native=invalid'),false)
+    assert.equal(await open('native='+session.scope+'.'+id),true)
+    await page.getByText('桌面任务的答复').waitFor()
+    assert(!page.url().includes(id))
+    threads[0].running = true
+    assert.equal(await open('inbox'),true)
+    const inbox=page.getByRole('dialog',{name:'通知待办'})
+    await inbox.getByText('Mac · 当前任务').waitFor()
+    await inbox.getByRole('button',{name:/新会话.*进行中/}).click()
+    await page.getByText('新会话的答复').waitFor()
+    assert.equal(submissions,1)
+  }
   console.log(host+' workspace smoke passed')
 } finally {
   await browser.close()

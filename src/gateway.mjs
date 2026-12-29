@@ -771,7 +771,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
         return { id: turn.id, status: turn.status, silent: true };
       }
     }
-    return { id: turn.id, status: turn.status };
+    return { id: turn.id, status: turn.status, completedAt: turn.completedAt };
   }
 
   const tasks = createTaskFeed({ listThreads: listTaskThreads, readTurn: readTaskTurn });
@@ -1109,6 +1109,25 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
         return browserInventory(page);
       },
       replies: sharedReplies,
+      // 只采用当前账号已有的会话名称，不从首条消息或工作目录生成推送标题。
+      async notificationThreads() {
+        const page = await threadPage({ limit: 50, useStateDbOnly: true, chatsOnly: true }, modelTransport);
+        return {
+          threads: page.data.filter(t => isOrdinary(t) && chatSources.includes(t.source) && t.attachedToThreadId == null)
+            .map(t => ({
+              id: t.id, name: t.name, updatedAt: t.updatedAt, revision: page.readStates?.[t.id]?.revision,
+              unread: hasUnread(t, page.readStates),
+              status: t.status?.type === 'active' ? activeStatus(t.status.activeFlags) : t.status?.type
+            })),
+          signals: sharedEvents.pendingSignals()
+        };
+      },
+      notificationTurn: readTaskTurn,
+      async notificationReply(id) {
+        // 投递前重新核对桌面已读状态和最新一轮，跳过页面列表的短期缓存。
+        if (!(await readScope(id, false)).unread) return;
+        return readReply(id, 0, undefined, true);
+      },
       pageReplies,
       manageProject: controls.manageProject,
       identity: () => identity(sharedTransport),

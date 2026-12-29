@@ -79,14 +79,15 @@ export function mobileServer(gateway, {
   deviceOptions,
   maintenance,
   dist=fileURLToPath(new URL('../dist/',import.meta.url)),
-  records=localPath('submissions'), interval=850, tailnetHost, push, listWatchRoot, diagnostics, windows=false, web
+  records=localPath('submissions'), interval=850, tailnetHost, push, ios, listWatchRoot, diagnostics, windows=false, web
 }={}) {
   if (tailnetHost !== undefined && !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:10443$/.test(tailnetHost))
     throw new Error('无效的 Tailscale 主机名或端口');
-  if (diagnostics && (gateway || push || tailnetHost)) throw new Error('诊断模式仅限本机，不能接入业务服务。');
+  if (diagnostics && (gateway || push || ios || tailnetHost)) throw new Error('诊断模式仅限本机，不能接入业务服务。');
   if (windows && diagnostics) throw new Error('Windows 不支持此诊断模式。');
   const windowsEvents=windows && !workspace && createWindowsStreams();
   const identify=identifyOwner??createServeIdentity(tailnetHost);
+  ios?.start(identify);
   const devices=owner&&tailnetHost&&createDevices({owner,workspace,windows,host:tailnetHost,...deviceOptions});
   const subscribe = !windows && !diagnostics && createHistoryStreams(gateway,interval);
   const subscribeList = !windows && !diagnostics && createListStream(gateway,listWatchRoot);
@@ -123,6 +124,28 @@ export function mobileServer(gateway, {
       const local=!remote && ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress) &&
         !Object.keys(h).some(key=>key==='forwarded'||key.startsWith('x-forwarded-')||key.startsWith('tailscale-'));
       if (!remote&&!local) return fail(403,'仅限本机直接访问。');
+      if (ios && path==='/api/native/ios') {
+        const post=req.method==='POST';
+        if ((!post && req.method!=='GET') || h['x-mobile-request']!=='1' || !h['x-tailagent-ios'] ||
+            h.origin!==undefined || h['sec-fetch-site']!==undefined || h['x-mobidesk-link']!==undefined ||
+            (post && (!remote || h['content-type']!=='application/json')))
+          return fail(403,'仅限原生应用直连。');
+        const principal=remote ? await identify(req,true) : undefined;
+        if (remote && !principal?.key) return fail(403,'请使用同账号的直连设备。');
+        const authorize=async()=>{
+          if (res.destroyed || (remote && !await principal.recheck()))
+            throw Object.assign(new Error('设备授权已变化。'),{statusCode:403});
+        };
+        let body;
+        if (post) {
+          const bytes=await readBody(req,2048);
+          if (!bytes) return fail(413,'请求过大。');
+          try { body=JSON.parse(bytes.toString()); } catch {}
+          if (!body || typeof body!=='object' || Array.isArray(body)) return fail(400,'无效操作。');
+        }
+        return json(res,200,await ios.handle(body,{principal:principal?.key,authorize,
+          generation:h['x-owner-generation'],bundle:h['x-tailagent-ios'],titles:h['x-tailagent-titles']==='1'}));
+      }
       if (path==='/api/first-connection') {
         if (!local || !firstConnection || req.method!=='GET' || h['x-mobile-request']!=='1' ||
             h['x-mobidesk-link']!==undefined) return fail(403,'请在本机浏览器检查手机入口。');

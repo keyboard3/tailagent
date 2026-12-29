@@ -47,6 +47,13 @@ export function sharedTitle(name, preview) {
   return compact(name, 240) || compact(previewText(preview), 60) || '未命名会话';
 }
 
+// 允许在锁屏和推送中出现的短标题。绝不回退到首条消息、路径或项目名。
+export function notificationTitle(name) {
+  if (typeof name !== 'string' || /[\/\\]|\bfile:|\b[\w.-]+@[\w.-]+\./iu.test(name)) return '';
+  const title = compact(name.replace(/[\u202a-\u202e\u2066-\u2069]/gu, ''), 40);
+  return title === '未命名会话' ? '' : title;
+}
+
 export function temporaryDirectory(cwd) {
   if (typeof cwd !== 'string' || !cwd) return false;
   const path = normalize(cwd);

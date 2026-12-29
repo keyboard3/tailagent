@@ -15,14 +15,29 @@ const jumpVersion=ref(0)
 const localAlias=ref('')
 const activity=provideActivity(windows,row=>void jump(row.device,row.platform,'',row),deviceEntry,()=>localAlias.value)
 const inbox=ref<HTMLDialogElement>()
-const waiting=computed(()=>activity.rows.value.filter(row=>!row.device&&row.platform==='codex'&&row.attention))
-function openInbox(){
+const showRunning=ref(false)
+const waiting=computed(()=>activity.rows.value.filter(row=>!row.device&&row.platform==='codex'&&
+  (row.attention||showRunning.value&&row.running)).sort((a,b)=>Number(!!b.attention)-Number(!!a.attention)))
+function openInbox(tasks=false){
+  showRunning.value=tasks
   activity.recheck()
   if(!inbox.value?.open)inbox.value?.showModal()
 }
 function pushMessage(event:MessageEvent){
   if(event.data?.type==='open-inbox')openInbox()
   if(event.data?.type==='inbox-arrived')activity.reset()
+}
+function openNative(event:Event){
+  if(!(event instanceof CustomEvent)||typeof event.detail!=='string')return
+  const target=/^native=([\w-]{43})\.([0-9a-f-]{36})$/.exec(event.detail)
+  if(target){
+    event.preventDefault()
+    inbox.value?.close()
+    switchTo(undefined,'codex','',{platform:'codex',scope:target[1],id:target[2]})
+  }else if(event.detail==='inbox'){
+    event.preventDefault()
+    openInbox(true)
+  }
 }
 function checkInboxLink(){
   if(location.hash!=='#inbox')return
@@ -32,11 +47,13 @@ function checkInboxLink(){
 onMounted(()=>{
   navigator.serviceWorker?.addEventListener('message',pushMessage)
   window.addEventListener('hashchange',checkInboxLink)
+  window.addEventListener('tailagent-open',openNative)
   checkInboxLink()
 })
 onBeforeUnmount(()=>{
   navigator.serviceWorker?.removeEventListener('message',pushMessage)
   window.removeEventListener('hashchange',checkInboxLink)
+  window.removeEventListener('tailagent-open',openNative)
 })
 const initial=ref<Platform>()
 const restricted=ref(true)
@@ -65,7 +82,7 @@ if(deviceEntry){
     }
   }catch{}
 }
-function switchTo(p?:Device,platform?:Platform,alias='',row?:ActivityRow){
+function switchTo(p?:Device,platform?:Platform,alias='',row?:Pick<ActivityRow,'platform'|'scope'|'id'|'request'>){
   savedPeer=undefined
   all.value=false
   const upgrading=p&&current.value?.id===p.id&&current.value.role==='read'&&p.role==='control'
@@ -279,17 +296,17 @@ if(deviceEntry){
   <dialog ref="inbox" class="devices" aria-label="通知待办" @click.self="inbox?.close()">
     <div>
       <header>
-        <strong>{{ windows?'Windows':'Mac' }} · 当前待办</strong>
+        <strong>{{ windows?'Windows':'Mac' }} · {{ showRunning?'当前任务':'当前待办' }}</strong>
         <button aria-label="重新核对待办" :disabled="activity.loading.value" @click="activity.recheck"><RefreshCw :size="17"/></button>
         <button aria-label="关闭通知待办" @click="inbox?.close()"><X :size="19"/></button>
       </header>
       <p v-if="activity.loading.value" role="status">正在核对账号和请求…</p>
       <template v-else>
         <p v-if="activity.note.value" role="status">{{ activity.note.value }}</p>
-        <p v-if="!waiting.length">当前没有可查看的 Codex 待办。请求可能已处理，或访问权限已变化。</p>
+        <p v-if="!waiting.length">{{ showRunning?'当前没有可查看的 Codex 任务。':'当前没有可查看的 Codex 待办。' }}请求可能已处理，或访问权限已变化。</p>
         <button v-for="row in waiting" :key="row.id" class="device" :disabled="busy"
           @click="inbox?.close(); jump('', 'codex', '', row)">
-          <span>{{ row.title || '未命名会话' }}<small>{{ row.attention==='waitingBoth'?'待答和审批':row.attention==='waitingAnswer'?'待答':'待审批' }} · {{ row.access }}</small></span>
+          <span>{{ row.title || '未命名会话' }}<small v-if="row.attention">{{ row.attention==='waitingBoth'?'待答和审批':row.attention==='waitingAnswer'?'待答':'待审批' }} · {{ row.access }}</small><small v-else>进行中</small></span>
           <ChevronRight :size="17"/>
         </button>
       </template>

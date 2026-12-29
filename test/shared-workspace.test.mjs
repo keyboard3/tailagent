@@ -277,4 +277,12 @@ test('shared lists filter executions before pagination and merge native unread s
   assert.equal((await list('/threads?cursor=next')).threads[0].unreadReply, undefined);
   assert.deepEqual(await gateway.shared.pageReplies([{ id: unread.id }, { id: exec.id }, { id: missing.id }]), []);
   assert.deepEqual(turns, [pinned.id, unread.id]);
+  // 发送前的检查必须绕过刚才缓存的未读记录，桌面和手机的已读均有效。
+  const { scope } = await request.notificationStatus();
+  assert.equal(await request.unreadTurn(scope, unread.id), undefined);
+  assert.equal(await request.unreadTurn(scope, pinned.id), 'turn');
+  const receipt = await request('/threads/' + pinned.id + '/read', first.threads[0].unreadReply,
+    { method:'POST', generation });
+  assert.equal(receipt.cleared, true);
+  assert.equal(await request.unreadTurn(scope, pinned.id), undefined);
 });

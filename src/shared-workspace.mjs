@@ -100,17 +100,23 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     return join(records, digest(['read', scope, id, reply.turnId, reply.itemId]));
   }
 
+  async function receiptMissing(scope, id, reply) {
+    try {
+      await access(readPath(scope, id, reply));
+      return false;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return true;
+    }
+  }
+
   async function markUnread(scope, threads) {
     if (!threads.length) return;
     const replies = await shared.pageReplies(threads);
     const latest = new Map(replies.map(reply => [reply.thread.id, reply]));
     await Promise.all(threads.map(async thread => {
       const reply = latest.get(thread.id);
-      if (!reply) return;
-      try {
-        await access(readPath(scope, thread.id, reply));
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
+      if (reply && await receiptMissing(scope, thread.id, reply)) {
         thread.unreadReply = { turnId: reply.turnId, itemId: reply.itemId };
       }
     }));
@@ -297,5 +303,11 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     }
   }
   request.busy = () => writes > 0;
+  request.notificationStatus = status;
+  request.unreadTurn = async (scope, id) => {
+    const reply = await shared.notificationReply(id);
+    if (reply && await receiptMissing(scope, id, reply)) return reply.turnId;
+  };
+  request.markUnread = markUnread;
   return request;
 }
