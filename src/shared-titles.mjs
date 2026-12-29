@@ -46,6 +46,7 @@ async function readTitles(home, ids, account) {
     const query = db.prepare(`
       SELECT id, title FROM threads
       WHERE id COLLATE BINARY IN (${placeholders})
+        AND typeof(title)='text' AND instr(title, char(0))=0
         AND archived=0 AND attached_thread_parent_id IS NULL
         AND source IN ('vscode','cli','exec')
         AND creator_user_id COLLATE BINARY=? AND creator_account_id COLLATE BINARY=?
