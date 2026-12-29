@@ -11,7 +11,10 @@ const key = 'm'.repeat(32)
 const url = '/api/threads/' + id + '/images/' + key
 const fence = (body) => ['```mermaid', body, '```'].join('\n')
 const userText = '[用户链接](https://example.org/user)'
+const patch = '--- a/旧文件\n+++ b/新文件\n@@ -8 +12 @@\n-old\n+<img src=x>\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+new\n'
 const body = [
+  '```diff\n' + patch + '```',
+  '```patch\nplain text\n```',
   '[官网](https://example.org/path?q=1&x=2) [本地源码](/Users/sample/src/App.vue#L12)',
   '![远端图](https://outside.invalid/photo.jpg) [拒绝](javascript:alert(1))',
   fence('flowchart TD\nA["手机<br/>浏览器"] -->|"内部消息"| B[桌面]\n  style B fill:#fff3cd,stroke:#d69e00,stroke-width:2px,color:#123456,font-size:90px\nstyle A opacity:0'),
@@ -84,6 +87,21 @@ try {
     writeText:async text=>{if(window.denyCopy)throw Error('denied');window.copied=text}
   }}))
   assert.equal(await page.locator('.copy-code').count(),8)
+  const diff=page.locator('.diff-view').first()
+  assert.equal(await diff.locator('.diff-file').count(),2)
+  assert.equal(await diff.locator('bdi').first().textContent(),'旧文件 → 新文件')
+  assert.equal(await diff.locator('[data-kind=del] span').first().textContent(),'8')
+  assert.equal(await diff.locator('[data-kind=add]').first().locator('span').last().textContent(),'12')
+  assert.equal(await diff.locator('img').count(),0)
+  assert.equal(await page.locator('.diff-raw').textContent(),'plain text\n')
+  await diff.getByText('复制原文').tap()
+  assert.equal(await page.evaluate(()=>window.copied),patch)
+  await diff.getByLabel('全屏查看差异').tap()
+  const expanded=page.locator('.diff-dialog[open]')
+  await expanded.locator('.diff-file > button').first().tap()
+  assert.equal(await expanded.locator('.patch').count(),1)
+  await expanded.getByLabel('关闭全屏').tap()
+  await expanded.waitFor({state:'hidden'})
   const js=page.locator('.code-block:has(code.language-js)')
   await js.screenshot({path:'.tmp/copy-code.png'})
   await js.getByRole('button',{name:'复制代码'}).tap()

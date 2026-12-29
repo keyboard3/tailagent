@@ -60,13 +60,15 @@ markdown.block.ruler.at('fence', (state, start, end, silent) => {
   const matched = originalFence(state, start, end, silent)
   if (!matched || silent) return matched
   const token = state.tokens[state.tokens.length - 1]
-  if (token.info.trim().toLowerCase() !== 'mermaid') return matched
+  const language = token.info.trim().split(/\s+/)[0].toLowerCase()
+  const diff = language === 'diff' || language === 'patch'
+  if (!diff && token.info.trim().toLowerCase() !== 'mermaid') return matched
   const line = state.line - 1
   const from = state.bMarks[line] + state.tShift[line]
   const rest = state.skipChars(from, token.markup.charCodeAt(0))
   if (line > start && line < end && state.sCount[line] - state.blkIndent < 4 &&
       rest - from >= token.markup.length && state.skipSpaces(rest) === state.eMarks[line]) {
-    token.meta = { diagram: true }
+    token.meta = diff ? { diff: true } : { diagram: true }
   }
   return matched
 }, { alt: fenceRule.alt })
@@ -78,6 +80,7 @@ function diagramKey(index: number, token: Token) {
 const originalFenceRenderer = markdown.renderer.rules.fence!
 markdown.renderer.rules.fence = (tokens, index, options, env, renderer) => {
   const token = tokens[index]
+  if (token.meta?.diff) return '<div data-diff-block="' + index + '"></div>\n'
   const diagrams = env?.diagrams as ReadonlyMap<string, DiagramResult> | undefined
   if (!token.meta?.diagram || !diagrams) {
     return originalFenceRenderer(tokens, index, options, env, renderer)
@@ -93,7 +96,8 @@ markdown.renderer.rules.fence = (tokens, index, options, env, renderer) => {
 
 export function parseMessage(text: string, compact = false) {
   const env = {}
-  const tokens = compact ? markdown.parseInline(text, env) : markdown.parse(text, env)
+  const diffFence = compact && /^ {0,3}(?:`{3,}|~{3,})[ \t]*(?:diff|patch)(?:\s|$)/im.test(text)
+  const tokens = compact && !diffFence ? markdown.parseInline(text, env) : markdown.parse(text, env)
   const diagrams: Diagram[] = []
   tokens.forEach((token, index) => {
     if (token.type === 'fence' && token.meta?.diagram) {

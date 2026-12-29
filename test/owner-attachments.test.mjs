@@ -271,10 +271,48 @@ test('owner upload previews are bound to a visible user message, session, accoun
   const load=name=>import(pathToFileURL(join(root,'src',name+'.mjs')).href)
   const {createOwnerSession}=await load('owner-session')
   const {createUploadStore}=await load('uploads')
-  const {uploadsRoot}=await load('attachment-text')
+  const {uploadsRoot,withFiles}=await load('attachment-text')
   assert.equal(uploadsRoot,join(root,'.local','uploads'))
   const {id,state,session,send,options}=await fixture(t,createOwnerSession)
-  upload=await createUploadStore().save(id,send.clientId,[picture])
+  const patch='@@ -1 +1 @@\n-old\n+new\n'
+  upload=await createUploadStore().save(id,send.clientId,[picture,document,new File([patch],'a.PATCH'),
+    new File(['binary\0'],'b.diff')])
+  const docItem={type:'userMessage',id:'patch',clientId:send.clientId,content:[
+    {type:'text',text:withFiles('',upload.attachments.slice(1))}]}
+  state.items=[docItem]
+  const projected=(await session.detail(id,true,true)).turns[0].items[0]
+  assert.deepEqual(Object.keys(projected.diffPreviews),['1','2'])
+  assert.equal(JSON.stringify(projected).includes('uploads'),false)
+  assert.equal((await session.detail(id,true,false)).turns[0].items[0].diffPreviews,undefined)
+  const token=projected.diffPreviews[1]
+  assert.deepEqual(await session.image(id,token),{mime:'text/plain; charset=utf-8',bytes:Buffer.from(patch)})
+  const {createGateway}=await load('gateway')
+  const {createSharedWorkspace}=await load('shared-workspace')
+  const gateway=createGateway({transport:{close(){},async request(method){
+    if(method==='thread/list')return {data:[{id,ephemeral:false,source:'vscode',archived:false}],nextCursor:null}
+    if(method==='thread/turns/list')return {data:[{id:state.head,status:'completed',items:state.items}],nextCursor:null}
+    if(method==='thread/items/read')return {data:[{turnId:state.head,item:state.items[0]}]}
+    throw Error(method)
+  }}})
+  t.after(()=>gateway.close())
+  const workspace=createSharedWorkspace({gateway:{...gateway,shared:{
+    available:async()=>true,identity:async()=>state.account,pageReplies:async()=>[]
+  }},records:root})
+  const get=route=>workspace(route,undefined,{method:'GET',generation})
+  const {generation}=await workspace('/status',undefined,{method:'GET'})
+  const route='/threads/'+id
+  const sharedToken=(await get(route)).turns[0].items[0].diffPreviews[1]
+  const preview=route+'/images/'+sharedToken+'?generation='+generation
+  assert.deepEqual(await get(preview),{mime:'text/plain; charset=utf-8',bytes:Buffer.from(patch)})
+  await assert.rejects(gateway.image(id,sharedToken),{statusCode:404})
+  await assert.rejects(gateway.image(id,sharedToken,{currentOnly:true,generation:'other'}),{statusCode:404})
+  await assert.rejects(get(preview+'stale'),{statusCode:409})
+  await assert.rejects(session.image(id,projected.diffPreviews[2]),{statusCode:404})
+  state.items=[{...docItem,restricted:true}]
+  await assert.rejects(get(preview),{statusCode:404})
+  await assert.rejects(session.image(id,token),{statusCode:404})
+  state.items=[{...docItem,clientId:randomUUID()}]
+  await assert.rejects(session.image(id,token),{statusCode:404})
   const path=upload.attachments[0].path
   const item={type:'userMessage',id:'picture',clientId:send.clientId,content:[
     {type:'localImage',path},{type:'localImage',path:join(uploadsRoot,id,randomUUID(),'1-tiny.png')},

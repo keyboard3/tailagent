@@ -5,6 +5,8 @@ import type { Item } from './thread'
 import type { Suggestion } from './suggestion'
 import { parseMessage, renderMessage, type DiagramResult } from './markdown'
 import { renderDiagram } from './diagram-renderer'
+import { shallowRef, watchPostEffect } from 'vue'
+import DiffView from './DiffView.vue'
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{
@@ -24,6 +26,18 @@ const parsed = computed(() => parseMessage(props.text, props.compact))
 const results = shallowReactive(new Map<string, DiagramResult>())
 const pending = new Map<string, symbol>()
 const html = computed(() => renderMessage(parsed.value.tokens, results, props.actions))
+const body = shallowRef<HTMLElement>()
+const blocks = shallowRef<{ target: HTMLElement; source: string }[]>([])
+// Markdown owns the surrounding lists and quotes. Mount only into generated fence slots.
+watchPostEffect(() => {
+  if (!html.value.includes('data-diff-block=') || !body.value) {
+    blocks.value = []
+    return
+  }
+  blocks.value = Array.from(body.value.querySelectorAll<HTMLElement>('[data-diff-block]'), target => ({
+    target, source: parsed.value.tokens[Number(target.dataset.diffBlock)].content
+  }))
+})
 
 watch(() => parsed.value.diagrams, diagrams => {
   const current = new Set(diagrams.map(diagram => diagram.key))
@@ -128,7 +142,10 @@ async function handleMarkdownClick(event: MouseEvent) {
 </script>
 
 <template>
-  <div v-bind="$attrs" class="markdown" v-html="html" @click="handleMarkdownClick"></div>
+  <div ref="body" v-bind="$attrs" class="markdown" v-html="html" @click="handleMarkdownClick"></div>
+  <Teleport v-for="(block, index) in blocks" :key="index" :to="block.target">
+    <DiffView :source="block.source" />
+  </Teleport>
   <button v-if="all" class="quick-agree agree-all" type="button" @click.stop="emit('agree', all.text)">{{ all.label }}</button>
   <ul v-if="pictures?.length && threadId && generation" ref="thumbnails"
     class="sent-files sent-files--pictures assistant-pictures" aria-label="助手图片">

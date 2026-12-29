@@ -30,16 +30,17 @@ try {
      if(path==='/api/platforms')return reply({scope:'e'.repeat(43),installed:['hermes','deepseek']})
      const name=path.split('/')[3],rows=[1,2].map(i=>({id:String(i).repeat(43),title:name+' 会议 '+i,project:'sample',running:false}))
      if(data?.action==='connect')return reply({epoch:'v1',rows,more:false})
-     if(data?.action==='open')return reply({...rows.find(row=>row.id===path.split('/')[4]),revision:1,messages:reports})
+     if(data?.action==='open')return reply({...rows.find(row=>row.id===path.split('/')[4]),revision:1,messages:[...reports,{role:'answer',text:'```patch\n-old\n+companion\n```'}]})
      return reply({unchanged:true})
    }
+   if(path.endsWith('/images/'+'d'.repeat(32)))return r.fulfill({contentType:'text/plain; charset=utf-8',body:'-old\n+sent'})
    if(path.endsWith('/status'))return reply({mode:'phone',host:'Windows',paired:true,trusted:true,generation:'one',scope:'a'.repeat(43)})
    if(path.endsWith('/threads'))return reply({threads})
    if(path.endsWith('/models'))return reply({models:[]})
    if(path.endsWith('/live'))return r.fulfill({status:404})
    if(path.endsWith(id))return reply({turns:[{id:'change',status:'completed',
      edits:{...edits,files:edits.files.map(f=>({...f,afterItemId:'note'}))},
-     items:[{kind:'user',id:'question',text:'修改'},{kind:'progress',id:'note',text:'正在修改'},
+     items:[{kind:'user',id:'question',text:'修改',files:['sent.diff'],diffPreviews:{0:'d'.repeat(32)}},{kind:'progress',id:'note',text:'正在修改'},
        {kind:'user',id:'more',text:'追加说明'},{kind:'answer',id:'result',text:'修复完成'}]}],requests:[],settings:{}})
    return reply({})
  })
@@ -55,9 +56,12 @@ try {
  await page.locator('.phone-thread').first().tap()
  const changes=page.locator('.changes')
  await changes.locator('summary').waitFor()
- assert.equal(await changes.locator('button').isVisible(),false)
+ await button('预览 sent.diff').tap()
+ assert.equal(await page.locator('dialog[open] code.plus').textContent(),'+sent')
+ await button('关闭附件差异预览').tap()
+ assert.equal(await changes.locator('.diff-file > button').isVisible(),false)
  await changes.locator('summary').tap()
- await changes.locator('button').tap()
+ await changes.locator('.diff-file > button').tap()
  assert.equal(await page.locator('[data-message="note"] + .changes + [data-message="more"]').count(),1)
  assert.equal(await page.locator('code.plus').innerText(),'+<img src=x onerror=alert(1)>')
  assert.equal(await page.locator('.patch img').count(),0)
@@ -67,6 +71,7 @@ try {
  await menu('Hermes')
  await page.locator('.ext-row').first().tap()
  await checkReports(page)
+ assert.equal(await page.locator('.diff-view code.plus').textContent(),'+companion')
  await page.getByLabel('平台消息').fill('草稿 A')
  await button('会话列表').tap()
  await page.locator('.ext-row').nth(1).tap()

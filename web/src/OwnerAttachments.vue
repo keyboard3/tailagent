@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { FileText, X } from 'lucide-vue-next'
+import { X } from 'lucide-vue-next'
+import AttachmentFile from './AttachmentFile.vue'
+import AttachmentDiff from './AttachmentDiff.vue'
 import AttachmentPicker from './AttachmentPicker.vue'
 import AttachmentImage from './AttachmentImage.vue'
 import { attachmentLimit } from './attachments'
@@ -8,7 +10,7 @@ import type { OwnerAttachmentDraft } from './useOwnerAttachments'
 
 const props = defineProps<{ direct: boolean; draft: OwnerAttachmentDraft; threadId: string; disabled: boolean }>()
 const open = ref(false)
-const preview = ref<File>()
+const preview = ref<{ file: File; image: boolean }>()
 const dialog = ref<HTMLDialogElement>()
 
 function receive(id: string, files: File[], imagesOnly: boolean) {
@@ -35,8 +37,8 @@ function paste(event: ClipboardEvent) {
   receive(props.threadId, files, false)
 }
 
-function show(file: File) {
-  preview.value = file
+function show(item: { file: File; image: boolean }) {
+  preview.value = item
   dialog.value?.showModal()
 }
 </script>
@@ -49,13 +51,10 @@ function show(file: File) {
     <ul v-if="draft.state.items.length" class="composer-attachments" aria-label="待发送附件">
       <li v-for="item in draft.state.items" :key="item.id" class="composer-attachment" :class="{ 'is-image': item.image }">
         <button v-if="item.image" type="button" class="attachment-thumbnail" :aria-label="'预览 ' + item.file.name"
-          :title="item.file.name" @click="show(item.file)">
+          :title="item.file.name" @click="show(item)">
           <AttachmentImage :file="item.file" :max-side="144" />
         </button>
-        <template v-else>
-          <FileText :size="16" aria-hidden="true" />
-          <span class="attachment-filename" :title="item.file.name">{{ item.file.name }}</span>
-        </template>
+        <AttachmentFile v-else :file="item.file" :size="16" @preview="show(item)" />
         <button type="button" class="attachment-remove" :aria-label="'移除 ' + item.file.name"
           :disabled="disabled" @click="draft.remove(item.id)">
           <X :size="16" aria-hidden="true" />
@@ -67,15 +66,17 @@ function show(file: File) {
         :disabled="disabled || draft.state.preparing || draft.state.items.length >= attachmentLimit" @files="receive" />
       <slot />
     </div>
-    <dialog ref="dialog" class="attachment-preview" aria-label="附件图片预览" @close="preview = undefined" @click.self="dialog?.close()">
+    <dialog ref="dialog" class="attachment-preview" :aria-label="preview?.image ? '附件图片预览' : '附件差异预览'"
+      @close="preview = undefined" @click.self="dialog?.close()">
       <div v-if="preview" class="attachment-preview-card">
         <div class="attachment-preview-bar">
-          <span>{{ preview.name }}</span>
-          <button type="button" class="phone-icon" aria-label="关闭附件图片预览" autofocus @click="dialog?.close()">
+          <span>{{ preview.file.name }}</span>
+          <button type="button" class="phone-icon" :aria-label="preview.image ? '关闭附件图片预览' : '关闭附件差异预览'" autofocus @click="dialog?.close()">
             <X :size="22" />
           </button>
         </div>
-        <AttachmentImage :file="preview" :max-side="1600" />
+        <AttachmentImage v-if="preview.image" :file="preview.file" :max-side="1600" />
+        <AttachmentDiff v-else :file="preview.file" />
       </div>
     </dialog>
   </div>

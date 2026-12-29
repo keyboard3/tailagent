@@ -16,6 +16,8 @@ import {
 import { suggestionFor } from './suggestion'
 import AttachmentPicker from './AttachmentPicker.vue'
 import AttachmentImage from './AttachmentImage.vue'
+import AttachmentFile from './AttachmentFile.vue'
+import AttachmentDiff from './AttachmentDiff.vue'
 import { attachmentLimit, attachmentsMaxBytes, isClipboardImage, prepareAttachment } from './attachments'
 import MessageBody from './MessageBody.vue'
 import CopyAnswer from './CopyAnswer.vue'
@@ -2198,10 +2200,7 @@ onBeforeUnmount(() => {
                     :aria-label="'预览 ' + attachment.file.name" @click="showAttachment(attachment)">
                     <AttachmentImage :file="attachment.file" :max-side="144" />
                   </button>
-                  <template v-else>
-                    <FileText :size="18" aria-hidden="true" />
-                    <span class="attachment-filename" :title="attachment.file.name">{{ attachment.file.name }}</span>
-                  </template>
+                  <AttachmentFile v-else :file="attachment.file" :size="18" @preview="showAttachment(attachment)" />
                   <button type="button" class="attachment-remove" :aria-label="'移除 ' + attachment.file.name"
                     @click="removeAttachment(attachment.id)"><X :size="15" aria-hidden="true" /></button>
                 </li>
@@ -2219,14 +2218,15 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </form>
-            <dialog ref="attachmentDialog" class="attachment-preview" aria-label="附件图片预览" @close="attachmentPreview = undefined"
+            <dialog ref="attachmentDialog" class="attachment-preview" :aria-label="attachmentPreview?.image ? '附件图片预览' : '附件差异预览'" @close="attachmentPreview = undefined"
               @click.self="closeAttachmentPreview">
               <div v-if="attachmentPreview" class="attachment-preview-card">
                 <div class="attachment-preview-bar">
                   <span>{{ attachmentPreview.file.name }}</span>
-                  <button class="icon-button" type="button" aria-label="关闭附件图片预览" autofocus @click="closeAttachmentPreview"><X :size="22" /></button>
+                  <button class="icon-button" type="button" :aria-label="attachmentPreview.image ? '关闭附件图片预览' : '关闭附件差异预览'" autofocus @click="closeAttachmentPreview"><X :size="22" /></button>
                 </div>
-                <AttachmentImage :file="attachmentPreview.file" :max-side="1600" />
+                <AttachmentImage v-if="attachmentPreview.image" :file="attachmentPreview.file" :max-side="1600" />
+                <AttachmentDiff v-else :file="attachmentPreview.file" />
               </div>
             </dialog>
             <div class="composer-caption">

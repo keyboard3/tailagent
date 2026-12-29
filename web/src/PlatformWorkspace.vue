@@ -9,6 +9,8 @@ const devices=inject(deviceKey)
 const combined=computed(()=>devices?.autoShared.value&&(devices.all.value||devices.filter.value==='all'))
 const emit=defineEmits<{'agent-started':[]}>()
 import OwnerAttachments from './OwnerAttachments.vue'
+import PlatformSentDiff from './PlatformSentDiff.vue'
+import { useSentDiffs } from './useSentDiffs'
 import { useOwnerAttachments } from './useOwnerAttachments'
 import { composerKeys } from './composer'
 import QuickSwitch from './QuickSwitch.vue'
@@ -136,6 +138,7 @@ const stopped = ref(false)
 const syncing = ref('')
 const pendingStop = ref('')
 const epoch = ref('')
+const sentDiffs = useSentDiffs(epoch)
 const drafts = useOwnerAttachments()
 const attached = computed(()=>drafts(epoch.value+':'+current.value?.id))
 const files = computed(()=>attached.value.state.items.map(item=>item.file))
@@ -251,6 +254,7 @@ async function restore(){
   follow()
 }
 function accept(view:Detail){
+  sentDiffs.reconcile(view)
   const updatingDeepSeek=props.name==='deepseek'&&current.value?.id===view.id
   if(current.value?.id!==view.id || current.value.historyCursor!==view.historyCursor){
     const reset = current.value?.id===view.id && (history.value.visited.size>0 || history.value.loading || history.value.reset)
@@ -587,9 +591,11 @@ async function act(action:'send'|'cancel'){
     }
     if(sending.value)void nextTick(follow)
     else pendingStop.value=view.runId!
+    const submitted=action==='send'&&canAttach.value?files.value:[]
+    const text=draft.value
     const result=await props.api(base+'/'+view.id,{epoch:connection,action,revision:target.revision,
-      runId:view.runId,text:action==='send'?draft.value:undefined,
-      ...(action==='send'&&canAttach.value&&files.value.length?{files:files.value}:{})})
+      runId:view.runId,text:action==='send'?text:undefined,
+      ...(submitted.length?{files:submitted}:{})})
     if(gone)return
     if(result?.state==='rejected'){
       if(action==='cancel')pendingStop.value=''
@@ -599,6 +605,7 @@ async function act(action:'send'|'cancel'){
     if(result?.id!==view.id||!Array.isArray(result.messages)||result.state==='unknown')throw new Error('未收到完整的会话状态。')
     accept(result)
     if(action==='send'&&result.stop!=='unknown'){
+      if(submitted.length)sentDiffs.remember(connection,target,result,text,submitted)
       updateDraft('')
       attached.value.clear()
       await nextTick(follow)
@@ -768,6 +775,7 @@ onBeforeUnmount(()=>{
                 <MessageBody :text="body" />
               </HermesReport>
               <MessageBody v-else :text="m.text" :compact="m.role==='user' && name!=='hermes'" :class="{'phone-user-bubble':m.role==='user'}" />
+              <PlatformSentDiff v-for="(file,i) in sentDiffs.lookup(current.id,m.index,m.text)" :key="i" :file="file" />
               <CopyAnswer v-if="m.role==='answer' && m.text" :text="m.text" />
             </article>
             <article v-if="sending" class="phone-message phone-message--user" aria-label="你">

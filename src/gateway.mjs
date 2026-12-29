@@ -13,7 +13,7 @@ import { changePreview } from './change-preview.mjs'
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { withFiles, showAttachments } from './attachment-text.mjs';
-import { createImageRegistry, imageKeyPattern, messageImageSources, desktopClipboard } from './images.mjs';
+import { createImageRegistry, imageKeyPattern, messageImageSources, desktopClipboard, uploadedDiffSources } from './images.mjs';
 import { createReplyFeed } from './replies.mjs';
 import { createRolloutWatch } from './rollout-watch.mjs';
 import { activeStatus, createTaskFeed } from './tasks.mjs';
@@ -353,6 +353,13 @@ export async function publicTurn(turn, publishImage, threadId, workspace = false
     const clipboard = workspace && item.type === 'userMessage' ? desktopClipboard(item) : undefined;
     if (clipboard) entry.text = clipboard.text;
     else await showAttachments(entry, threadId);
+    if (workspace && !turn.hidden && !turn.restricted && entry.files &&
+        turn.items.filter(other => other?.id === item.id).length === 1) {
+      for (const source of uploadedDiffSources(item, entry)) {
+        const preview = await publishImage(turn.id, item.id, source);
+        if (preview?.token) (entry.diffPreviews ??= {})[source.index] = preview.token;
+      }
+    }
     const images = [];
     for (const source of messageImageSources(item, entry, clipboard)) {
       const image = await publishImage(turn.id, item.id, source);
@@ -1001,7 +1008,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     }
   }
 
-  async function loadHistory(id, cursor, currentOnly = false, verify, loadSettings) {
+  async function loadHistory(id, cursor, currentOnly = false, verify, loadSettings, generation) {
     const { scope, pin } = await readScope(id);
     if (currentOnly && scope !== 'current') throw failure(404, '该会话不属于当前账号。');
     const { data, nextCursor } = await turnPage(id, cursor);
@@ -1035,6 +1042,10 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     const project = () => (projectRead ??= imageProject(thread).catch(() => ({ root: null, cwd: null })));
     let candidates = 0;
     const publishImage = (turnId, itemId, source) => {
+      if (source.kind === 'diff') {
+        if (!generation) return;
+        source.generation = generation;
+      }
       if (candidates++ < imagePageLimit) return images.publish({ id, turnId, itemId, source, project });
     };
     const turns = [];
@@ -1100,7 +1111,8 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     return page;
   }
 
-  async function loadImage(id, reference, currentOnly) {
+  async function loadImage(id, reference, currentOnly, generation) {
+    if (reference.kind === 'diff' && (!currentOnly || !generation)) throw failure(404, imageUnavailable);
     await readScope(id, !currentOnly);
     const { turnId, itemId } = reference;
     const response = await query('thread/items/read', { threadId: id, turnId, itemIds: [itemId] }, historyTransport);
@@ -1114,7 +1126,11 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       return imageProject(thread).catch(() => ({ root: null, cwd: null }));
     };
     const clipboard = currentOnly && item.type === 'userMessage' ? desktopClipboard(item) : undefined;
-    const image = await images.read(reference, messageImageSources(item, entry, clipboard), project);
+    if (reference.kind === 'diff') await showAttachments(entry, id);
+    const sources = reference.kind === 'diff'
+      ? uploadedDiffSources(item, entry).map(source => ({ ...source, generation }))
+      : messageImageSources(item, entry, clipboard);
+    const image = await images.read(reference, sources, project);
     if (!image) throw failure(404, imageUnavailable);
     return image;
   }
@@ -1357,7 +1373,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       return worktreeChanges(thread?.cwd, key, countOnly, full)
         .catch(() => { throw failure(503, '无法读取工作树变更，请稍后重试。'); });
     },
-    async history(value, cursor, { currentOnly = false, verify, loadSettings = false } = {}) {
+    async history(value, cursor, { currentOnly = false, verify, loadSettings = false, generation } = {}) {
       const id = threadId(value);
       const page = inputCursor(cursor);
       // Every request must recheck cross-account access, even while a previous read is pending.
@@ -1365,7 +1381,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       const pending = historyReads.get(key);
       if (pending) return pending;
       if (historyReads.size >= 32) throw failure(503, unavailable);
-      const reading = loadHistory(id, page, currentOnly, verify, loadSettings);
+      const reading = loadHistory(id, page, currentOnly, verify, loadSettings, generation);
       historyReads.set(key, reading);
       try {
         return await reading;
@@ -1389,7 +1405,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
         }
       };
     },
-    async image(value, key, { currentOnly = false } = {}) {
+    async image(value, key, { currentOnly = false, generation } = {}) {
       const id = threadId(value);
       if (typeof key !== 'string' || !imageKeyPattern.test(key)) throw failure(404, imageUnavailable);
       const reference = images.reference(id, key);
@@ -1398,7 +1414,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       const pending = imageReads.get(requestKey);
       if (pending) return pending;
       if (imageReads.size >= 16) throw failure(503, unavailable);
-      const reading = loadImage(id, reference, currentOnly);
+      const reading = loadImage(id, reference, currentOnly, generation);
       imageReads.set(requestKey, reading);
       try {
         return await reading;

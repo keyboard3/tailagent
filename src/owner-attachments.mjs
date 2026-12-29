@@ -1,5 +1,5 @@
 import {basename} from 'node:path'
-import {isUploadedPath,withFiles} from './attachment-text.mjs'
+import {isUploadedPath,verifiedDocuments,withFiles} from './attachment-text.mjs'
 import {assistantPictures} from './assistant-previews.mjs'
 import {validateFiles} from './uploads.mjs'
 
@@ -43,6 +43,13 @@ export async function ownerItems(view,turn,id,publish){
   for(const entry of view.items){
     const item=items.get(entry.id)
     if(entry.kind==='user'&&entry.clientId&&item?.type==='userMessage'){
+      if(publish&&item.clientId===entry.clientId&&!item.hidden&&!item.restricted&&!turn.hidden&&!turn.restricted){
+        for(const [index,{name,path}] of verifiedDocuments(entry).entries()){
+          if(!/\.(diff|patch)$/i.test(name))continue
+          entry.diffPreviews??={}
+          entry.diffPreviews[index]=publish(item.id,{diff:true,uploadClientId:entry.clientId.toLowerCase(),path})
+        }
+      }
       for(const part of item.content){
         if(!['image','localImage'].includes(part?.type))continue
         let name='图片'

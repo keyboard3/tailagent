@@ -22,7 +22,7 @@ import {createThreadDesktop} from './owner-thread-desktop.mjs'
 import {changePreview} from './change-preview.mjs'
 import {ownerAccount} from './owner-account.mjs'
 import {createUploadStore} from './uploads.mjs'
-import {readLocalImage} from './local-image.mjs'
+import {readLocalImage,readUploadedDiff} from './local-image.mjs'
 import {imageType} from './images.mjs'
 import {ownerItems,prepareInput,validateOwnerFiles} from './owner-attachments.mjs'
 import {settingView,validateOptions} from './shared-controls.mjs'
@@ -332,7 +332,8 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       if(cancelled())break
       if(!turn.items?.some(item=>
         (item?.type==='agentMessage'&&typeof item.text==='string'&&item.text.includes(']'))||
-        (item?.type==='userMessage'&&Array.isArray(item.content)&&item.content.some(part=>part?.type==='localImage'))
+        (item?.type==='userMessage'&&Array.isArray(item.content)&&item.content.some(part=>part?.type==='localImage'||
+          (part?.type==='text'&&typeof part.text==='string'&&/\.(diff|patch)"/i.test(part.text))))
       ))continue
       await ownerView(id,turn,true,refs)
     }
@@ -349,8 +350,8 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     }else batch.readers.push(cancelled)
     const file=(await batch.refs).get(key)
     if(!file||cancelled())throw problem('这张图片已不可用。',404)
-    const bytes=await readLocalImage(file).catch(()=>undefined)
-    const mime=bytes&&imageType(bytes)
+    const bytes=await (file.diff?readUploadedDiff(file):readLocalImage(file)).catch(()=>undefined)
+    const mime=bytes&&(file.diff?'text/plain; charset=utf-8':imageType(bytes))
     if(!mime||cancelled())throw problem('这张图片已不可用。',404)
     await authorize()
     return {bytes,mime}

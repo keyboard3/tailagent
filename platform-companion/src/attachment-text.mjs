@@ -57,6 +57,10 @@ export function peerText(text) {
   return trailer(text)?.body ?? text
 }
 
+// Keep host paths out of the serialized transcript.
+const documents = new WeakMap()
+export const verifiedDocuments = entry => documents.get(entry) ?? []
+
 export async function showAttachments(entry, threadId, verify = stored) {
   if (entry.kind !== 'user' || !entry.clientId) return
   const parsed = trailer(entry.text)
@@ -64,6 +68,7 @@ export async function showAttachments(entry, threadId, verify = stored) {
   try {
     if (!(await Promise.all(parsed.rows.map(verify))).every(Boolean)) return
     entry.files = parsed.rows.map(row => row.name)
+    if (verify === stored) documents.set(entry, parsed.rows)
     entry.text = parsed.body
   } catch { /* Keep the original message for the owner. */ }
 }

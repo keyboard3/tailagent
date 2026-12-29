@@ -2,7 +2,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { basename, extname, isAbsolute, resolve } from 'node:path';
 import MarkdownIt from 'markdown-it';
 import { windowsLinks } from './markdown-windows.mjs';
-import { clipboardFile, readClipboardImage, readLocalImage, readWindowsImage } from './local-image.mjs';
+import { clipboardFile, readClipboardImage, readLocalImage, readWindowsImage, readUploadedDiff } from './local-image.mjs';
+import { verifiedDocuments } from './attachment-text.mjs';
 import { windowsPath } from './windows-files.mjs';
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true });
@@ -136,7 +137,19 @@ export function messageImageSources(item, entry, clipboard) {
   return [];
 }
 
+export function uploadedDiffSources(item, entry) {
+  if (item.type !== 'userMessage' || item.hidden || item.restricted ||
+      !entry.clientId || item.clientId !== entry.clientId) return [];
+  return verifiedDocuments(entry).flatMap(({ name, path }, index) =>
+    /\.(diff|patch)$/i.test(name) ? [{ kind: 'diff', value: path, uploadClientId: entry.clientId, index }] : []);
+}
+
 async function readSource(source, threadId, projectSnapshot) {
+  if (source.kind === 'diff') {
+    const bytes = await readUploadedDiff({ path: source.value, threadId, uploadClientId: source.uploadClientId }).catch(() => undefined);
+    if (bytes) return { bytes, mime: 'text/plain; charset=utf-8' };
+    return;
+  }
   let bytes, identity;
   if (source.kind === 'inline') {
     bytes = Buffer.from(source.value, 'base64');
@@ -172,8 +185,9 @@ async function readSource(source, threadId, projectSnapshot) {
   if (mime && (!source.mime || mime === source.mime)) return { bytes, mime, identity };
 }
 
-function fingerprint({ kind, value, mime, alt, uploadClientId }, projectSnapshot) {
+function fingerprint({ kind, value, mime, alt, uploadClientId, generation }, projectSnapshot) {
   const identity = [kind, mime, alt];
+  if (kind === 'diff') identity.push(uploadClientId, generation);
   if (kind === 'local') identity.push(projectSnapshot.root, projectSnapshot.cwd, uploadClientId);
   return createHash('sha256').update(JSON.stringify(identity)).update(value).digest('base64url');
 }
@@ -190,7 +204,10 @@ export function createImageRegistry() {
       const identity = JSON.stringify([id, turnId, itemId, sourceHash]);
       let key = byIdentity.get(identity);
       let fileIdentity = byKey.get(key)?.fileIdentity;
-      if (!key) {
+      if (!key && source.kind === 'diff') {
+        // The message trailer has been verified. Defer reading the patch until requested.
+        key = randomBytes(24).toString('base64url');
+      } else if (!key) {
         const image = await readSource(source, id, projectSnapshot);
         if (!image) return;
         fileIdentity = image.identity;
@@ -206,7 +223,7 @@ export function createImageRegistry() {
         byKey.delete(oldest);
         byIdentity.delete(evicted.identity);
       }
-      return { url: url(id, key), alt: source.alt };
+      return source.kind === 'diff' ? { token: key } : { url: url(id, key), alt: source.alt };
     },
     reference(id, key) {
       const reference = byKey.get(key);

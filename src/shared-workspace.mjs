@@ -56,7 +56,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
   }
 
   async function detail(id, cursor, generation, verify) {
-    const page = await gateway.history(id, cursor, { currentOnly: true, verify, loadSettings: !cursor });
+    const page = await gateway.history(id, cursor, { currentOnly: true, verify, loadSettings: !cursor, generation });
     const { shared: state, turns, nextCursor, settings, approvals } = page;
     const requests = approvals
       ? (await shared.action(id, { action: 'pending', turnId: approvals.turnId })).requests.map(requestView)
@@ -268,7 +268,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     if (method === 'GET') {
       if (image) {
         requireState(query.get('generation') === generation, '图片已失效。');
-        return gateway.image(id, image, { currentOnly: true });
+        return gateway.image(id, image, { currentOnly: true, generation });
       }
       const result = await detail(id, cursor, generation, verify);
       if (!cursor) {

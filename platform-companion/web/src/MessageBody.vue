@@ -2,13 +2,28 @@
 import { computed, onScopeDispose, shallowReactive, watch } from 'vue'
 import { parseMessage, renderMessage, type DiagramResult } from './markdown'
 import { renderDiagram } from './diagram-renderer'
+import { shallowRef, watchPostEffect } from 'vue'
+import DiffView from '../../../web/src/DiffView.vue'
 
+defineOptions({ inheritAttrs: false })
 const props = defineProps<{ text: string; compact?: boolean }>()
 const maxDiagrams = 6
 const parsed = computed(() => parseMessage(props.text, props.compact))
 const results = shallowReactive(new Map<string, DiagramResult>())
 const pending = new Map<string, symbol>()
 const html = computed(() => renderMessage(parsed.value.tokens, results))
+const body = shallowRef<HTMLElement>()
+const blocks = shallowRef<{ target: HTMLElement; source: string }[]>([])
+// Markdown owns the surrounding lists and quotes. Mount only into generated fence slots.
+watchPostEffect(() => {
+  if (!html.value.includes('data-diff-block=') || !body.value) {
+    blocks.value = []
+    return
+  }
+  blocks.value = Array.from(body.value.querySelectorAll<HTMLElement>('[data-diff-block]'), target => ({
+    target, source: parsed.value.tokens[Number(target.dataset.diffBlock)].content
+  }))
+})
 
 watch(() => parsed.value.diagrams, diagrams => {
   const current = new Set(diagrams.map(diagram => diagram.key))
@@ -65,7 +80,10 @@ async function handleLocalLink(event: MouseEvent) {
 </script>
 
 <template>
-  <div class="markdown" v-html="html" @click="handleLocalLink"></div>
+  <div ref="body" v-bind="$attrs" class="markdown" v-html="html" @click="handleLocalLink"></div>
+  <Teleport v-for="(block, index) in blocks" :key="index" :to="block.target">
+    <DiffView :source="block.source" />
+  </Teleport>
 </template>
 
 <style scoped>

@@ -39,6 +39,7 @@ import { useImmersiveConversation } from './immersive'
 import { mergeLive, usePhoneLive } from './phoneLive'
 import ChatImages from './ChatImages.vue'
 import SentPicture from './SentPicture.vue'
+import SentDiff from './SentDiff.vue'
 import MessageBody from './MessageBody.vue'
 import CopyAnswer from './CopyAnswer.vue'
 import { projectLabel, questionReplies, questionReply, type QuestionChoice, titleOf, type Thread, type SharedStep, type ThreadSettings, type Turn, type UnreadReply } from './thread'
@@ -1942,6 +1943,9 @@ onBeforeUnmount(() => {
                     <SentPicture v-if="direct && item.uploadPreviews?.[index]"
                       :key="selectedId + ':' + props.generation + ':' + item.uploadPreviews[index]"
                       :thread-id="selectedId" :shared="shared" :generation="props.generation" :token="item.uploadPreviews[index]" :name="file" />
+                    <SentDiff v-else-if="direct && item.diffPreviews?.[index]"
+                      :key="selectedId + ':' + props.generation + ':' + item.diffPreviews[index]"
+                      :thread-id="selectedId" :shared="shared" :generation="props.generation" :token="item.diffPreviews[index]" :name="file" />
                     <li v-else class="sent-file"><FileText :size="15" />{{ file }}</li>
                   </template>
                 </ul>

@@ -5,7 +5,8 @@ import { execFileSync } from 'node:child_process';
 import { windowsPath, readWindowsFile } from './windows-files.mjs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import os from 'node:os';
-import { dirname, extname, isAbsolute, normalize, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, normalize, resolve, sep } from 'node:path';
+import { isUtf8 } from 'node:buffer';
 
 const maxImageBytes = 12 * 1024 * 1024;
 const maxPreviewBytes = 8 * 1024 * 1024;
@@ -170,6 +171,20 @@ export async function readWindowsImage({ path, threadId, projectRoot, uploadClie
     }
   }
   return readWindowsFile(file, '', true);
+}
+
+// An uploaded patch must never resolve via a project or generated image root.
+export async function readUploadedDiff({ path, threadId, uploadClientId }) {
+  if (!isUploadedPath(path, threadId, uploadClientId) ||
+      !/^[1-6]-[^\\/:\x00-\x1f]+\.(diff|patch)$/.test(basename(path))) throw new Error();
+  let bytes;
+  if (process.platform === 'win32') {
+    bytes = (await readWindowsFile(windowsPath(path), uploadsRoot, true)).bytes;
+  } else if (process.platform === 'darwin') {
+    bytes = (await readMacImage(path, false, true)).bytes;
+  }
+  if (!bytes?.length || bytes.length > 1024 * 1024 || bytes.includes(0) || !isUtf8(bytes)) throw new Error();
+  return bytes;
 }
 
 export async function readLocalImage({ path, threadId, projectRoot, uploadClientId, assistant = false } = {}) {
