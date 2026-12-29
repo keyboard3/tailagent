@@ -55,8 +55,10 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     }
   }
 
-  async function detail(id, cursor, generation, verify, historyOnly) {
-    const page = await gateway.history(id, cursor, { currentOnly: true, verify, loadSettings: !cursor, generation, historyOnly });
+  async function detail(id, cursor, { scope, generation }, verify, historyOnly) {
+    const page = await gateway.history(id, cursor, {
+      currentOnly: true, verify, loadSettings: !cursor, includeUnread: !cursor, generation, historyOnly
+    });
     const { shared: state, turns, nextCursor, settings, approvals } = page;
     const requests = approvals
       ? (await shared.action(id, { action: 'pending', turnId: approvals.turnId })).requests.map(requestView)
@@ -69,8 +71,11 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       }
     }
     if (historyOnly) return { turns, nextCursor };
+    const unreadReply = !cursor && page.unreadReply && await receiptMissing(scope, id, page.unreadReply)
+      ? page.unreadReply : undefined;
     return {
       turns, nextCursor, requests,
+      ...(unreadReply && { unreadReply }),
       ...(page.worktree ? { worktree: page.worktree } : {}),
       activeId: state?.active ? state.turnId : approvals?.turnId ?? null,
       blocked: state ? '' : page.reason || '暂时无法确认共享会话可写。',
@@ -279,13 +284,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
         requireState(query.get('generation') === generation, '图片已失效。');
         return gateway.image(id, image, { currentOnly: true, generation });
       }
-      const result = await detail(id, cursor, generation, verify, !!cursor && query.get('historyOnly') === '1');
-      if (!cursor) {
-        const thread = { id };
-        await markUnread(scope, [thread]);
-        result.unreadReply = thread.unreadReply;
-      }
-      return result;
+      return detail(id, cursor, session, verify, !!cursor && query.get('historyOnly') === '1');
     }
     requireState(method === 'POST' && !image && body && typeof body === 'object', '无效操作。', 400);
     const { action, expectedTurnId: turnId } = body;

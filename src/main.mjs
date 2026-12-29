@@ -73,7 +73,7 @@ async function windowsRuntime(web) {
   const startup=createWindowsSharedStartup({launch:supervised||process.argv.includes('--windows-shared-login')});
   const host=createOwnerHost();
   const sharedGuard=createWindowsSharedGuard({snapshot:startup.snapshot,owners:host.owners});
-  const gateway=createGateway({socket:startup.socket,guard:sharedGuard,sharedGuard,
+  const gateway=createGateway({socket:startup.socket,guard:sharedGuard,sharedGuard,windowsIndexHome:homedir(),
     sharedAvailable:startup.available,identity,timeoutMs:15000});
   const owner=createOwnerMode({gateway,host,currentAccountOnly,sharedWorkspace:true});
   const handle=createSharedWorkspace({gateway,records:localPath('submissions')});

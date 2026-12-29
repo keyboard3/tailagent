@@ -1,5 +1,7 @@
 import { worktreeChanges } from './worktree-changes.mjs';
 import { worktreeInfo } from './worktree.mjs';
+import { readWindowsIndex } from './windows-index.mjs';
+import { readWindowsHeader } from './windows-rollout.mjs';
 import { hashProjectKey, sharedTitle, temporaryDirectory } from './shared-display.mjs';
 import { sharedSteps } from './shared-steps.mjs';
 import { desktopActivity } from './owner-activity.mjs';
@@ -378,11 +380,35 @@ export async function publicTurn(turn, publishImage, threadId, workspace = false
   return { id: turn.id, status, items };
 }
 
+// The list and the detail view must agree on which reply can be marked read.
+async function replyFromTurn(turn, earliest, headOnly, imageVisible) {
+  if (!turn?.id || turn.status !== 'completed' || turn.error != null ||
+      (turn.itemsView != null && turn.itemsView !== 'full')) return;
+  const completedAt = Number.isSafeInteger(turn.completedAt) && turn.completedAt > 0 ? turn.completedAt * 1000 : 0;
+  const lastMessage = lastVisibleAgentMessage(turn);
+  const automation = turnHeartbeat(lastMessage, turn.status);
+  if (automation?.silent) return;
+  for (const item of turn.items.toReversed()) {
+    if (typeof item?.id !== 'string' || !item.id ||
+        (item.type !== 'agentMessage' && item.type !== 'imageGeneration')) continue;
+    const at = Math.max(completedAt, Number.isSafeInteger(item.completedAtMs) ? item.completedAtMs : 0);
+    if (!headOnly && (at < earliest || at <= 0)) continue;
+    const entry = publicItem(item, turn.status, lastMessage, automation);
+    if (entry?.kind !== 'answer') continue;
+    if (item.type === 'imageGeneration') {
+      if (!await imageVisible(item, entry)) continue;
+    } else if (!entry.text.trim() && !entry.questions?.length) {
+      continue;
+    }
+    return { turnId: turn.id, itemId: item.id, at };
+  }
+}
+
 function hasSubmission(turns, clientId) {
   return turns.some(turn => turn.items.some(item => item?.type === 'userMessage' && item.clientId === clientId));
 }
 
-export function createGateway({ windows = process.platform === 'win32', socket, guard, sharedGuard, sharedAvailable, identity, wake, allowedPins, allowPinnedSend = false, timeoutMs, transport: suppliedTransport,
+export function createGateway({ windows = process.platform === 'win32', windowsIndexHome, socket, guard, sharedGuard, sharedAvailable, identity, wake, allowedPins, allowPinnedSend = false, timeoutMs, transport: suppliedTransport,
   images = createImageRegistry(), uploadStore = createUploadStore(), rolloutRoot = join(homedir(), '.codex', 'sessions') }) {
   const transport = suppliedTransport ?? createTransport(socket, { timeoutMs });
   // A catalog timeout must not disconnect pending conversation requests.
@@ -549,7 +575,28 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     return result;
   }
 
-  async function currentScope(id) {
+  // Desktop may ignore includedThreadIds and return the newest rows. A fresh
+  // index page avoids a rollout scan, but is never sufficient proof of access.
+  async function indexedReadScope(id) {
+    const page = await threadPage({ limit: listLimit, includedThreadIds: [id], useStateDbOnly: true })
+      .catch(() => null);
+    if (!page) return;
+    const thread = page.data.find(t => t?.id === id);
+    if (!isOrdinary(thread) || thread.attachedToThreadId != null || !thread.path) return;
+    const account = await identity(sharedTransport);
+    const index = await readWindowsIndex(windowsIndexHome, account, id).catch(() => null);
+    const entry = index?.get(id);
+    if (!entry || entry.source !== thread.source || entry.path !== thread.path) return;
+    const header = await readWindowsHeader({ home: windowsIndexHome, path: entry.path, id });
+    if (!header || header.userId !== account.userId || header.accountId !== account.accountId) return;
+    return { thread, scope: 'current', unread: hasUnread(thread, page.readStates) };
+  }
+
+  async function currentScope(id, sharedRead = false) {
+    if (sharedRead && windows && windowsIndexHome) {
+      const indexed = await indexedReadScope(id);
+      if (indexed) return indexed;
+    }
     // thread/read can load metadata for archived threads. Use the discovery filters for access.
     const match = page => {
       const thread = page.data.find(t => isOrdinary(t) && t.id === id);
@@ -595,8 +642,8 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     return candidates.filter(thread => ids.has(thread.id));
   }
 
-  async function readScope(id, includePins = true) {
-    const current = await currentScope(id);
+  async function readScope(id, includePins = true, sharedRead = false) {
+    const current = await currentScope(id, sharedRead);
     if (current) return current;
     if (includePins && allowedPins) {
       const { threads } = await pinnedThreads(false, id);
@@ -693,33 +740,13 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     for (let index = 0; index < (headOnly ? 1 : replyPageLimit); index += 1) {
       const { data, nextCursor } = await turnPage(id, cursor, headOnly ? 1 : replyTurnLimit, replyHistoryTransport);
       for (const turn of data) {
-        if (!turn.id || turn.status !== 'completed' || turn.error != null ||
-            (turn.itemsView != null && turn.itemsView !== 'full')) continue;
-        const completedAt = Number.isSafeInteger(turn.completedAt) && turn.completedAt > 0 ? turn.completedAt * 1000 : 0;
-        const lastMessage = lastVisibleAgentMessage(turn);
-        const automation = turnHeartbeat(lastMessage, turn.status);
-        if (automation?.silent) continue;
-        for (const item of turn.items.toReversed()) {
-          if (typeof item?.id !== 'string' || !item.id ||
-              (item.type !== 'agentMessage' && item.type !== 'imageGeneration')) continue;
-          const at = Math.max(completedAt, Number.isSafeInteger(item.completedAtMs) ? item.completedAtMs : 0);
-          if (!headOnly && (at < earliest || at <= 0)) continue;
-          const entry = publicItem(item, turn.status, lastMessage, automation);
-          if (entry?.kind !== 'answer') continue;
-          if (item.type === 'imageGeneration') {
-            let visible = false;
-            for (const source of messageImageSources(item, entry)) {
-              if (await images.publish({ id, turnId: turn.id, itemId: item.id, source, project })) {
-                visible = true;
-                break;
-              }
-            }
-            if (!visible) continue;
-          } else if (!entry.text.trim() && !entry.questions?.length) {
-            continue;
+        const reply = await replyFromTurn(turn, earliest, headOnly, async (item, entry) => {
+          for (const source of messageImageSources(item, entry)) {
+            if (await images.publish({ id, turnId: turn.id, itemId: item.id, source, project })) return true;
           }
-          return { turnId: turn.id, itemId: item.id, at };
-        }
+          return false;
+        });
+        if (reply) return reply;
       }
       if (nextCursor === null) break;
       if (seenCursors.has(nextCursor)) throw failure(502, unavailable);
@@ -1013,8 +1040,8 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     }
   }
 
-  async function loadHistory(id, cursor, currentOnly = false, verify, loadSettings, generation, historyOnly) {
-    const { scope, pin } = await readScope(id);
+  async function loadHistory(id, cursor, { currentOnly, verify, loadSettings, generation, historyOnly, includeUnread }) {
+    const { scope, pin, unread } = await readScope(id, true, !!(currentOnly && verify && generation));
     if (currentOnly && scope !== 'current') throw failure(404, '该会话不属于当前账号。');
     let metadataRead;
     const readMetadata = () => (metadataRead ??= readThread(id));
@@ -1087,6 +1114,16 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       turns.unshift(view);
     }
     const page = { turns, nextCursor, writable: !reason, reason, settings };
+    if (currentOnly && !cursor && includeUnread) {
+      // This request already checked ownership. Never reuse that check across requests.
+      pageCache?.entries.delete(id);
+      if (unread) {
+        const latest = turns.at(-1);
+        const reply = await replyFromTurn(data[0], 0, true, item =>
+          latest?.items.some(entry => entry.id === item.id && entry.images?.length));
+        if (reply) page.unreadReply = { turnId: reply.turnId, itemId: reply.itemId };
+      }
+    }
     if (currentOnly && !cursor && scope === 'current') {
       const worktree = await worktreeInfo(thread?.cwd);
       if (worktree) page.worktree = worktree;
@@ -1200,7 +1237,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
         return browserInventory(page);
       },
       async resolveThread(id) {
-        const current = await currentScope(threadId(id));
+        const current = await currentScope(threadId(id), true);
         const thread = current?.thread;
         return thread && thread.attachedToThreadId == null ? sharedSummary(thread) : null;
       },
@@ -1392,7 +1429,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       return worktreeChanges(thread?.cwd, key, countOnly, full)
         .catch(() => { throw failure(503, '无法读取工作树变更，请稍后重试。'); });
     },
-    async history(value, cursor, { currentOnly = false, verify, loadSettings = false, generation, historyOnly = false } = {}) {
+    async history(value, cursor, { currentOnly = false, verify, loadSettings = false, generation, historyOnly = false, includeUnread = false } = {}) {
       const id = threadId(value);
       const page = inputCursor(cursor);
       // Every request must recheck cross-account access, even while a previous read is pending.
@@ -1400,7 +1437,9 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       const pending = historyReads.get(key);
       if (pending) return pending;
       if (historyReads.size >= 32) throw failure(503, unavailable);
-      const reading = loadHistory(id, page, currentOnly, verify, loadSettings, generation, currentOnly && page && historyOnly);
+      const reading = loadHistory(id, page, {
+        currentOnly, verify, loadSettings, generation, includeUnread, historyOnly: currentOnly && !!page && historyOnly
+      });
       historyReads.set(key, reading);
       try {
         return await reading;

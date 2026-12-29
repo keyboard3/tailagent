@@ -376,6 +376,78 @@ test('only first-page detail requests load settings, never transcript reads', as
   assert.equal(Object.hasOwn(options[2], 'loadSettings'), false);
 });
 
+test('shared detail derives unread from its own authorized head, never a previous request or turn', async t => {
+  const { records, id, account, turnId, itemId } = await fixture(t);
+  const thread = { id, source: 'vscode', ephemeral: false };
+  const answer = { type: 'agentMessage', phase: 'final_answer', id: itemId, text: 'done' };
+  const completed = { id: turnId, status: 'completed', items: [answer] };
+  let latest = completed, unread = true, visible = true, changeAccount = false;
+  const calls = [];
+  const gateway = createGateway({
+    windows: true,
+    transport: {
+      close() {},
+      async request(method, params) {
+        calls.push(method);
+        if (method === 'thread/list') {
+          assert.equal(params.currentAccountOnly, true);
+          return {
+            data: visible ? [thread] : [], nextCursor: null,
+            readStates: unread ? { [id]: { firstUnread: { type: 'turn', turnId } } } : {}
+          };
+        }
+        if (method === 'thread/read') return { thread };
+        if (method === 'thread/turns/list') {
+          if (changeAccount) account.sessionId = 'another';
+          return { data: [latest, { ...completed, id: 'older' }].slice(0, params.limit), nextCursor: null };
+        }
+        assert.fail(method);
+      }
+    },
+    sharedAvailable: async () => true,
+    sharedGuard: async () => ({ ok: false }),
+    identity: async () => account
+  });
+  t.after(() => gateway.close());
+  const request = createSharedWorkspace({ gateway, records });
+  const { generation } = await request('/status', undefined, { method: 'GET' });
+  const path = '/threads/' + id;
+  const read = async () => {
+    calls.length = 0;
+    const result = await request(path, undefined, { method: 'GET', generation });
+    assert.deepEqual(calls, ['thread/list', 'thread/turns/list', 'thread/read']);
+    return result.unreadReply;
+  };
+  const expected = { turnId, itemId };
+  assert.deepEqual(await read(), expected);
+  unread = false;
+  assert.equal(await read(), undefined);
+  unread = true;
+  for (const patch of [{ status: 'inProgress' }, { error: {} }, { itemsView: 'notLoaded' },
+    { items: [{ ...answer, moderation: { display: { mode: 'hide' } } }] }, { items: [] }]) {
+    latest = { ...completed, ...patch };
+    assert.equal(await read(), undefined);
+  }
+  latest = completed;
+  calls.length = 0;
+  const receipt = await request(path + '/read', expected, { method: 'POST', generation });
+  assert.equal(receipt.cleared, true);
+  assert.deepEqual(calls, ['thread/list', 'thread/turns/list']);
+  assert.equal(await read(), undefined);
+  let checks = 0;
+  await assert.rejects(request(path, undefined, {
+    method: 'GET', generation,
+    authorize() { if (++checks === 2) throw Error('device revoked'); }
+  }), /device revoked/);
+  assert.equal(checks, 2);
+  visible = false;
+  await assert.rejects(read(), { statusCode: 404 });
+  assert.ok(calls.every(method => method === 'thread/list'));
+  visible = true;
+  changeAccount = true;
+  await assert.rejects(read(), { statusCode: 409 });
+});
+
 test('shared read receipts clear only the matching visible reply', async t => {
   const { call, id, turnId, itemId } = await fixture(t);
   const { threads } = await call('/threads');
