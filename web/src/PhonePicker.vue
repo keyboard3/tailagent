@@ -3,10 +3,13 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { Brain, Check, ChevronDown, Cpu, ListChecks, ShieldCheck, X } from 'lucide-vue-next'
 
 type Model = { id: string; displayName: string; efforts: string[] }
-type Kind = 'model' | 'effort' | 'access' | 'sharedAccess' | 'approval'
+type Kind = 'model' | 'effort' | 'access' | 'sharedAccess' | 'approval' | 'permissions'
+type Permissions = { allowed:boolean; stale:boolean; access?:string; approval?:string; label:string; hint:string; full:boolean; queued:boolean }
 const props = defineProps<{ models: Model[]; model: string; effort: string; disabled: boolean; hasModelAction?: boolean
+  permissions?: Permissions
   sharedSettings?: { access: string; approval: string }; settingsRows?: boolean; showAccess?: boolean; fullAccess?: boolean }>()
-const emit = defineEmits<{ model: [value: string]; effort: [value: string]; access: [value: boolean]; sharedAccess: [value: string]; approval: [value: string] }>()
+const emit = defineEmits<{ model: [value: string]; effort: [value: string]; access: [value: boolean]; sharedAccess: [value: string]; approval: [value: string]
+  openingPermissions: []; permissions: [changes: { access?:string; approval?:string; confirmFull?:boolean }] }>()
 
 const efforts: Record<string, string> = {
   none: '无', minimal: '最低', low: '低', medium: '中', high: '高',
@@ -44,7 +47,27 @@ const approvalOptions = [
 ]
 const sharedAccessLabel = computed(() => sharedAccessOptions.find(o => o.value === props.sharedSettings?.access)?.label)
 const approvalLabel = computed(() => approvalOptions.find(o => o.value === props.sharedSettings?.approval)?.label)
-const titles = { model: '选择模型', effort: '选择思考强度', access: '执行权限', sharedAccess: '执行权限', approval: '审批策略' }
+const titles = { model: '选择模型', effort: '选择思考强度', access: '执行权限', sharedAccess: '执行权限', approval: '审批策略', permissions: '执行权限与审批' }
+const groups = [
+  { key: 'access', label: '执行权限', options: sharedAccessOptions.slice(1) },
+  { key: 'approval', label: '审批策略', options: approvalOptions.slice(1) }
+] as const
+const draft = ref({access:'', approval:''})
+const confirmed = ref(false)
+const needsConfirmation = computed(() => draft.value.access === 'danger-full-access' && props.permissions?.access !== draft.value.access)
+const canApply = computed(() => props.permissions?.allowed && !props.permissions.stale &&
+  (draft.value.access !== props.permissions.access || draft.value.approval !== props.permissions.approval) &&
+  (!needsConfirmation.value || confirmed.value))
+function applyPermissions() {
+  const initial = props.permissions
+  if (!initial || !canApply.value) return
+  const { access, approval } = draft.value
+  close()
+  emit('permissions', {
+    ...(access && access !== initial.access && {access, confirmFull:confirmed.value}),
+    ...(approval && approval !== initial.approval && {approval})
+  })
+}
 const title = computed(() => active.value && titles[active.value])
 const selected = computed(() => {
   switch (active.value) {
@@ -75,11 +98,18 @@ function focusOption(button: HTMLButtonElement | undefined) {
 
 async function open(kind: Kind, event: MouseEvent) {
   if (!panel.value || active.value) return
+  if (kind === 'permissions') {
+    if (!props.permissions?.allowed) return
+    emit('openingPermissions')
+    draft.value = {access:props.permissions.access ?? '', approval:props.permissions.approval ?? ''}
+    confirmed.value = false
+  }
   opener = event.currentTarget as HTMLButtonElement
   active.value = kind
   await nextTick()
   if (active.value !== kind || !panel.value) return
   panel.value.showModal()
+  if (kind === 'permissions' && list.value) list.value.scrollTop = 0
   const buttons = usableOptions()
   focusOption(buttons.find(button => button.getAttribute('aria-pressed') === 'true') ?? buttons[0] ?? closeButton.value)
 }
@@ -114,8 +144,10 @@ function choose(value: string) {
 }
 
 function navigate(event: KeyboardEvent) {
-  const buttons = usableOptions()
-  const index = buttons.indexOf(event.target as HTMLButtonElement)
+  const target = event.target as HTMLButtonElement
+  const group = target.closest('.permission-group')
+  const buttons = group ? Array.from(group.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')) : usableOptions()
+  const index = buttons.indexOf(target)
   if (index < 0) return
   let next: number
   switch (event.key) {
@@ -129,6 +161,9 @@ function navigate(event: KeyboardEvent) {
   focusOption(buttons[next])
 }
 
+watch(() => props.permissions, value => {
+  if (!value && active.value === 'permissions') close()
+})
 watch(() => !!props.sharedSettings && !props.disabled, enabled => {
   if (!enabled && (active.value === 'sharedAccess' || active.value === 'approval')) close()
 })
@@ -152,6 +187,11 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
     :aria-expanded="active === 'effort'" @click="open('effort', $event)">
     <template v-if="settingsRows"><Brain :size="16" />思考强度</template>
     <span>{{ settingsRows && !effort ? '默认' : effortText }}</span><ChevronDown :size="13" aria-hidden="true" />
+  </button>
+  <button v-if="permissions" type="button" class="picker-trigger access-choice" :class="{elevated:permissions.full}"
+    :disabled="!permissions.allowed" :title="permissions.allowed ? permissions.hint : '当前会话暂不可更改权限'"
+    aria-haspopup="dialog" :aria-expanded="active === 'permissions'" @click="open('permissions', $event)">
+    <span>{{ permissions.label }}</span><ChevronDown :size="13" aria-hidden="true" />
   </button>
   <template v-if="sharedSettings">
     <button class="picker-trigger" type="button" :disabled="disabled" aria-haspopup="dialog"
@@ -178,7 +218,31 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
         </button>
       </header>
       <slot v-if="active === 'model'" name="model-action" :close="close" />
-      <div ref="list" class="picker-options" role="group" :aria-label="title" @keydown="navigate">
+      <template v-if="active === 'permissions' && permissions">
+        <div ref="list" class="picker-options permission-list" @keydown="navigate">
+          <p v-if="permissions.queued">下轮发送时生效，本轮追加沿用当前设置。</p>
+          <section v-for="group in groups" :key="group.key" class="permission-group" role="group" :aria-label="group.label">
+            <h3>{{ group.label }}</h3>
+            <button v-if="!group.options.some(o => o.value === permissions?.[group.key])" type="button"
+              class="picker-option" disabled :aria-pressed="draft[group.key] === permissions[group.key]">
+              <span>{{ permissions[group.key] ? '自定义' : '未同步' }}（当前）</span>
+            </button>
+            <button v-for="option in group.options" :key="option.value" type="button" class="picker-option"
+              :aria-pressed="draft[group.key] === option.value"
+              @click="draft[group.key] = option.value; if (group.key === 'access') confirmed = false">
+              <span>{{ option.label }}</span><Check v-if="draft[group.key] === option.value" :size="19" aria-hidden="true" />
+            </button>
+            <label v-if="group.key === 'access' && needsConfirmation" class="permission-warning">
+              <input v-model="confirmed" type="checkbox" />我确认允许该会话完全访问电脑文件和网络。
+            </label>
+          </section>
+        </div>
+        <div class="permission-actions">
+          <p v-if="permissions.stale" role="alert">会话设置已变化，请重新打开设置。</p>
+          <button type="button" :disabled="!canApply" @click="applyPermissions">{{ permissions.queued ? '预选下轮设置' : '确认修改' }}</button>
+        </div>
+      </template>
+      <div v-else ref="list" class="picker-options" role="group" :aria-label="title" @keydown="navigate">
         <button v-for="option in options" :key="option.value" class="picker-option" type="button"
           :aria-pressed="selected === option.value" :disabled="option.disabled" @click="choose(option.value)">
           <span>{{ option.label }}</span>
@@ -209,6 +273,25 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
 .picker-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .picker-trigger svg { flex: none; color: var(--muted); }
 .picker-trigger:disabled { color: var(--muted); }
+.access-choice { flex: none; }
+.access-choice.elevated, .access-choice.elevated svg, .permission-warning { color: light-dark(#984600, #ffb37e); }
+.permission-list { grid-auto-rows: max-content; }
+.permission-group { display: grid; gap: 4px; }
+.permission-group h3, .permission-list p, .permission-actions p {
+  margin: 8px 12px 4px; font-size: 13px; line-height: 1.5; color: var(--muted); font-weight: 500;
+}
+.permission-warning { display: flex; gap: 9px; align-items: flex-start; padding: 8px 12px; font-size: 14px; line-height: 1.5; }
+.permission-warning input { flex: none; margin: 2px 0; width: 18px; height: 18px; accent-color: var(--ink); }
+.permission-actions { flex: none; border-top: 1px solid var(--line); padding: 12px 3px 0; }
+.permission-actions button {
+  width: 100%; min-height: 46px; border: 0; border-radius: 14px;
+  font-size: 15px; font-weight: 600; background: var(--ink); color: var(--base);
+}
+.permission-actions button:disabled { color: var(--muted); background: var(--control-active); }
+@media (width <= 400px) {
+  .picker-trigger.access-choice { padding-inline: 2px; }
+  .phone-model-options .effort-trigger { flex-shrink: 0; }
+}
 
 .picker-sheet {
   box-sizing: border-box;

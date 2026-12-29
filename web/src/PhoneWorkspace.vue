@@ -13,7 +13,7 @@ import { deviceKey } from "./devices"
 import { computed, provide, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, History, LoaderCircle, Menu,
-  Ellipsis, MessageSquare, Monitor, RefreshCw, Settings2, Shield, Square, X,
+  Ellipsis, MessageSquare, Monitor, RefreshCw, Settings2, Square, X,
 } from 'lucide-vue-next'
 import { suggestionFor } from './suggestion'
 import PhoneQuestions from './PhoneQuestions.vue'
@@ -573,13 +573,7 @@ function submitChoices(turn: string, itemId: string, choices: QuestionChoice[]) 
   void perform(activeId.value ? 'steer' : 'send', { text, clientId: submission.clientId, turnId: activeId.value }, submission)
 }
 
-const permissionDialog = ref<HTMLDialogElement>()
-const access = ref('')
-const approval = ref('')
-const confirmFull = ref(false)
-const permissionVersion = ref('')
-const permissionThread = ref('')
-const permissionTurn = ref('')
+const permissionSnapshot = ref('')
 const accessLabels: Record<string,string> = {'read-only':'只读','workspace-write':'工作区写入','danger-full-access':'完全访问',custom:'自定义'}
 const approvalLabels: Record<string,string> = {'on-request':'按需审批',untrusted:'非受信命令需审批',never:'不请求审批',custom:'自定义审批'}
 const accessLabel = (key?:string) => accessLabels[key || ''] || '权限未同步'
@@ -587,23 +581,20 @@ const approvalLabel = (key?:string) => approvalLabels[key || ''] || '审批未�
 const permissionAllowed = computed(() => writeAllowed.value && !liveRequests.value.length &&
   !!detail.value?.settings.version && !!detail.value.settings.access && !!latestTurn.value?.id &&
   (shared || detail.value.settings.canChangeAccess === true))
-const permissionChanged = computed(() => permissionThread.value !== selectedId.value ||
-  permissionTurn.value !== latestTurn.value?.id || permissionVersion.value !== detail.value?.settings.version)
-function openPermissions(){
-  if(!permissionAllowed.value||!detail.value?.settings.version)return
-  permissionThread.value=selectedId.value
-  permissionTurn.value=latestTurn.value!.id
-  permissionVersion.value=detail.value.settings.version
-  access.value=approval.value=''
-  confirmFull.value=false
-  permissionDialog.value?.showModal()
-}
-function savePermissions(){
-  if(!permissionAllowed.value||permissionChanged.value||
-      (!access.value&&!approval.value)||(access.value==='danger-full-access'&&!confirmFull.value))return
-  permissionDialog.value?.close()
-  chooseSettings({...(access.value&&{access:access.value,confirmFull:confirmFull.value}),
-    ...(approval.value&&{approval:approval.value})})
+const permissionKey = computed(() => JSON.stringify([props.scope, props.generation, selectedId.value,
+  latestTurn.value?.id, detail.value?.settings.version]))
+const permissions = computed(() => desktop.value ? undefined : ({
+  allowed: permissionAllowed.value,
+  stale: permissionKey.value !== permissionSnapshot.value,
+  access: nextSettings.value?.changes.access ?? detail.value?.settings.access,
+  approval: nextSettings.value?.changes.approval ?? detail.value?.settings.approval,
+  label: accessLabel(detail.value?.settings.access),
+  hint: approvalLabel(detail.value?.settings.approval),
+  full: detail.value?.settings.access === 'danger-full-access',
+  queued: !!activeId.value || !!nextSettings.value
+}))
+function savePermissions(changes: Changes) {
+  if (permissionAllowed.value && permissionKey.value === permissionSnapshot.value) chooseSettings(changes)
 }
 const older = ref<{id:string;turns:Turn[];cursor?:string}>()
 const loadingOlder = ref(false)
@@ -1725,29 +1716,7 @@ onBeforeUnmount(() => {
       </template>
       <button class="mode-alt" type="button" @click="linkPanel?.close()">留在当前会话</button>
     </dialog>
-    <dialog ref="permissionDialog" class="mode-panel" aria-label="执行权限与审批">
-      <form @submit.prevent="savePermissions">
-        <h2>执行权限与审批</h2>
-        <p>当前为{{ accessLabel(detail?.settings.access) }} · {{ approvalLabel(detail?.settings.approval) }}</p>
-        <p v-if="activeId || nextSettings">下次发送新一轮消息时应用，本轮追加沿用当前权限。</p>
-        <label>执行权限
-          <select v-model="access" @change="confirmFull=false">
-            <option value="">沿用当前设置</option><option value="read-only">只读</option>
-            <option value="workspace-write">工作区写入</option><option value="danger-full-access">完全访问</option>
-          </select>
-        </label>
-        <label>审批策略
-          <select v-model="approval">
-            <option value="">沿用当前设置</option><option value="on-request">按需审批</option>
-            <option value="untrusted">非受信命令需审批</option><option value="never">不请求审批</option>
-          </select>
-        </label>
-        <p v-if="access==='danger-full-access'"><label><input v-model="confirmFull" type="checkbox">我确认允许该会话完全访问电脑文件和网络。</label></p>
-        <p v-if="permissionChanged">会话设置已变化，请重新打开设置。</p>
-        <button type="button" class="mode-alt" @click="permissionDialog?.close()">取消</button>
-        <button class="mode-action" :disabled="!permissionAllowed||permissionChanged||(!access&&!approval)||(access==='danger-full-access'&&!confirmFull)">{{ activeId || nextSettings ? '预选下轮设置' : '保存' }}</button>
-      </form>
-    </dialog>
+
     <div ref="phoneTop"  class="phone-top" :inert="immersive">
       <header class="phone-header">
         <button ref="menuButton" class="phone-icon phone-menu" type="button" aria-label="最近会话"
@@ -2131,6 +2100,7 @@ onBeforeUnmount(() => {
                   :open-request="openRequest" :open-review="openReview" @select="selectOpened" />
                 <div class="phone-model-options">
                   <PhonePicker :models="models" :model="pickedModel"
+                    :permissions="permissions" @opening-permissions="permissionSnapshot = permissionKey" @permissions="savePermissions"
                     :effort="pickedEffort" :disabled="!modelAllowed"
                     :has-model-action="canHandoff" @model="changeModel" @effort="changeEffort">
                     <template #model-action="{ close }">
@@ -2141,12 +2111,7 @@ onBeforeUnmount(() => {
                       </button>
                     </template>
                   </PhonePicker>
-                  <button v-if="!desktop" type="button" class="access-choice" :disabled="!permissionAllowed"
-                    :class="{ elevated: detail?.settings.access === 'danger-full-access' }"
-                    :title="permissionAllowed ? approvalLabel(detail?.settings.approval) : '当前会话暂不可更改权限'"
-                    aria-haspopup="dialog" @click="openPermissions">
-                    <Shield :size="14" aria-hidden="true" />{{ accessLabel(detail?.settings.access) }}
-                  </button>
+
                 </div>
                 <button v-if="activeId && !desktop" class="phone-stop phone-icon" type="button" aria-label="停止当前轮次"
                   title="停止当前轮次" :disabled="!writeAllowed" @click="perform('interrupt', { turnId: activeId })">

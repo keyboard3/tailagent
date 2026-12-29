@@ -87,7 +87,7 @@ try {
   await page.getByRole('button',{name:'取消预选',exact:true}).waitFor()
   if(windows){
     await page.locator('.access-choice').click()
-    await page.locator('.mode-panel[open] select').first().selectOption('read-only')
+    await page.getByRole('dialog',{name:'执行权限与审批'}).getByRole('button',{name:'只读'}).click()
     await page.getByRole('button',{name:'预选下轮设置'}).click()
   }
   assert.deepEqual(writes,[])
