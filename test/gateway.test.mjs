@@ -1341,3 +1341,13 @@ test('only opening a shared detail resumes idle settings and rechecks input perm
   }
   assert.equal(calls.some(call => call.method === 'turn/start'), false);
 });
+
+test('conversation links only resolve visible current-account summaries without opening history', async t => {
+  const { gateway, modes, calls } = await fixture(t, {
+    sharedGuard: async () => ({ ok: true }), sharedAvailable: async () => true
+  });
+  assert.equal((await gateway.shared.resolveThread(id)).id, id);
+  modes.listings = [];
+  assert.equal(await gateway.shared.resolveThread(id), null);
+  assert.ok(!calls.some(c => ['thread/resume', 'thread/turns/list', 'thread/read'].includes(c.method)));
+});

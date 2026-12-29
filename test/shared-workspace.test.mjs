@@ -279,3 +279,12 @@ test('editing requires explicit replacement confirmation and consumes the reques
   assert.equal((await call(path,confirmed)).state,'unknown');
   assert.equal(writes,1);
 });
+
+test('conversation link lookup rechecks generation before returning a summary', async t => {
+  const { shared, id, call } = await fixture(t);
+  shared.resolveThread = async target => ({ id: target, title: '目标会话' });
+  const path = '/threads/' + id + '/summary';
+  assert.deepEqual((await call(path)).thread, {id, title:'目标会话'});
+  shared.resolveThread = async () => { shared.epoch = randomUUID(); return { id }; };
+  await assert.rejects(call(path), {statusCode:409});
+});

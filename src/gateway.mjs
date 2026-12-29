@@ -454,11 +454,12 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     return { projects, complete: false };
   }
 
-  async function belongsToCurrentScope(id) {
+  async function currentScopeThread(id) {
     // thread/read can load metadata for archived threads. Use the discovery filters for access.
     const { data } = await threadPage({ limit: 1, includedThreadIds: [id] });
     const matches = thread => isOrdinary(thread) && thread.id === id;
-    if (data.some(matches)) return true;
+    const direct = data.find(matches);
+    if (direct) return direct;
     if (!windows) return false;
     // Windows builds can miss a targeted lookup. Recheck fresh discovery
     // pages under the same account filters, never a cached sidebar entry.
@@ -466,7 +467,8 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     let cursor = null;
     for (let n = 0; n < 100; n++) {
       const page = await threadPage({ cursor });
-      if (page.data.some(matches)) return true;
+      const found = page.data.find(matches);
+      if (found) return found;
       if (!page.nextCursor) return false;
       if (seen.has(page.nextCursor)) break;
       cursor = page.nextCursor;
@@ -496,7 +498,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
   }
 
   async function readScope(id, includePins = true) {
-    if (await belongsToCurrentScope(id)) return { scope: 'current' };
+    if (await currentScopeThread(id)) return { scope: 'current' };
     if (includePins && allowedPins) {
       const { threads } = await pinnedThreads(false, id);
       const authorized = await authorizedPins(threads.filter(thread => thread.id === id));
@@ -1049,6 +1051,10 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
           threadId: id, detail: 'toolsAndAuthOnly', limit: 16
         });
         return browserInventory(page);
+      },
+      async resolveThread(id) {
+        const thread = await currentScopeThread(threadId(id));
+        return thread && thread.attachedToThreadId == null ? desktopSummary(thread) : null;
       },
       replies: sharedReplies,
       pageReplies,

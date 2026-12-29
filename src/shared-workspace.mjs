@@ -238,8 +238,13 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     }
     if (method === 'POST' && path === '/projects') return shared.manageProject(body, verify);
     if (method === 'POST' && path === '/threads') return submit(null, body, scope, verify);
-    const extra = path.match(/^\/threads\/([\w-]+)\/(transcript|read|browser-tools)$/);
+    const extra = path.match(/^\/threads\/([\w-]+)\/(transcript|read|browser-tools|summary)$/);
     if (extra && uuid.test(extra[1])) {
+      if (method === 'GET' && extra[2] === 'summary') {
+        const thread = await shared.resolveThread(extra[1]);
+        if (thread) await fillSharedTitles([thread], accounts.get(session));
+        return { thread };
+      }
       if (method === 'GET' && extra[2] === 'browser-tools') return shared.browserTools(extra[1], verify);
       if (method === 'GET' && extra[2] === 'transcript') return transcript(extra[1], verify);
       if (method === 'POST' && extra[2] === 'read') return markRead(scope, extra[1], body, verify);
