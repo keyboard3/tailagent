@@ -67,7 +67,7 @@ export function sharedControls({ client, identity, available, models, events, gu
           thread.attachedToThreadId != null || !await checked(cwd)) continue;
       rows.push({ cwd, name: basename(cwd), parent: basename(dirname(cwd)), projectId: thread.projectId ?? null, source: thread.id });
     }
-    if (process.env.MOBIDESK_PROJECT_ROOTS !== undefined) {
+    if ((process.env.TAILAGENT_PROJECT_ROOTS ?? process.env.MOBIDESK_PROJECT_ROOTS) !== undefined) {
       rows.push(...await manager.catalog());
     } else {
       // Existing Desktop projects only. Keep folder browsing and creation scoped to the configured roots.

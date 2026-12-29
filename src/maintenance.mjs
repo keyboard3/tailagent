@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto'
 import {join} from 'node:path'
-import {installRoot} from './install-root.mjs'
+import {installRoot,releaseDirectory} from './install-root.mjs'
 
 const reject=(message,statusCode=409)=>{throw Object.assign(Error(message),{publicMessage:message,statusCode})}
 const actions=new Set(['check','restart','update','rollback','cancel'])
@@ -69,7 +69,7 @@ export function managementClient(channel,web,{timeout=5000}={}){
       let ok=false
       try{
         if(packet.approval&&await authorized(packet.approval)){
-          const dist=packet.base?join(installRoot,'dist'):join(installRoot,'.mobidesk-releases',packet.version,'dist')
+          const dist=packet.base?join(installRoot,'dist'):join(releaseDirectory(installRoot,packet.version),'dist')
           ok=await web.replace(dist)
         }
       }catch{}

@@ -3,6 +3,8 @@ node_modules/
 .DS_Store
 dist/
 .local/
+.tailagent-releases/
+.tailagent-revision
 .mobidesk-releases/
 .mobidesk-revision
 

@@ -50,8 +50,8 @@ export function sharedTitle(name, preview) {
 export function temporaryDirectory(cwd) {
   if (typeof cwd !== 'string' || !cwd) return false;
   const path = normalize(cwd);
-  return path === '/tmp' || path === '/private/tmp' ||
-    (dirname(path) === join(homedir(), 'MobiDesk Chats') && /^[\w-]{43}$/.test(basename(path)));
+  return path === normalize('/tmp') || path === normalize('/private/tmp') ||
+    (['TailAgent Chats', 'MobiDesk Chats'].some(name => dirname(path) === join(homedir(), name)) && /^[\w-]{43}$/.test(basename(path)));
 }
 
 export function hashProjectKey(identity) {

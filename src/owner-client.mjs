@@ -224,10 +224,10 @@ export function createOwnerClient({
     }
     if (acpArgs) return sendRequest('initialize', {
       protocolVersion: 1, clientCapabilities: {},
-      clientInfo: {name:'mobidesk-relay',version:'0.2.0'}
+      clientInfo: {name:'tailagent',version:'0.2.0'}
     });
     await sendRequest('initialize', {
-      clientInfo: { name: 'mobidesk_phone_owner', version: '0.2.0' },
+      clientInfo: { name: 'tailagent_phone_owner', version: '0.2.0' },
       capabilities: { experimentalApi: true }
     });
     await write(frameFor({ method: 'initialized', params: {} }));

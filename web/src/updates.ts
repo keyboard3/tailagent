@@ -45,7 +45,7 @@ function checkBuild() {
 
 export type Bookmark = { anchor: string; offset: number }
 export type Resume = { id: string; project?: string; bookmark?: Bookmark }
-const key = 'mobidesk:pending-ui-update'
+const key = 'tailagent:pending-ui-update'
 
 // One tab, one destination build. No transcript, form text or device capability is copied.
 export type WorkspaceResume = {
@@ -54,7 +54,7 @@ export type WorkspaceResume = {
 }
 type Prepare = () => WorkspaceResume | string
 const updateGuard:InjectionKey<(guard:Prepare)=>()=>void> = Symbol('workspace-update')
-const marker='mobidesk:workspace-update'
+const marker='tailagent:workspace-update'
 export function beforeWebUpdate(guard:Prepare){
   const register=inject(updateGuard,undefined)
   if(register)onBeforeUnmount(register(guard))
@@ -108,7 +108,7 @@ export function useWorkspaceUpdates(device:string,enabled:()=>boolean,canSwitch:
       if(candidate!==build){candidate=build;since=Date.now();delay=2500;return}
       delay=2500
       if(Date.now()-since<2000||!quiet())return
-      const last=JSON.parse(sessionStorage.getItem('mobidesk:last-web-reload')||'null')
+      const last=JSON.parse(sessionStorage.getItem('tailagent:last-web-reload')||'null')
       if(last?.from===currentBuild&&last.to===build&&last.at>Date.now()-120000){
         message.value='新版尚未加载，已暂停重复刷新'
         delay=30000
@@ -119,7 +119,7 @@ export function useWorkspaceUpdates(device:string,enabled:()=>boolean,canSwitch:
       if(!resume)return
       if(typeof resume==='string'){message.value=resume;delay=5000;return}
       sessionStorage.setItem(marker,JSON.stringify({device,build,resume,expires:Date.now()+300000}))
-      sessionStorage.setItem('mobidesk:last-web-reload',JSON.stringify({from:currentBuild,to:build,at:Date.now()}))
+      sessionStorage.setItem('tailagent:last-web-reload',JSON.stringify({from:currentBuild,to:build,at:Date.now()}))
       message.value='正在加载新版…'
       delay=30000
       location.reload()

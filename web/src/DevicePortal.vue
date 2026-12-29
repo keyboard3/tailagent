@@ -51,7 +51,7 @@ const selected=ref<string>()
 const readThread=ref('')
 const handoffThread=ref('')
 const directConnect=ref<boolean>()
-const remembered='mobidesk:current-device'
+const remembered='tailagent:current-device'
 let savedPeer:Device|undefined
 if(deviceEntry){
   try{

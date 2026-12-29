@@ -23,7 +23,7 @@ const waitFor=async predicate=>{
 };
 
 test('replacing and crashing the Web process preserves owner, pending write and active stream', {timeout:15000}, async t=>{
-  const dist=await mkdtemp(join(tmpdir(),'mobidesk-test-web-'));
+  const dist=await mkdtemp(join(tmpdir(),'tailagent-test-web-'));
   await mkdir(join(dist,'assets'));
   const entry='/assets/index-wxyz1234.js';
   await writeFile(join(dist,'index.html'),'<html lang="zh"><script src="'+entry+'"></script></html>');

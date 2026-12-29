@@ -76,8 +76,8 @@ async function scene(answer, desktop = false, live = false) {
   console.log(desktop ? 'desktop' : 'mobile', 'selected/normal text', sizes)
   assert.deepEqual(sizes, desktop ? [15, 15] : [13, 14])
   assert.equal(await measure(group.locator('.question-replies dt')), desktop ? 14 : 12)
-  if (desktop && answer.text?.startsWith('正文大小') && process.env.MOBIDESK_REPLY_PREVIEW) {
-    await group.locator('.question-replies').screenshot({path:process.env.MOBIDESK_REPLY_PREVIEW})
+  if (desktop && answer.text?.startsWith('正文大小') && process.env.TAILAGENT_REPLY_PREVIEW) {
+    await group.locator('.question-replies').screenshot({path:process.env.TAILAGENT_REPLY_PREVIEW})
   }
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false)
   const check = async text => {
@@ -261,7 +261,7 @@ try {
     })
     console.log('table widths', density)
     assert.ok(density.reduced < density.oneSmaller && density.oneSmaller < density.original)
-    if (process.env.MOBIDESK_PREVIEW) {
+    if (process.env.TAILAGENT_PREVIEW) {
       await scope.screenshot({ path: '.tmp/' + (desktop ? 'desktop' : 'mobile') + '-diagram.png' })
     }
     await page.close()

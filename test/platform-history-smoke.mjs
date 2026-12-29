@@ -19,7 +19,7 @@ async function scene(companion,mobile){
   const body=(role,text)=>({role,text})
   const enter=async name=>page.getByRole('button',{name,exact:true}).click()
   let attempts=0,olderBusy=false,polls=0,removed=false
-  await page.addInitScript(scope=>localStorage.setItem('mobidesk:active:'+scope,'deepseek'),scope)
+  await page.addInitScript(scope=>localStorage.setItem('tailagent:active:'+scope,'deepseek'),scope)
   await page.route('**/*',async route=>{
     try{
       const req=route.request(),url=new URL(req.url()),path=url.pathname

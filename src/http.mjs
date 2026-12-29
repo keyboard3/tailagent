@@ -102,6 +102,7 @@ export function mobileServer(gateway, {
     let ownerMultipart=false;
     const fail = (code,message) => json(res,code,ownerMultipart?{state:'rejected',message}:{message});
     const h=req.headers;
+    const linkHeader=h['x-tailagent-link'] ?? h['x-mobidesk-link'];
     const remote = tailnetHost && h.host === tailnetHost;
     const localHost = 'localhost:'+req.socket.localPort;
     const host = remote ? tailnetHost : h.host===localHost ? localHost : '127.0.0.1:'+req.socket.localPort;
@@ -125,7 +126,7 @@ export function mobileServer(gateway, {
       if (!remote&&!local) return fail(403,'仅限本机直接访问。');
       if (path==='/api/first-connection') {
         if (!local || !firstConnection || req.method!=='GET' || h['x-mobile-request']!=='1' ||
-            h['x-mobidesk-link']!==undefined) return fail(403,'请在本机浏览器检查手机入口。');
+            linkHeader!==undefined) return fail(403,'请在本机浏览器检查手机入口。');
         return json(res,200,await firstConnection.check());
       }
       if (web && path==='/api/web/restart') {
@@ -139,7 +140,7 @@ export function mobileServer(gateway, {
         const viaShared=workspace && /^\/api\/owner\/via\/[\w-]{43}\/shared\/workspace(\/.*)$/.exec(path);
         const viaPicture=viaShared && req.method==='GET' && /^\/threads\/[0-9a-f-]{36}\/images\/[\w-]{32}$/.test(viaShared[1]) &&
           /^[\w-]{43}$/.test(searchParams.get('generation')??'');
-        const linkUpload=workspace && path==='/api/owner/devices/invoke' && h['x-mobidesk-link']==='1' && !h['sec-fetch-site'];
+        const linkUpload=workspace && path==='/api/owner/devices/invoke' && linkHeader==='1' && !h['sec-fetch-site'];
         ownerMultipart=req.method==='POST'&&h['content-type']?.split(';')[0]==='multipart/form-data'&&
           ((viaShared && /^\/threads(?:\/[0-9a-f-]{36})?$/.test(viaShared[1]))||path==='/api/owner/threads'||/^\/api\/owner\/platforms\/(?:hermes|deepseek)\/[\w-]{43}$/.test(path)||
            /^\/api\/owner\/threads\/[0-9a-f-]{36}$/.test(path));
@@ -152,8 +153,10 @@ export function mobileServer(gateway, {
           uploading++;
           uploadSlot=true;
         }
-        const name=remote?'__Secure-mobidesk-owner':'mobidesk-local-owner';
-        const token=h.cookie?.split(/;\s*/).find(p=>p.startsWith(name+'='))?.slice(name.length+1);
+        const name=remote?'__Secure-tailagent-owner':'tailagent-local-owner';
+        const legacyName=remote?'__Secure-mobidesk-owner':'mobidesk-local-owner';
+        const cookieValue=key=>h.cookie?.split(/;\s*/).find(p=>p.startsWith(key+'='))?.slice(key.length+1);
+        const token=cookieValue(name) ?? cookieValue(legacyName);
         const started=performance.now();
         const [principal,bytes]=await Promise.all([
           remote ? identify(req,req.method==='POST') : undefined,
@@ -162,7 +165,7 @@ export function mobileServer(gateway, {
         const ctx={local,token,principal,cancelled:()=>res.destroyed,platformKey:local?identify.platformKey:undefined,generation:h['x-owner-generation'],setTicket(value){
           res.setHeader('Set-Cookie',name+'='+value+'; HttpOnly; SameSite=Strict; Path=/api/owner/; Max-Age=2592000'+(remote?'; Secure':''));
         }};
-        if(windows && devices && remote && principal && !h['x-mobidesk-link']){
+        if(windows && devices && remote && principal && !linkHeader){
           const browser=h.cookie?.split(/;\s*/).find(p=>p.startsWith('__Secure-md-device='))?.slice('__Secure-md-device='.length)
           if(req.method==='GET'){
             if(/^[\w-]{43}$/.test(browser??''))ctx.requestBrowser=browser
@@ -198,14 +201,14 @@ export function mobileServer(gateway, {
           }
           let result
           if(route==='/maintenance'){
-            if(h['x-mobidesk-link']!==undefined)return fail(403,'请直接访问本机管理页。')
+            if(linkHeader!==undefined)return fail(403,'请直接访问本机管理页。')
             result=await managementRequest(owner,maintenance,body,ctx)
           }else if(route==='/devices'||route.startsWith('/devices/')||route.startsWith('/via/')){
             if(!devices||!remote||!principal)return fail(403,'需要已验证的 Tailscale 私网入口。')
             const cookie='__Secure-md-device='
             ctx.browser=h.cookie?.split(/;\s*/).find(p=>p.startsWith(cookie))?.slice(cookie.length)
             ctx.setBrowser=value=>res.setHeader('Set-Cookie',cookie+value+'; Secure; HttpOnly; SameSite=Strict; Path=/api/owner/; Max-Age=43200')
-            ctx.linkRequest=h['x-mobidesk-link']==='1'&&!h['sec-fetch-site']
+            ctx.linkRequest=linkHeader==='1'&&!h['sec-fetch-site']
             if(route==='/devices/invoke'&&body?.path?.endsWith?.('/live'))ctx.stream=res
             if(viaShared){
               ctx.authorize=async()=>{
@@ -275,7 +278,7 @@ export function mobileServer(gateway, {
       if (pushRoute) {
         if (!push) return fail(503,'通知服务暂不可用。');
         if (!['GET','POST'].includes(req.method)) return fail(405,'操作不可用。');
-        if (h['x-mobidesk-link']!==undefined || (webPush && h['x-mobile-request']!=='1') ||
+        if (linkHeader!==undefined || (webPush && h['x-mobile-request']!=='1') ||
             (req.method==='POST' && (h.origin!==origin || h['x-mobile-request']!=='1' ||
             h['content-type']?.split(';')[0]!=='application/json'))) return fail(403,'请直接访问本站通知设置。');
         let channel
@@ -314,7 +317,7 @@ export function mobileServer(gateway, {
         const picture=workspace && req.method==='GET' &&
           /^workspace\/threads\/[0-9a-f-]{36}\/images\/[\w-]{32}$/.test(target) &&
           /^[\w-]{43}$/.test(searchParams.get('generation')??'');
-        if ((!picture && h['x-mobile-request']!=='1') || h['x-mobidesk-link']!==undefined)
+        if ((!picture && h['x-mobile-request']!=='1') || linkHeader!==undefined)
           return fail(403,'请直连共享服务。');
         const principal=workspace && remote ? await identify(req,req.method==='POST') : undefined;
         if (workspace && remote && !principal?.key)

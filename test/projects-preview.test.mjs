@@ -85,7 +85,7 @@ test('delegation keeps the original default roots and cannot reuse direct folder
   const home=dirname(root)
   const mock=t.mock.method(os,'homedir',()=>home)
   syncBuiltinESMExports()
-  const variable='MOBIDESK_PROJECT_ROOTS'
+  const variable='TAILAGENT_PROJECT_ROOTS'
   const original=process.env[variable]
   delete process.env[variable]
   t.after(()=>{

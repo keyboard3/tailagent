@@ -10,7 +10,9 @@ $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $dir=Join-Path $root '.local\supervisor'
 $stateFile=Join-Path $dir 'state.json'
-$revision=(Get-Content -LiteralPath "$root\.mobidesk-revision" -Raw).Trim()
+$marker=Join-Path $root '.tailagent-revision'
+if(!(Test-Path -LiteralPath $marker)){$marker=Join-Path $root '.mobidesk-revision'}
+$revision=(Get-Content -LiteralPath $marker -Raw).Trim()
 if($revision -notmatch '^[0-9a-f]{40}$'){throw 'Missing installed revision'}
 $origin='http://127.0.0.1:4327'
 $headers=@{'X-Mobile-Request'='1'}
@@ -52,12 +54,12 @@ function Confirm-RelayInstance {
      $c.ExecutablePath -ne $node -or $c.CommandLine.TrimEnd() -ne ('"'+$node+'" scripts/supervisor.mjs start --standby --tailscale')){
     throw 'Unexpected Relay, Serve or manager command'
   }
-  if((Get-Content -LiteralPath "$root\.mobidesk-revision" -Raw).Trim() -ne $revision){throw 'Deployment changed'}
+  if((Get-Content -LiteralPath $marker -Raw).Trim() -ne $revision){throw 'Deployment changed'}
 }
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class MobiDeskConsole {
+public static class TailAgentConsole {
   [DllImport("kernel32.dll")] static extern bool FreeConsole();
   [DllImport("kernel32.dll")] static extern bool AttachConsole(uint id);
   [DllImport("kernel32.dll")] static extern uint GetConsoleProcessList([Out] uint[] ids, uint size);
@@ -85,7 +87,7 @@ function Confirm-IdleState($expected) {
 }
 try {
   Confirm-RelayInstance
-  [MobiDeskConsole]::Check($LegacyPid,$ServePid,$PID,$false)
+  [TailAgentConsole]::Check($LegacyPid,$ServePid,$PID,$false)
   $start=Get-RelayStatus
   if(!$WhenIdle){Write-Output "Ready for migration check: mode=$($start.mode) active=$($start.activeCount)";return}
   Write-ProgressState 'waiting'
@@ -99,7 +101,7 @@ try {
     if($status.activeCount -eq 0){$idle++}else{$idle=0}
   }
   Confirm-RelayInstance
-  [MobiDeskConsole]::Check($LegacyPid,$ServePid,$PID,$false)
+  [TailAgentConsole]::Check($LegacyPid,$ServePid,$PID,$false)
   Confirm-IdleState $start
   if($start.mode -eq 'phone'){
     Write-ProgressState 'requesting-handoff'
@@ -113,7 +115,7 @@ try {
   Confirm-RelayInstance
   Confirm-IdleState $desktop
   Write-ProgressState 'requesting-normal-exit'
-  [MobiDeskConsole]::Check($LegacyPid,$ServePid,$PID,$true)
+  [TailAgentConsole]::Check($LegacyPid,$ServePid,$PID,$true)
   if(!$legacy.WaitForExit(30000) -or !$route.WaitForExit(15000)){throw 'Old instance has not exited'}
   Write-ProgressState 'waiting-for-manager'
   for($i=0;$i -lt 45;$i++){

@@ -125,7 +125,7 @@ for(const hostname of ['localhost','127.0.0.1'])test('direct HTTP claim on '+hos
   }
   const res=await claim()
   assert.equal(res.statusCode,200)
-  assert.match(res.headers['set-cookie'][0],/^mobidesk-local-owner=.*HttpOnly; SameSite=Strict;/)
+  assert.match(res.headers['set-cookie'][0],/^tailagent-local-owner=.*HttpOnly; SameSite=Strict;/)
   assert.equal((await claim()).statusCode,409)
 })
 function create(t,platform='win32'){

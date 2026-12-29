@@ -10,9 +10,10 @@ $stateFile = Join-Path $dir 'state.json'
 $local = 'http://127.0.0.1:4327'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $sid = $identity.User.Value
-$name = "MobiDesk Relay - $sid"
+$name = "TailAgent - $sid"
+if (!(Get-ScheduledTask -TaskPath '\' -TaskName $name -ErrorAction SilentlyContinue)) { $name = "MobiDesk Relay - $sid" }
 $taskArgs = $null
-$workerPath = [regex]::Escape($root) + '(?:\\\.mobidesk-releases\\[0-9a-f]{40})?\\src\\main\.mjs'
+$workerPath = [regex]::Escape($root) + '(?:\\\.(?:tailagent|mobidesk)-releases\\[0-9a-f]{40})?\\src\\main\.mjs'
 $managerPath = [regex]::Escape($root) + '\\scripts\\supervisor\.mjs'
 $step = 'setup'
 $requested = $false
@@ -94,7 +95,8 @@ function Confirm-Instance($s) {
 }
 
 function Get-InstalledHash([string]$version, [string]$entry) {
-  $marker = Join-Path $root '.mobidesk-revision'
+  $marker = Join-Path $root '.tailagent-revision'
+  if (!(Test-Path -LiteralPath $marker)) { $marker = Join-Path $root '.mobidesk-revision' }
   $base = ''
   if (Test-Path -LiteralPath $marker) { $base = (Get-Content -LiteralPath $marker -Raw).Trim() }
   $pointer = Join-Path $dir 'release.json'
@@ -107,8 +109,11 @@ function Get-InstalledHash([string]$version, [string]$entry) {
   }
   $build = $root
   if ($version -cne $base) {
-    $build = Join-Path $root ".mobidesk-releases\$version"
-    if ((Get-Content -LiteralPath (Join-Path $build '.mobidesk-revision') -Raw).Trim() -cne $version) {
+    $build = Join-Path $root ".tailagent-releases\$version"
+    if (!(Test-Path -LiteralPath $build)) { $build = Join-Path $root ".mobidesk-releases\$version" }
+    $marker = Join-Path $build '.tailagent-revision'
+    if (!(Test-Path -LiteralPath $marker)) { $marker = Join-Path $build '.mobidesk-revision' }
+    if ((Get-Content -LiteralPath $marker -Raw).Trim() -cne $version) {
       throw 'Release marker mismatch'
     }
   }
@@ -176,7 +181,7 @@ function Confirm-Health($s) {
 
 try {
   $step = 'concurrent-operation'
-  $mutex = [Threading.Mutex]::new($false, "Global\MobiDesk-Relay-Restart-$sid")
+  $mutex = [Threading.Mutex]::new($false, "Global\TailAgent-Restart-$sid")
   $locked = $mutex.WaitOne(0)
   if (!$locked) { throw 'Another operator is running' }
   $step = 'installation'

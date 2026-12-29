@@ -14,6 +14,22 @@ import {once} from 'node:events'
 import {fork} from 'node:child_process'
 
 const base='a'.repeat(40),next='b'.repeat(40)
+test('TailAgent installs can switch back to a previously managed release', t => {
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'tailagent-layout-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true,maxRetries:4}))
+  mkdirSync(join(root,'.local','supervisor'),{recursive:true})
+  writeFileSync(join(root,'.tailagent-revision'),base)
+  const store=releaseStore(root)
+  for(const [prefix,version] of [['mobidesk',next],['tailagent','c'.repeat(40)]]) {
+    const dir=join(root,'.'+prefix+'-releases',version)
+    mkdirSync(dir,{recursive:true})
+    writeFileSync(join(dir,'.'+prefix+'-revision'),version)
+    store.save(version,store.current.version)
+    assert.equal(installationRoot(dir),root)
+    assert.equal(releaseStore(root).path(version),dir)
+  }
+  assert.equal(store.path(store.current.previous),join(root,'.mobidesk-releases',next))
+})
 async function until(test){
   for(let n=0;n<200;n++){if(test())return;await wait(5)}
   assert.fail('timeout')

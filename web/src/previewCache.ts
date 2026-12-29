@@ -10,7 +10,7 @@ type Snapshot = {
   directory?: Entry<Directory>
   details: { id: string; entry: Entry<Turn[]> }[]
 }
-const key = 'mobidesk:preview:v1'
+const key = 'tailagent:preview:v1'
 const expires = 30 * 60_000
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const fresh = (at: number) => Number.isSafeInteger(at) && at <= Date.now() && Date.now() - at < expires
@@ -136,7 +136,7 @@ export function createPreviewCache(storage?: Storage) {
     },
     last(scope: string) {
       try {
-        if (sessionStorage.getItem('mobidesk:pending-ui-update')) return
+        if (sessionStorage.getItem('tailagent:pending-ui-update')) return
       } catch { /* No update marker. */ }
       if (state?.scope === scope && state.last && fresh(state.last.at)) return state.last.data
     },

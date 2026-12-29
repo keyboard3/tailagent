@@ -126,7 +126,7 @@ const emit = defineEmits<{ release: [id?: string]; selected: [id: string]; refre
 
 // Display aliases can change mid-session. Keep drafts and pending receipts under the original host.
 function storageKey(name: string, id = '') {
-  return ['mobidesk', 'phone', props.host, props.scope, name, id].map(encodeURIComponent).join(':')
+  return ['tailagent', 'phone', props.host, props.scope, name, id].map(encodeURIComponent).join(':')
 }
 function restore(name: string, id?: string) {
   try { return localStorage.getItem(storageKey(name, id)) ?? '' }
@@ -176,6 +176,7 @@ const detail = ref<Detail>()
 // Control, receipts and actions always require a fresh detail response.
 const recentTurns = new Map<string, Turn[]>()
 const cachedTurns = shallowRef<Turn[]>([])
+const firstMessage = ref('')
 const draft = ref(restore('draft', selectedId.value))
 const needsReview = ref(false)
 const reviewDraft = ref('')
@@ -735,6 +736,7 @@ async function readThread(id: string, read: number, preview = false): Promise<bo
     if (result.turns.length) recentTurns.set(id, result.turns)
     if (recentTurns.size > 5) recentTurns.delete(recentTurns.keys().next().value!)
     detail.value = result
+    if (result.turns.length) firstMessage.value = ''
     if (!result.desktop) reclaimWaiting.value = false
     syncError.value = ''
     if(!props.busy)rechecking.value=false
@@ -869,7 +871,7 @@ function composeNew(key = '', rows: Thread[] = []) {
   newNotice.value = context.restore('new-pending') ? '上次新建的消息还在核对，请查看下方结果。'
     : context.restore('new-text') ? '已恢复未发送的草稿。发送首条消息后创建会话。'
     : key && restore('new-pending') ? '已打开独立的项目草稿。上次发送的结果可在侧栏「新建会话」中核对。'
-    : '发送首条消息后创建会话。'
+    : ''
   closeDrawer()
   if (selectedId.value) {
     previousId.value = selectedId.value
@@ -892,9 +894,10 @@ function composeNew(key = '', rows: Thread[] = []) {
   emit('selected', '')
   void nextTick(() => document.querySelector<HTMLTextAreaElement>('.new-work textarea:not([readonly])')?.focus())
 }
-function created(id: string) {
+function created(id: string, message: string) {
   action.value = undefined
   select(id)
+  if (selectedId.value === id) firstMessage.value = message
   void readList(true)
 }
 function select(id: string, target?:RequestTarget) {
@@ -921,6 +924,7 @@ function select(id: string, target?:RequestTarget) {
   store('writing', '')
   firstOutput = undefined
   selectedId.value = id
+  firstMessage.value = ''
   answerHolds.value=savedHolds()
   emit('selected', id)
   store('selected', id)
@@ -1690,7 +1694,11 @@ onBeforeUnmount(() => {
             <button v-if="shared&&detail?.nextCursor" class="phone-secondary" :disabled="busy||loadingOlder" @click="loadOlder">
               {{ loadingOlder ? '正在读取…' : olderError || '加载更早的消息' }}
             </button>
-            <div v-if="loading && !detail && !cachedTurns.length" class="phone-empty">
+            <article v-if="firstMessage && !syncError && !renderedTurns.length && !liveRequests.length" class="phone-message phone-message--user phone-local" aria-label="你的消息">
+              <div class="phone-user-bubble phone-echo">{{ firstMessage }}</div>
+              <span class="phone-byline" role="status">已发送，等待回复…</span>
+            </article>
+            <div v-else-if="loading && !detail && !cachedTurns.length" class="phone-empty">
               <img class="launch-mark" src="/mark.svg?v=2" alt="" width="44" height="44" style="width:44px;height:44px" /><p role="status">正在读取会话…</p>
             </div>
             <div v-else-if="!detail && syncError" class="phone-empty">

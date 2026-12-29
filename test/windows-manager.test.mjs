@@ -11,9 +11,9 @@ test('the registered task owns its manager and a handoff does not start another'
   t.after(()=>{if(old===undefined)delete process.env.SystemRoot})
   for(const [stdout,start] of [['scheduled',true],['manual',true],['handoff',false]]){
     assert.equal(await scheduledLaunch('path with spaces',async (exe,args,{env})=>{
-      assert.equal(env.MOBIDESK_START_ROOT,'path with spaces')
-      assert.equal(env.MOBIDESK_START_PARENT,String(process.ppid))
-      assert.equal(env.MOBIDESK_START_NODE,process.execPath)
+      assert.equal(env.TAILAGENT_START_ROOT,'path with spaces')
+      assert.equal(env.TAILAGENT_START_PARENT,String(process.ppid))
+      assert.equal(env.TAILAGENT_START_NODE,process.execPath)
       return {stdout}
     }),start)
   }

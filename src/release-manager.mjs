@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto'
 import {readFileSync,lstatSync,readdirSync,writeFileSync,renameSync,realpathSync} from 'node:fs'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
+import {releaseDirectory} from './install-root.mjs'
 import {revision} from './maintenance.mjs'
 
 function fail(message){throw Object.assign(Error(message),{publicMessage:message})}
@@ -21,17 +22,19 @@ function sameTree(a,b){
   })
 }
 
+const installedRevision=dir=>read(join(dir,'.tailagent-revision'))||read(join(dir,'.mobidesk-revision'))
+
 // The original installation remains the first fallback. The pointer moves
 // only after verification, so a power loss during a trial retains the last good build.
-export function releaseStore(root,base=read(join(root,'.mobidesk-revision'))){
+export function releaseStore(root,base=installedRevision(root)){
   const file=join(root,'.local','supervisor','release.json')
   const state=read(file)
   const current=state?JSON.parse(state):{version:base,previous:''}
   function path(version){
     if(!version&&!base)return root
     if(!revision(version))fail('无法核对版本号。')
-    const dir=version===base?root:join(root,'.mobidesk-releases',version)
-    if(realpathSync(dir)!==dir||version!==base&&read(join(dir,'.mobidesk-revision'))!==version)
+    const dir=version===base?root:releaseDirectory(root,version)
+    if(realpathSync(dir)!==dir||version!==base&&installedRevision(dir)!==version)
       fail('找不到已验证的安装目录。')
     return dir
   }

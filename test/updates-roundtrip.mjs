@@ -13,7 +13,7 @@ const previous = 'c'.repeat(40)
 const newLatest = 'd'.repeat(40)
 const threads = [{ id, title: '保留草稿的会话', project: 'sample', updatedAt: 1 }]
 const draftText = '这份草稿要保留在浏览器'
-const buildDir = process.env.MOBIDESK_UPDATES_TEST_DIST || 'dist'
+const buildDir = process.env.TAILAGENT_UPDATES_TEST_DIST || 'dist'
 
 const browser = await chromium.launch({ channel: 'msedge', headless: true, args: ['--disable-background-networking'] })
 try {
@@ -199,7 +199,7 @@ try {
   assert.equal(await action('检查更新').count(), 0)
   await close()
 
-  await page.evaluate(peer => sessionStorage.setItem('mobidesk:current-device', JSON.stringify(peer)), {
+  await page.evaluate(peer => sessionStorage.setItem('tailagent:current-device', JSON.stringify(peer)), {
     id: peerId, os: 'Mac', name: '测试 Mac', role: 'read', online: true,
   })
   await page.reload()

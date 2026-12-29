@@ -50,7 +50,7 @@ async function service(){
     console.log('Use the registered Relay task. Run scripts/restart-windows-manager.ps1 -EnsureRunning to verify.')
     return
   }
-  mutex.listen(windows?'\\\\.\\pipe\\mobidesk-supervisor-'+key:join(dir,'manager.sock'))
+  mutex.listen(windows?'\\\\.\\pipe\\tailagent-supervisor-'+key:join(dir,'manager.sock'))
   await once(mutex,'listening')
   const instance=randomUUID()
   const request=commandFile(instance)
@@ -81,8 +81,8 @@ async function service(){
     }
     const store=releaseStore(root)
     const env={...process.env}
-    if(!env.MOBIDESK_GIT_PROXY){
-      try{env.MOBIDESK_GIT_PROXY=readFileSync(join(dir,'git-proxy.txt'),'utf8').trim()}
+    if(!env.TAILAGENT_GIT_PROXY&&!env.MOBIDESK_GIT_PROXY){
+      try{env.TAILAGENT_GIT_PROXY=readFileSync(join(dir,'git-proxy.txt'),'utf8').trim()}
       catch(e){if(e.code!=='ENOENT')throw e}
     }
     const remote=args.includes('--tailscale')
