@@ -244,6 +244,121 @@ test('concurrent lists share a gateway read only for the same generation and cur
   assert.equal(results[3].value.threads[0].id, id);
 });
 
+test('a shared list snapshot does one unread lookup without delaying fast readers', async t => {
+  const { call, shared, gateway } = await fixture(t);
+  const list = gateway.list, replies = shared.pageReplies;
+  const release = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  let lists = 0, reads = 0;
+  gateway.list = async () => { lists++; return list(); };
+  shared.pageReplies = async () => {
+    reads++;
+    started.resolve();
+    await release.promise;
+    return replies();
+  };
+  const full = [call('/threads'), call('/threads')];
+  const fast = await call('/threads?fast=1');
+  await started.promise;
+  release.resolve();
+  const [a, b] = await Promise.all(full);
+  assert.equal(lists, 1);
+  assert.equal(reads, 1);
+  assert.equal(fast.threads[0].unreadReply, undefined);
+  assert.ok(a.threads[0].unreadReply);
+  assert.deepEqual(a, b);
+  assert.notEqual(a.threads[0], b.threads[0]);
+  await call('/threads');
+  assert.equal(reads, 2);
+});
+
+test('shared first page dispatches independent reads before the main list resolves', async t => {
+  const gate = Promise.withResolvers();
+  const calls = [];
+  const gateway = createGateway({ transport: {
+    close() {},
+    async request(method, params) {
+      calls.push(params.sectionId ? 'pins' : method);
+      if (method === 'thread/list' && !params.sectionId) await gate.promise;
+      return { data: [], nextCursor: null };
+    }
+  } });
+  t.after(() => gateway.close());
+  const reading = gateway.list(null, { chatsOnly: true });
+  await new Promise(resolve => setImmediate(resolve));
+  gate.resolve();
+  assert.deepEqual(calls.sort(), ['pins', 'project/list', 'thread/list']);
+  assert.deepEqual((await reading).threads, []);
+});
+
+test('shared detail overlaps metadata with the write guard and stays blocked on denial', async t => {
+  const { id, turnId } = await fixture(t);
+  const guard = Promise.withResolvers();
+  const thread = { id, ephemeral: false, source: 'vscode', status: { type: 'idle' }, canAcceptDirectInput: true };
+  const calls = [];
+  const gateway = createGateway({
+    transport: {
+      close() {},
+      async request(method) {
+        calls.push(method);
+        if (method === 'thread/list') return { data: [thread], nextCursor: null };
+        if (method === 'thread/read') return { thread };
+        if (method === 'thread/turns/list') return { data: [{ id: turnId, status: 'completed', items: [] }], nextCursor: null };
+        assert.fail(method);
+      }
+    },
+    sharedGuard: () => { calls.push('guard'); return guard.promise; }
+  });
+  t.after(() => gateway.close());
+  const reading = gateway.history(id, null, { currentOnly: true });
+  await new Promise(resolve => setImmediate(resolve));
+  const pending = calls.slice();
+  guard.resolve({ ok: false });
+  const result = await reading;
+  assert.deepEqual(pending.slice(0, 2), ['thread/list', 'thread/turns/list']);
+  assert.deepEqual(pending.slice(2).sort(), ['guard', 'thread/read']);
+  assert.deepEqual(calls, pending);
+  assert.equal(result.writable, false);
+  assert.equal(result.shared, undefined);
+});
+
+test('read-only shared pagination checks scope and generation but skips latest turn and write checks', async t => {
+  const { records, id, account, turnId } = await fixture(t);
+  const thread = { id, ephemeral: false, source: 'vscode' };
+  const calls = [];
+  let revoke = false;
+  const gateway = createGateway({
+    transport: {
+      close() {},
+      async request(method, params) {
+        calls.push(method);
+        if (method === 'thread/list') return { data: [thread], nextCursor: null };
+        if (method === 'thread/read') return { thread };
+        if (method === 'thread/turns/list') {
+          assert.equal(params.cursor, 'older');
+          if (revoke) account.sessionId = 'changed';
+          return { data: [{ id: turnId, status: 'completed', items: [] }], nextCursor: 'next' };
+        }
+        assert.fail(method);
+      }
+    },
+    sharedAvailable: async () => true,
+    sharedGuard: async () => { calls.push('guard'); return { ok: true }; },
+    identity: async () => account
+  });
+  t.after(() => gateway.close());
+  const request = createSharedWorkspace({ gateway, records });
+  const { generation } = await request('/status', undefined, { method: 'GET' });
+  const read = () => request('/threads/' + id + '?cursor=older&historyOnly=1', undefined, { method: 'GET', generation });
+  const page = await read();
+  assert.deepEqual(Object.keys(page).sort(), ['nextCursor', 'turns']);
+  assert.equal(page.turns[0].id, turnId);
+  assert.equal(page.nextCursor, 'next');
+  assert.deepEqual(calls, ['thread/list', 'thread/turns/list', 'thread/read']);
+  revoke = true;
+  await assert.rejects(read(), { statusCode: 409 });
+});
+
 test('only first-page detail requests load settings, never transcript reads', async t => {
   const { call, gateway, id } = await fixture(t);
   const history = gateway.history;

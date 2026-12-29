@@ -516,12 +516,12 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     return { projects, complete: false };
   }
 
-  async function chatList(page, unique, firstPage) {
+  async function chatList(page, unique, extras) {
     // Preserve section order and keep the page's fresher read state for duplicates.
-    const pins = firstPage ? await pinnedThreads(true, undefined, chatSources).catch(() => null) : null;
+    const [pins, catalog] = extras ? await extras : [];
     const rows = new Map(pins?.threads.map(t => [t.id, t]));
     for (const [id, thread] of unique) if (!rows.has(id)) rows.set(id, thread);
-    const projects = firstPage || [...rows.values()].some(t => t.projectId)
+    const projects = extras ? catalog : [...rows.values()].some(t => t.projectId)
       ? await loadProjects(modelTransport).catch(() => null) : null;
     const unreadIds = new Set();
     const threads = [];
@@ -534,7 +534,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       threads.push(summary);
     }
     const result = { threads, unreadIds, nextCursor: page.nextCursor };
-    if (firstPage && projects?.complete) {
+    if (extras && projects?.complete) {
       // Legacy chats have only cwd. Never guess when two projects share a root.
       const owners = new Map();
       for (const [key, project] of projects.projects) {
@@ -1013,22 +1013,31 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     }
   }
 
-  async function loadHistory(id, cursor, currentOnly = false, verify, loadSettings, generation) {
+  async function loadHistory(id, cursor, currentOnly = false, verify, loadSettings, generation, historyOnly) {
     const { scope, pin } = await readScope(id);
     if (currentOnly && scope !== 'current') throw failure(404, '该会话不属于当前账号。');
-    const { data, nextCursor } = await turnPage(id, cursor);
     let metadataRead;
     const readMetadata = () => (metadataRead ??= readThread(id));
+    const turnsRead = turnPage(id, cursor);
+    // Older pages need metadata for image projection, never for write eligibility.
+    if (historyOnly) void readMetadata().catch(() => null);
+    const { data, nextCursor } = await turnsRead;
     let reason = '';
     let shared;
     try {
-      if (scope === 'other' && allowPinnedSend !== true) {
+      if (historyOnly) {
+        reason = '历史分页只读。';
+      } else if (scope === 'other' && allowPinnedSend !== true) {
         reason = '其他账号的置顶会话仅供查看。';
       } else if (sending.has(id)) {
         reason = busy;
       } else {
         const latest = cursor ? (await turnPage(id, null, 1)).data[0] : data[0];
-        if (scope === 'current' && sharedGuard) shared = await sharedState(id, latest, readMetadata);
+        if (scope === 'current' && sharedGuard) {
+          // The view always reads metadata, even when the write guard denies access.
+          if (currentOnly && !cursor) void readMetadata().catch(() => null);
+          shared = await sharedState(id, latest, readMetadata);
+        }
         reason = shared ? '' : currentOnly ? '暂时无法确认共享连接或当前轮次。' : latest?.status === 'completed'
           ? await writeRestriction(id, latest, await queuePage(id), pin, readMetadata)
           : '须确认最近一轮已完成后才能发送。';
@@ -1278,9 +1287,14 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       // A state-file wake must not trigger a rollout scan that can update the same index.
       // Filter before pagination so a page of background executions cannot hide older chats.
       const sources = chatsOnly ? chatSources : sourceKinds;
-      const page = await threadPage({ cursor: inputCursor(cursor), useStateDbOnly: stateOnly || undefined, chatsOnly });
+      const reading = threadPage({ cursor: inputCursor(cursor), useStateDbOnly: stateOnly || undefined, chatsOnly });
+      const extras = chatsOnly && !cursor ? Promise.all([
+        pinnedThreads(true, undefined, chatSources).catch(() => null),
+        loadProjects(modelTransport).catch(() => null)
+      ]) : null;
+      const page = await reading;
       const unique = new Map(page.data.filter(t => isOrdinary(t) && sources.includes(t.source)).map(t => [t.id, t]));
-      if (chatsOnly) return chatList(page, unique, !cursor);
+      if (chatsOnly) return chatList(page, unique, extras);
       const result = { threads: [...unique.values()].map(desktopSummary), nextCursor: page.nextCursor };
       if (cursor) return result;
       try {
@@ -1378,7 +1392,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       return worktreeChanges(thread?.cwd, key, countOnly, full)
         .catch(() => { throw failure(503, '无法读取工作树变更，请稍后重试。'); });
     },
-    async history(value, cursor, { currentOnly = false, verify, loadSettings = false, generation } = {}) {
+    async history(value, cursor, { currentOnly = false, verify, loadSettings = false, generation, historyOnly = false } = {}) {
       const id = threadId(value);
       const page = inputCursor(cursor);
       // Every request must recheck cross-account access, even while a previous read is pending.
@@ -1386,7 +1400,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       const pending = historyReads.get(key);
       if (pending) return pending;
       if (historyReads.size >= 32) throw failure(503, unavailable);
-      const reading = loadHistory(id, page, currentOnly, verify, loadSettings, generation);
+      const reading = loadHistory(id, page, currentOnly, verify, loadSettings, generation, currentOnly && page && historyOnly);
       historyReads.set(key, reading);
       try {
         return await reading;

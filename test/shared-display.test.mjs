@@ -65,7 +65,8 @@ test('shared projections respect pin order, project metadata and a compatible re
   const gateway = createGateway({ transport });
   t.after(() => gateway.close());
   const { threads } = await gateway.list(null, { chatsOnly: true });
-  assert.deepEqual(sorts, ['recency_at', 'updated_at', 'section_position']);
+  assert.deepEqual(sorts.filter(sort => sort !== 'section_position'), ['recency_at', 'updated_at']);
+  assert.equal(sorts.filter(sort => sort === 'section_position').length, 1);
   assert.deepEqual(threads.map(r => r.title), ['先置顶', '摘要', '共享连接测试']);
   assert.equal(threads[1].project, '项目名称');
   assert.equal(threads[1].updatedAt, 11);

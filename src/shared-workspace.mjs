@@ -55,8 +55,8 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     }
   }
 
-  async function detail(id, cursor, generation, verify) {
-    const page = await gateway.history(id, cursor, { currentOnly: true, verify, loadSettings: !cursor, generation });
+  async function detail(id, cursor, generation, verify, historyOnly) {
+    const page = await gateway.history(id, cursor, { currentOnly: true, verify, loadSettings: !cursor, generation, historyOnly });
     const { shared: state, turns, nextCursor, settings, approvals } = page;
     const requests = approvals
       ? (await shared.action(id, { action: 'pending', turnId: approvals.turnId })).requests.map(requestView)
@@ -68,6 +68,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
         }
       }
     }
+    if (historyOnly) return { turns, nextCursor };
     return {
       turns, nextCursor, requests,
       ...(page.worktree ? { worktree: page.worktree } : {}),
@@ -88,7 +89,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       requireState(!cursors.has(cursor) && cursors.size < 500, '无法完整读取会话。');
       cursors.add(cursor);
       await verify();
-      const page = await gateway.history(id, cursor, { currentOnly: true, verify });
+      const page = await gateway.history(id, cursor, { currentOnly: true, verify, historyOnly: !!cursor });
       for (const turn of page.turns.toReversed()) {
         if (seen.has(turn.id)) continue;
         seen.add(turn.id);
@@ -229,13 +230,17 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
             await fillSharedTitles(threads, accounts.get(session));
             return { ...page, threads };
           }).finally(() => lists.delete(key));
-          lists.set(key, reading);
+          lists.set(key, { reading });
         }
-        const { unreadIds, threads, ...page } = await lists.get(key);
+        const pending = lists.get(key);
+        const { unreadIds, threads, ...page } = await pending.reading;
         if (query.get('fast') === '1') return { ...page, threads };
-        const rows = threads.map(t => ({ ...t }));
-        await markUnread(scope, rows.filter(t => unreadIds?.has(t.id)));
-        return { ...page, threads: rows };
+        // Only callers sharing this exact in-flight page can reuse its unread lookup.
+        if (!pending.full) {
+          const rows = threads.map(t => ({ ...t }));
+          pending.full = markUnread(scope, rows.filter(t => unreadIds?.has(t.id))).then(() => rows);
+        }
+        return { ...page, threads: (await pending.full).map(t => ({ ...t })) };
       }
       const creation = path.match(/^\/creations\/([\w-]+)$/);
       if (creation && uuid.test(creation[1])) {
@@ -274,7 +279,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
         requireState(query.get('generation') === generation, '图片已失效。');
         return gateway.image(id, image, { currentOnly: true, generation });
       }
-      const result = await detail(id, cursor, generation, verify);
+      const result = await detail(id, cursor, generation, verify, !!cursor && query.get('historyOnly') === '1');
       if (!cursor) {
         const thread = { id };
         await markUnread(scope, [thread]);

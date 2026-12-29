@@ -599,7 +599,7 @@ async function loadOlder(){
   loadingOlder.value=true
   olderError.value=''
   try{
-    const page=await props.api(threadPath(id)+'?cursor='+encodeURIComponent(cursor)) as Detail
+    const page=await props.api(threadPath(id)+'?cursor='+encodeURIComponent(cursor)+(shared?'&historyOnly=1':'')) as Pick<Detail,'turns'|'nextCursor'>
     if(destroyed||id!==selectedId.value||detail.value?.nextCursor!==cursor)return
     const turns=[...page.turns,...(older.value?.turns||[])]
     older.value={id,turns,cursor:page.nextCursor}
