@@ -560,14 +560,6 @@
 .tree-trigger:hover { background: var(--line); }
 .tree-trigger svg { flex: none; }
 .tree-trigger span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#thread-worktree {
-  position: fixed; inset: calc(54px + env(safe-area-inset-top)) 12px auto auto; margin: 0;
-  width: min(270px, 85vw); padding: 16px; color: inherit; background: var(--base);
-  border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 6px 24px #0002;
-  overflow-wrap: anywhere; font-size: 14px;
-}
-#thread-worktree small { display: block; opacity: .65; margin-bottom: 4px; }
-#thread-worktree small + small { margin-top: 14px; }
 @media (max-width: 760px) { .tree-trigger span { display: none; } }
 .execution-host { display: flex; align-items: center; gap: 4px; max-width: min(16vw, 180px); color: var(--phone-muted); font-size: 12px; }
 .execution-host svg { flex: none; }

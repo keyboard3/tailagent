@@ -1,3 +1,4 @@
+import { worktreeChanges } from './worktree-changes.mjs';
 import { worktreeInfo } from './worktree.mjs';
 import { hashProjectKey, sharedTitle, temporaryDirectory } from './shared-display.mjs';
 import { sharedSteps } from './shared-steps.mjs';
@@ -1290,6 +1291,15 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       } finally {
         movingSections.delete(id);
       }
+    },
+    async changes(value, key, countOnly, verify, full) {
+      const id = threadId(value);
+      const { scope } = await readScope(id, false);
+      if (scope !== 'current') throw failure(404, '该会话不属于当前账号。');
+      const thread = await readThread(id);
+      await verify();
+      return worktreeChanges(thread?.cwd, key, countOnly, full)
+        .catch(() => { throw failure(503, '无法读取工作树变更，请稍后重试。'); });
     },
     async history(value, cursor, { currentOnly = false, verify, loadSettings = false } = {}) {
       const id = threadId(value);

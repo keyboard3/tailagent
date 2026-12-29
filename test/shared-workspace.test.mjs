@@ -339,3 +339,20 @@ test('shared lists filter executions before pagination and merge native unread s
   assert.deepEqual(await gateway.shared.pageReplies([{ id: unread.id }, { id: exec.id }, { id: missing.id }]), []);
   assert.deepEqual(turns, [pinned.id, unread.id]);
 });
+
+test('file changes require a current session and a read-only route with opaque file keys', async t => {
+  const { gateway, call, request, id } = await fixture(t, 'darwin');
+  const path = '/threads/' + id + '/changes';
+  const key = 'k'.repeat(43);
+  gateway.changes = async (thread, file, countOnly, verify, full) => {
+    assert.equal(thread,id);
+    await verify();
+    return { file, countOnly, full };
+  };
+  assert.deepEqual(await call(path+'?count=1'), { file:null, countOnly:true, full:false });
+  assert.deepEqual(await call(path+'?file='+key), { file:key, countOnly:false, full:false });
+  assert.deepEqual(await call(path+'?file='+key+'&full=1'), {file:key, countOnly:false, full:true});
+  await assert.rejects(call(path+'?file=../secret'));
+  await assert.rejects(call(path, {action:'stage'}));
+  await assert.rejects(request(path,undefined,{method:'GET',generation:'expired'}));
+});

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { GitBranch } from 'lucide-vue-next'
+import WorktreeChanges from './WorktreeChanges.vue'
 import { editsAt, showPinAction } from './thread'
 import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import PlatformMenu from './PlatformMenu.vue'
@@ -1667,16 +1667,9 @@ onBeforeUnmount(() => {
           <button v-else-if="!followLatest" class="phone-latest" type="button" aria-label="最新消息" @click="follow">
             <ArrowDown :size="16" aria-hidden="true" /><span>最新消息</span>
           </button>
-          <template v-if="detail?.worktree">
-            <button type="button" class="tree-trigger" popovertarget="thread-worktree"
-              :aria-label="'工作树 ' + detail.worktree.name + '，分支 ' + detail.worktree.branch">
-              <GitBranch :size="15" /><span>{{ detail.worktree.name }} · {{ detail.worktree.branch }}</span>
-            </button>
-            <div id="thread-worktree" :key="selectedId" popover="auto">
-              <small>工作树</small>{{ detail.worktree.name }}
-              <small>分支</small>{{ detail.worktree.branch }}
-            </div>
-          </template>
+          <WorktreeChanges v-if="detail?.worktree" :key="[base, selectedId, detail.worktree.name, detail.worktree.branch].join(':')"
+            :tree="detail.worktree" :api="api" :path="threadPath(selectedId) + '/changes'"
+            :revision="activeId || latestTurn?.id + ':' + latestTurn?.status" />
           <span v-if="shared && devices?.autoShared.value" class="execution-host" :title="'执行设备 · ' + executionHost">
             <Monitor :size="13" aria-hidden="true" /><span>{{ executionHost }}</span>
           </span>

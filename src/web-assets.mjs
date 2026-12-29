@@ -2,11 +2,11 @@
 import {readFile,stat} from 'node:fs/promises';
 import {join,extname} from 'node:path';
 
-const types={'.webmanifest':'application/manifest+json','.png':'image/png','.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml'};
+const types={'.ttf':'font/ttf','.webmanifest':'application/manifest+json','.png':'image/png','.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml'};
 const maximumAssetSize=16*1024**2;
 
 export function isWebAsset(path) {
-  return ['/', '/sw.js', '/mark.svg', '/manifest.webmanifest'].includes(path) ||
+  return /^\/assets\/codicon-[\w-]{8}\.ttf$/.test(path) || ['/', '/sw.js', '/mark.svg', '/manifest.webmanifest'].includes(path) ||
     /^\/assets\/(?:codex|deepseek)-[\w-]{8}\.png$/.test(path) ||
     /^\/icon-(180|192|512)\.png$/.test(path) || /^\/assets\/[\w.-]+\.(js|css|svg)$/.test(path);
 }

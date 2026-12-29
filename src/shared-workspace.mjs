@@ -240,8 +240,13 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     }
     if (method === 'POST' && path === '/projects') return shared.manageProject(body, verify);
     if (method === 'POST' && path === '/threads') return submit(null, body, scope, verify);
-    const extra = path.match(/^\/threads\/([\w-]+)\/(transcript|read|browser-tools|summary)$/);
+    const extra = path.match(/^\/threads\/([\w-]+)\/(transcript|read|browser-tools|summary|changes)$/);
     if (extra && uuid.test(extra[1])) {
+      if (method === 'GET' && extra[2] === 'changes') {
+        const key = query.get('file');
+        requireState(key === null || /^[\w-]{43}$/.test(key), '无效文件标识。', 400);
+        return gateway.changes(extra[1], key, query.get('count') === '1', verify, query.get('full') === '1');
+      }
       if (method === 'GET' && extra[2] === 'summary') {
         const thread = await shared.resolveThread(extra[1]);
         if (thread) await fillSharedTitles([thread], accounts.get(session));

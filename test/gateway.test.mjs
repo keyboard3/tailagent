@@ -1351,3 +1351,17 @@ test('conversation links only resolve visible current-account summaries without 
   assert.equal(await gateway.shared.resolveThread(id), null);
   assert.ok(!calls.some(c => ['thread/resume', 'thread/turns/list', 'thread/read'].includes(c.method)));
 });
+
+test('changes resolve the current thread directory and reject inaccessible threads', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const { gateway, dir, modes } = await fixture(t);
+  execFileSync('git', ['init', '-q', dir]);
+  modes.thread = { ...seed, cwd: dir };
+  await writeFile(join(dir, 'local.txt'), 'preview');
+  const verify = async () => {};
+  const result = await gateway.changes(id, null, false, verify);
+  const file = result.files.find(f => f.path === 'local.txt');
+  assert.match((await gateway.changes(id, file.key, false, verify)).patch, /\+preview/);
+  modes.listings = [];
+  await assert.rejects(gateway.changes(id, file.key, false, verify), { statusCode:404 });
+});

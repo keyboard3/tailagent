@@ -18,12 +18,15 @@ async function exercise(touch) {
   page.on('pageerror', e => errors.push(e.message))
   const row = { id: randomUUID(), title: '排查接管失败原因', project: 'tailagent', pinned: true, canPin: true, updatedAt: 100 }
   const writes = []
+  const assetsSeen = []
+  const requests = []
   await page.route('**/*', async route => {
     const req = route.request()
     const url = new URL(req.url())
     const respond = json => route.fulfill({ json })
     if (url.origin !== origin) return route.abort()
     const path = url.pathname
+    if (path.startsWith('/assets/')) assetsSeen.push(path)
     if (!path.startsWith('/api/')) return route.fulfill(await assets(path))
     if (req.method() === 'POST') {
       writes.push([path, req.postDataJSON()])
@@ -36,6 +39,17 @@ async function exercise(touch) {
     if (path === '/api/shared/status') return respond({ available: true })
     if (path === '/api/shared/workspace/status') return respond({ host: 'Mac', available: true, scope: 'x'.repeat(43), generation: 'a'.repeat(43) })
     if (path === '/api/shared/workspace/threads') return respond({ threads: [row] })
+    if (path.endsWith('/' + row.id + '/changes')) {
+      const file = url.searchParams.get('file')
+      if (file) requests.push(url.searchParams.get('full'))
+      if (file && url.searchParams.get('full') === '1') {
+        const original = 'export const status = "before"\n'
+        const modified = 'export const status = "' + (file === 'a' ? 'staged' : 'working') + '"\n'
+        return respond({ original, modified })
+      }
+      if (file) return respond({ patch: '@@ -1 +1 @@\n-old\n+' + (file === 'a' ? 'staged' : 'working') + '\n' })
+      return respond({ count:1, files:['a','b'].map(key => ({ path:'src/test.js', status:'M', key, staged:key==='a' })) })
+    }
     if (path.endsWith('/' + row.id)) return respond({ worktree: { name: 'site', branch: 'codex/long-feature-name' }, turns: [turn], requests: [], settings,
       activeId: turn.status === 'inProgress' ? turn.id : null, blocked: '' })
     return respond({ models, limits: [], projects: [] })
@@ -78,6 +92,33 @@ async function exercise(touch) {
   await tree.click()
   await page.locator('#thread-worktree:popover-open').waitFor()
   assert.ok((await page.locator('#thread-worktree').innerText()).includes('codex/long-feature-name'))
+  await tree.getByText('1',{exact:true}).waitFor()
+  const files = page.locator('#thread-worktree .file')
+  assert.ok(!assetsSeen.some(path => path.includes('GitDiffEditor')))
+  const diff = page.getByRole('dialog',{name:'文件差异'})
+  await files.first().click()
+  if (touch) {
+    await diff.locator('.add').filter({hasText:'staged'}).waitFor()
+    assert.equal(await diff.locator('.del i').first().textContent(),'1')
+    assert.equal((await diff.boundingBox()).width,402)
+    assert.deepEqual(requests,[null])
+    assert.ok(!assetsSeen.some(path => /GitDiffEditor|editor.worker/.test(path)))
+  } else {
+    await diff.locator('.modified .view-line').filter({hasText:'staged'}).first().waitFor({timeout:15000})
+    await diff.locator('.original .view-line').filter({hasText:'before'}).first().waitFor()
+    await diff.locator('.line-insert').first().waitFor()
+    await button('内联对比').click()
+    await button('左右对比').click()
+    await button('折叠未改动行').click()
+    await button('展开全部').click()
+    await button('下一处变更').click()
+    await diff.locator('.file').last().click()
+    await diff.locator('.modified .view-line').filter({hasText:'working'}).first().waitFor()
+    assert.deepEqual(requests,['1','1'])
+    assert.ok(assetsSeen.some(path => path.includes('GitDiffEditor')))
+  }
+  await button('返回变更列表').click()
+  await files.first().waitFor()
   await tree.click()
   await select('模型，A', 'B')
   await select('思考强度，中思考', '高思考')
