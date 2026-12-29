@@ -1,0 +1,527 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 46;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		10F8867C1198A4033930DE46 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7EE8EA08214F84C2E291339D /* Foundation.framework */; };
+		1D01D3B1FD191D675F03817B /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32B15703E447680FE16CEC62 /* Workspace.swift */; };
+		2455A2F4CE21C073A80C82EC /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7EE8EA08214F84C2E291339D /* Foundation.framework */; };
+		30749AD387F6E12EF4356ED5 /* Scanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78FB4F699700AC35583B7B06 /* Scanner.swift */; };
+		328B33AF9F02F4D70A5B5B2F /* Endpoint.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B78C482329ECD0079BDC163 /* Endpoint.swift */; };
+		4C8626BA1648C2B91385ECE5 /* TailAgentLive.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 4548DDFBDF5BC94D9D8B40D5 /* TailAgentLive.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		56FE975C7E06E018BCD73151 /* Notifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4F93A631F95E35D2E1D6CD9 /* Notifications.swift */; };
+		64776FB74E86D20850031754 /* NotificationClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = D149B2968E2A78F9B1A3D1EC /* NotificationClient.swift */; };
+		6F236B10CB5580D1939CF94E /* TailAgentApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C23FA0B464BDD67AD4D84EBA /* TailAgentApp.swift */; };
+		718DD91E409151541A351F86 /* TaskActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F2665F46E97E0996123F9A2 /* TaskActivity.swift */; };
+		7637A06B718C5DED350374B4 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E4A1D95D73E82D0E7A2D1291 /* Assets.xcassets */; };
+		B356702F75CD6FC8D0A58354 /* TaskActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F2665F46E97E0996123F9A2 /* TaskActivity.swift */; };
+		EAA53FEA17DEBDD4D3612E84 /* TailAgentLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EEE42D8D79ED76644941755 /* TailAgentLive.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		28B8425A5657590F16AD57D3 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F3C678F68C4014CA9A5A51F5 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 4EBDC9DC286E8709DF4CE032;
+			remoteInfo = TailAgentLive;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A4C18D96B50E460820DB46D7 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				4C8626BA1648C2B91385ECE5 /* TailAgentLive.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		0CE4C4EE845BE0F1C23A276F /* TailAgent.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TailAgent.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		26A77650C2D4EC1262E37398 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		32B15703E447680FE16CEC62 /* Workspace.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Workspace.swift; sourceTree = "<group>"; };
+		3F2665F46E97E0996123F9A2 /* TaskActivity.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TaskActivity.swift; sourceTree = "<group>"; };
+		4548DDFBDF5BC94D9D8B40D5 /* TailAgentLive.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TailAgentLive.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		4B78C482329ECD0079BDC163 /* Endpoint.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Endpoint.swift; sourceTree = "<group>"; };
+		6EEE42D8D79ED76644941755 /* TailAgentLive.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TailAgentLive.swift; sourceTree = "<group>"; };
+		7654600D5CCAB5D4B8382925 /* Push.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = Push.entitlements; sourceTree = "<group>"; };
+		78FB4F699700AC35583B7B06 /* Scanner.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Scanner.swift; sourceTree = "<group>"; };
+		7EE8EA08214F84C2E291339D /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS14.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
+		C23FA0B464BDD67AD4D84EBA /* TailAgentApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TailAgentApp.swift; sourceTree = "<group>"; };
+		C4F93A631F95E35D2E1D6CD9 /* Notifications.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Notifications.swift; sourceTree = "<group>"; };
+		D149B2968E2A78F9B1A3D1EC /* NotificationClient.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NotificationClient.swift; sourceTree = "<group>"; };
+		E4A1D95D73E82D0E7A2D1291 /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		FD49D140A0E5807BDF1E9AB8 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		8095378E04E4916ABD154D82 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2455A2F4CE21C073A80C82EC /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		EB198CD0F5C7EEF489BB6829 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				10F8867C1198A4033930DE46 /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		3A3128D780A171864A35CCDC /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				A8380BE00A433CE5E6B95B77 /* iOS */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		6C5F664A908F2B238F71A84B /* TailAgentLive */ = {
+			isa = PBXGroup;
+			children = (
+				6EEE42D8D79ED76644941755 /* TailAgentLive.swift */,
+				26A77650C2D4EC1262E37398 /* Info.plist */,
+			);
+			name = TailAgentLive;
+			path = TailAgentLive;
+			sourceTree = "<group>";
+		};
+		78173A80A5791C4F420E4371 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				0CE4C4EE845BE0F1C23A276F /* TailAgent.app */,
+				4548DDFBDF5BC94D9D8B40D5 /* TailAgentLive.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		87EB0354A51610214293D557 /* TailAgent */ = {
+			isa = PBXGroup;
+			children = (
+				4B78C482329ECD0079BDC163 /* Endpoint.swift */,
+				78FB4F699700AC35583B7B06 /* Scanner.swift */,
+				C23FA0B464BDD67AD4D84EBA /* TailAgentApp.swift */,
+				32B15703E447680FE16CEC62 /* Workspace.swift */,
+				E4A1D95D73E82D0E7A2D1291 /* Assets.xcassets */,
+				3F2665F46E97E0996123F9A2 /* TaskActivity.swift */,
+				C4F93A631F95E35D2E1D6CD9 /* Notifications.swift */,
+				D149B2968E2A78F9B1A3D1EC /* NotificationClient.swift */,
+				7654600D5CCAB5D4B8382925 /* Push.entitlements */,
+				FD49D140A0E5807BDF1E9AB8 /* Info.plist */,
+			);
+			name = TailAgent;
+			path = TailAgent;
+			sourceTree = "<group>";
+		};
+		A8380BE00A433CE5E6B95B77 /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				7EE8EA08214F84C2E291339D /* Foundation.framework */,
+			);
+			name = iOS;
+			sourceTree = "<group>";
+		};
+		ED2E3C5DB8E1D1696D7E5D17 = {
+			isa = PBXGroup;
+			children = (
+				78173A80A5791C4F420E4371 /* Products */,
+				3A3128D780A171864A35CCDC /* Frameworks */,
+				87EB0354A51610214293D557 /* TailAgent */,
+				6C5F664A908F2B238F71A84B /* TailAgentLive */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		4EBDC9DC286E8709DF4CE032 /* TailAgentLive */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4DC4C89C08C064E2F16A57D1 /* Build configuration list for PBXNativeTarget "TailAgentLive" */;
+			buildPhases = (
+				B3EE7FF3B43A537BF3C5446D /* Sources */,
+				8095378E04E4916ABD154D82 /* Frameworks */,
+				098E187F434F5379DAA5E35B /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = TailAgentLive;
+			productName = TailAgentLive;
+			productReference = 4548DDFBDF5BC94D9D8B40D5 /* TailAgentLive.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		7B23EC38517CF13733AF5650 /* TailAgent */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BE10893BAFABCF40533DD015 /* Build configuration list for PBXNativeTarget "TailAgent" */;
+			buildPhases = (
+				564AAAAA3CE585FACA1EBA83 /* Sources */,
+				EB198CD0F5C7EEF489BB6829 /* Frameworks */,
+				29D992D168329328C3D443C2 /* Resources */,
+				A4C18D96B50E460820DB46D7 /* Embed App Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				08298BCCF8EF16F4756C8EC9 /* PBXTargetDependency */,
+			);
+			name = TailAgent;
+			productName = TailAgent;
+			productReference = 0CE4C4EE845BE0F1C23A276F /* TailAgent.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		F3C678F68C4014CA9A5A51F5 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastSwiftUpdateCheck = 1500;
+				LastUpgradeCheck = 1500;
+			};
+			buildConfigurationList = 0447D1292FF5D4209F66FE95 /* Build configuration list for PBXProject "TailAgent" */;
+			compatibilityVersion = "Xcode 3.2";
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				"zh-Hans",
+				en,
+				Base,
+			);
+			mainGroup = ED2E3C5DB8E1D1696D7E5D17;
+			minimizedProjectReferenceProxies = 0;
+			productRefGroup = 78173A80A5791C4F420E4371 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				7B23EC38517CF13733AF5650 /* TailAgent */,
+				4EBDC9DC286E8709DF4CE032 /* TailAgentLive */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		098E187F434F5379DAA5E35B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		29D992D168329328C3D443C2 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7637A06B718C5DED350374B4 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		564AAAAA3CE585FACA1EBA83 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				328B33AF9F02F4D70A5B5B2F /* Endpoint.swift in Sources */,
+				30749AD387F6E12EF4356ED5 /* Scanner.swift in Sources */,
+				6F236B10CB5580D1939CF94E /* TailAgentApp.swift in Sources */,
+				1D01D3B1FD191D675F03817B /* Workspace.swift in Sources */,
+				B356702F75CD6FC8D0A58354 /* TaskActivity.swift in Sources */,
+				56FE975C7E06E018BCD73151 /* Notifications.swift in Sources */,
+				64776FB74E86D20850031754 /* NotificationClient.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B3EE7FF3B43A537BF3C5446D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				718DD91E409151541A351F86 /* TaskActivity.swift in Sources */,
+				EAA53FEA17DEBDD4D3612E84 /* TailAgentLive.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		08298BCCF8EF16F4756C8EC9 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = TailAgentLive;
+			target = 4EBDC9DC286E8709DF4CE032 /* TailAgentLive */;
+			targetProxy = 28B8425A5657590F16AD57D3 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		0D4DF8B5CCFD18886E5C3A85 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TAILAGENT_BUNDLE_ID = dev.tailagent.mobile;
+			};
+			name = Release;
+		};
+		11B697823E4055CF5DB1F0B2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = "$(TAILAGENT_PUSH_ENTITLEMENTS)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 8;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = TailAgent/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = TailAgent;
+				INFOPLIST_KEY_NSCameraUsageDescription = "用于扫描电脑上的 TailAgent 连接码或拍照上传附件。";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "用于选择要发给助手的图片。";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 0.3.1;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TAILAGENT_BUNDLE_ID)";
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		40511C41C1C86A3183B2031A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TAILAGENT_BUNDLE_ID = dev.tailagent.mobile;
+			};
+			name = Debug;
+		};
+		955D892DDF1343D6A76DA13F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 8;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = TailAgentLive/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "TailAgent Live";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
+				MARKETING_VERSION = 0.3.1;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TAILAGENT_BUNDLE_ID).Live";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		F58FD56CB3D2014647CA5044 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 8;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = TailAgentLive/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "TailAgent Live";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
+				MARKETING_VERSION = 0.3.1;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TAILAGENT_BUNDLE_ID).Live";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		FF4A5569FE79FA950007E2A6 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = "$(TAILAGENT_PUSH_ENTITLEMENTS)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 8;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = TailAgent/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = TailAgent;
+				INFOPLIST_KEY_NSCameraUsageDescription = "用于扫描电脑上的 TailAgent 连接码或拍照上传附件。";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "用于选择要发给助手的图片。";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 0.3.1;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TAILAGENT_BUNDLE_ID)";
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		0447D1292FF5D4209F66FE95 /* Build configuration list for PBXProject "TailAgent" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				40511C41C1C86A3183B2031A /* Debug */,
+				0D4DF8B5CCFD18886E5C3A85 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		4DC4C89C08C064E2F16A57D1 /* Build configuration list for PBXNativeTarget "TailAgentLive" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				955D892DDF1343D6A76DA13F /* Release */,
+				F58FD56CB3D2014647CA5044 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BE10893BAFABCF40533DD015 /* Build configuration list for PBXNativeTarget "TailAgent" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				11B697823E4055CF5DB1F0B2 /* Release */,
+				FF4A5569FE79FA950007E2A6 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = F3C678F68C4014CA9A5A51F5 /* Project object */;
+}
