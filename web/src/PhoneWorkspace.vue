@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import WorktreeChanges from './WorktreeChanges.vue'
-import { editsAt, showPinAction } from './thread'
+import { editsAt, pinnedFirst, showPinAction } from './thread'
 import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import PlatformMenu from './PlatformMenu.vue'
 import WorkspaceHeading from './WorkspaceHeading.vue'
@@ -150,12 +150,24 @@ function resumePending(id: string): Pending | null {
 }
 
 const sourceThreads = ref<Thread[]>([])
-const preferences = ref(new Map<string,{pin?:boolean}>())
-const threads = computed(() => sourceThreads.value.map(row => {
+// Only a creation timestamp can distinguish new chats from older pages and recent edits.
+const autoPinSince = Number(restore('auto-pin-since')) || Math.floor(Date.now() / 1000) * 1000
+store('auto-pin-since', String(autoPinSince))
+const pendingRows = ref(new Map<string, Thread>())
+type Preference = {pin?:boolean; autoPinAt?:number}
+const preferences = ref(new Map<string,Preference>())
+function creationTime(row: Thread) {
+  const created = row.createdAt ?? 0
+  return created > 1e12 ? created : created * 1000
+}
+const threads = computed(() => [...pendingRows.value.values(), ...sourceThreads.value].map(row => {
   const pref = preferences.value.get(row.id)
+  const time = creationTime(row)
+  const autoPinAt = pref?.autoPinAt ?? (time >= autoPinSince ? time : 0)
+  if (autoPinAt && pref?.pin !== false && !row.sharedPin) return {...row, pinned:true, autoPinAt}
   return pref ? {...row, pinned:pref.pin ?? row.pinned} : row
 }))
-function setPreference(id:string, patch:{pin?:boolean}) {
+function setPreference(id:string, patch:Preference) {
   const next = {...preferences.value.get(id),...patch}
   const value = next.pin !== undefined ? JSON.stringify(next) : ''
   store('display', value, id)
@@ -341,7 +353,7 @@ const groups = computed(() => {
   return [
     { name: '处理中', rows: running },
     { name: '未读回复', rows: unread },
-    { name: '已置顶', rows: pinned },
+    { name: '已置顶', rows: pinned.sort(pinnedFirst) },
     { name: '项目', rows: [] as Thread[] },
     { name: '最近会话', rows: recent },
   ].filter(group => group.name === '项目' ? projects.value.length : group.rows.length)
@@ -606,7 +618,7 @@ async function renameThread(id: string, name: string) {
   }
   ++listRevision
   listInFlight = false
-  for (const row of [...sourceThreads.value, ...loadedPages.flatMap(page => page.threads), linkedThread.value]) {
+  for (const row of [...sourceThreads.value, ...loadedPages.flatMap(page => page.threads), linkedThread.value, pendingRows.value.get(id)]) {
     if (row?.id === id) row.title = name
   }
   feed?.refresh()
@@ -614,12 +626,14 @@ async function renameThread(id: string, name: string) {
 }
 async function togglePin(thread: Thread) {
   if (props.busy || pinning.value || checking.value || action.value || !showPinAction(thread)) return
-  if (!thread.canPin || preferences.value.get(thread.id)?.pin !== undefined) {
-    const original = sourceThreads.value.find(row=>row.id===thread.id)
+  if (thread.autoPinAt || !thread.canPin || preferences.value.get(thread.id)?.pin !== undefined) {
+    const original = sourceThreads.value.find(row=>row.id===thread.id) ?? pendingRows.value.get(thread.id)
     if (!original) return
     try {
       const pin = !thread.pinned
-      setPreference(thread.id,{pin:pin === !!original.pinned ? undefined : pin})
+      // An explicit dismissal must survive subsequent lists with the same creation time.
+      const override = thread.autoPinAt || pin !== !!original.pinned ? pin : undefined
+      setPreference(thread.id, {pin:override, autoPinAt:undefined})
       pinError.value = pin ? '已在此浏览器置顶。' : '已在此浏览器取消置顶。'
     } catch (e) { pinError.value = readableError(e,'置顶未保存。') }
     return
@@ -642,7 +656,8 @@ function restorePreferences(rows: Thread[]) {
     if (!raw) { preferences.value.delete(row.id); continue }
     try {
       const pref = JSON.parse(raw)
-      preferences.value.set(row.id,{pin:typeof pref.pin==='boolean'?pref.pin:undefined})
+      preferences.value.set(row.id,{pin:typeof pref.pin==='boolean'?pref.pin:undefined,
+        autoPinAt:Number.isSafeInteger(pref.autoPinAt)?pref.autoPinAt:undefined})
     } catch { preferences.value.delete(row.id) }
   }
 }
@@ -679,10 +694,12 @@ async function readList(force = false, refresh = false, extend = false) {
       if (preview) {
         const previous = new Map(sourceThreads.value.map(row => [row.id, row.unreadReply]))
         for (const row of preview.threads) {
+          pendingRows.value.delete(row.id)
           const unread = previous.get(row.id)
           if (unread) row.unreadReply = unread
           filterReceipt(row.id, row)
         }
+        restorePreferences(preview.threads)
         sourceThreads.value = preview.threads
         if (preview.projects) desktopProjects.value = preview.projects
         listLoading.value = false
@@ -720,7 +737,10 @@ async function readList(force = false, refresh = false, extend = false) {
       listCursor.value = pages.at(-1)?.nextCursor
       if (head.projects) desktopProjects.value = head.projects
     }
-    for (const thread of result.threads) filterReceipt(thread.id, thread)
+    for (const thread of result.threads) {
+      pendingRows.value.delete(thread.id)
+      filterReceipt(thread.id, thread)
+    }
     listActivityRevision.value = result.activityRevision ?? 0
     restorePreferences(result.threads)
     sourceThreads.value = result.threads
@@ -956,6 +976,13 @@ function composeNew(key = '', rows: Thread[] = []) {
 }
 function created(id: string, message: string) {
   action.value = undefined
+  const now = Date.now()
+  if (!sourceThreads.value.some(row => row.id === id)) {
+    pendingRows.value.set(id, {id, title:message.trim().split('\n')[0].slice(0, 240) || '新会话',
+      project:'', createdAt:now, updatedAt:Math.floor(now / 1000), pinned:false, canPin:false})
+  }
+  try { setPreference(id, {pin:true, autoPinAt:now}) }
+  catch { pinError.value = '浏览器无法保存新会话置顶。' }
   selectOpened(id)
   if(combinedList.value)feed?.refresh()
   if (selectedId.value === id) firstMessage.value = message
@@ -966,12 +993,13 @@ let linkRead = 0
 const linkUrl = ref('')
 const linkNotice = ref('')
 async function openConversationLink(event: MouseEvent) {
-  if (!shared || !(event.target instanceof Element)) return
+  if (!(event.target instanceof Element)) return
   const anchor = event.target.closest<HTMLAnchorElement>('a[href]')
   if (!anchor) return
+  if (!shared && !anchor.getAttribute('href')?.startsWith('#reply=')) return
   const url = new URL(anchor.href)
   const chat = ['https://chatgpt.com','https://chat.openai.com'].includes(url.origin)
-  const local = url.origin === location.origin && url.pathname === '/'
+  const local = url.origin === location.origin && (url.pathname === '/' || anchor.getAttribute('href')?.startsWith('#reply='))
   if ((!chat && !local) || url.username || url.password) return
   const path = chat ? url.pathname : url.hash
   const id = path.match(/^(?:\/(?:g\/[^/]+\/)?c\/|#reply=)([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\/?$/i)?.[1]?.toLowerCase()
@@ -981,7 +1009,7 @@ async function openConversationLink(event: MouseEvent) {
     actionError.value = '请等待当前操作完成后再切换会话。'
     return
   }
-  if (threads.value.some(t => t.id === id)) return selectOpened(id)
+  if (!shared || threads.value.some(t => t.id === id)) return selectOpened(id)
   linkUrl.value = chat ? url.href : ''
   linkNotice.value = '正在查找当前设备上的会话…'
   const read = ++linkRead
@@ -996,6 +1024,10 @@ async function openConversationLink(event: MouseEvent) {
       return
     }
     linkedThread.value = thread
+    if (creationTime(thread) >= autoPinSince && !sourceThreads.value.some(row => row.id === id)) {
+      restorePreferences([thread])
+      pendingRows.value.set(id, thread)
+    }
     panel.close()
     selectOpened(id)
   } catch {

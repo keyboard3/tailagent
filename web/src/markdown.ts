@@ -15,6 +15,12 @@ export type DiagramResult = { svg: string } | { error: string }
 
 const escape = markdown.utils.escapeHtml
 const externalLink = (link: string) => /^https?:\/\//i.test(link)
+const threadPath = String.raw`//threads/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})/?`
+const threadLink = new RegExp('^codex:' + threadPath + '$', 'i')
+const bareThreadPath = new RegExp('^' + threadPath + '(?![\\w/?#-])', 'i')
+markdown.linkify.add('codex:', {
+  validate: (text, pos) => bareThreadPath.exec(text.slice(pos))?.[0].length ?? 0,
+})
 
 function localPath(link: string) {
   try {
@@ -30,7 +36,7 @@ function localPath(link: string) {
   return ''
 }
 
-markdown.validateLink = link => externalLink(link) || Boolean(localPath(link))
+markdown.validateLink = link => externalLink(link) || threadLink.test(link) || Boolean(localPath(link))
 
 markdown.renderer.rules.softbreak = () => '<br>'
 markdown.renderer.rules.hardbreak = () => '<br>'
@@ -39,7 +45,10 @@ markdown.renderer.rules.image = (tokens, index) =>
 
 markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => {
   const token = tokens[index]
-  if (!externalLink(String(token.attrGet('href') ?? ''))) {
+  const href = String(token.attrGet('href') ?? '')
+  const id = threadLink.exec(href)?.[1]
+  if (id) return `<a href="#reply=${id.toLowerCase()}">`
+  if (!externalLink(href)) {
     return '<span class="markdown-local-link"><button class="markdown-local-toggle" type="button" aria-expanded="false">'
   }
   token.attrSet('target', '_blank')

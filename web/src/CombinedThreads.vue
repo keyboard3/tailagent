@@ -6,7 +6,7 @@ import { deviceKey } from './devices'
 import { platformKey, agentLabels, type External } from './platform'
 import { deviceLabels, deviceProjects, type SidebarProject } from './sidebarProjects'
 import { useProjectPreview } from './projectPreview'
-import { projectLabel, titleOf, type Thread } from './thread'
+import { pinnedFirst, projectLabel, titleOf, type Thread } from './thread'
 import AgentIcon from './AgentIcon.vue'
 import PinnedThreadRow from './PinnedThreadRow.vue'
 
@@ -91,7 +91,7 @@ const visibleFolders=computed(()=>(showAll.value?folders.value:folders.value.sli
 const groups=computed(()=>[
   {name:'处理中',rows:rows.value.filter(r=>r.running)},
   {name:'未读回复',rows:rows.value.filter(r=>!r.running&&r.unreadReply)},
-  {name:'已置顶',rows:rows.value.filter(r=>r.pinned)},
+  {name:'已置顶',rows:rows.value.filter(r=>r.pinned).sort(pinnedFirst)},
   {name:'项目',rows:[] as ActivityRow[]},
   {name:'最近会话',rows:rows.value.filter(r=>!r.running&&!r.unreadReply&&!r.pinned)}
 ].filter(g=>g.name==='项目'?folders.value.length:g.rows.length))

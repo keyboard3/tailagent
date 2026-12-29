@@ -7,6 +7,8 @@ export type Thread = {
   title: string
   project: string
   updatedAt: number
+  createdAt?: number
+  autoPinAt?: number
   recencyAt?: number
   running?: boolean
   unreadReply?: UnreadReply
@@ -18,6 +20,10 @@ export type Thread = {
 }
 
 export function titleOf(thread: Thread) { return thread.title || '未命名会话' }
+
+export function pinnedFirst(a: Thread, b: Thread) {
+  return (b.autoPinAt ?? 0) - (a.autoPinAt ?? 0)
+}
 
 export function showPinAction(thread: Thread) {
   // Read-only devices omit canPin. A false snapshot can be rechecked on click.

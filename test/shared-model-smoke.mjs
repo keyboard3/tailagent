@@ -52,14 +52,17 @@ try {
         return await route.fulfill({json:{state:'accepted'}})
       }
       if(target==='/threads/'+missing+'/summary')return route.fulfill({json:{thread:null}})
-      if(target==='/threads/'+other+'/summary')return route.fulfill({json:{thread:{id:other,title:'目标会话'}}})
+      if(target==='/threads/'+other+'/summary')return route.fulfill({json:{thread:{id:other,title:'目标会话',
+        createdAt:Math.floor(Date.now()/1000),updatedAt:10,pinned:false,canPin:false,project:''}}})
       if(target==='/threads/'+other)return route.fulfill({json:{activeId:null,requests:[],settings,
         turns:[{id:randomUUID(),status:'completed',items:[{id:'back',kind:'answer',text:'[回到任务](https://chatgpt.com/c/'+id+')'}]}]}})
       const json = target===thread ? {
         activeId:running?turnId:null,requests:[],settings:running&&!windows?{...settings,version:undefined}:settings,
         turns:[{id:turnId,status:running?'inProgress':'completed',finalId:'answer',
-          items:[{id:'question',kind:'user',text:'当前任务'},{id:'links',kind:'answer',text:'[站内会话](https://chatgpt.com/c/'+other+') [网页会话](https://chatgpt.com/c/'+missing+')'},...(!running?[{id:'answer',kind:'answer',text:'本轮结束'}]:[])]}]
-      } : {'/threads':{threads:[{id,title:'模型测试',updatedAt:Date.now()/1000}]},
+          items:[{id:'question',kind:'user',text:'当前任务'},{id:'links',kind:'answer',
+            text:`[站内会话](https://chatgpt.com/c/${other}) [网页会话](https://chatgpt.com/c/${missing}) [扩展消息安全治理新会话](codex://threads/${other})。 codex://threads/${id} [无效](codex://threads/invalid)`},
+            ...(!running?[{id:'answer',kind:'answer',text:'本轮结束'}]:[])]}]
+      } : {'/threads':{threads:[{id,title:'模型测试',updatedAt:Date.now()/1000,pinned:true}]},
         '/models':{models},'/account':{limits:[]},'/projects':{projects:[]}}[target]
       assert.ok(json,target)
       await route.fulfill({json})
@@ -75,6 +78,12 @@ try {
   await page.getByRole('link',{name:'网页会话'}).click()
   await page.getByText(/没有找到这段会话/).waitFor()
   await page.getByText('留在当前会话').click()
+  assert.equal(await page.getByRole('link',{name:'无效'}).count(),0)
+  assert.equal(await page.getByRole('link',{name:'codex://threads/'+id}).getAttribute('href'),'#reply='+id)
+  await page.getByRole('link',{name:'扩展消息安全治理新会话'}).click()
+  await page.getByRole('link',{name:'回到任务'}).click()
+  const pins = page.locator('[data-group="已置顶"] [data-thread-id]')
+  assert.deepEqual(await pins.evaluateAll(rows=>rows.map(row=>row.dataset.threadId)),[other,id])
   await page.getByRole('link',{name:'站内会话'}).click()
   await page.getByRole('link',{name:'回到任务'}).click()
   await page.getByText('当前任务',{exact:true}).waitFor()

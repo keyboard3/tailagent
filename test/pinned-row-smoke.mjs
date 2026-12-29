@@ -15,6 +15,7 @@ async function exercise(touch) {
   page.on('pageerror', e => errors.push(e.message))
   const row = { id: randomUUID(), title: '排查接管失败原因', project: 'tailagent', pinned: true, canPin: true, updatedAt: 100 }
   const local = { ...row, id: randomUUID(), title: '浏览器置顶', canPin: false }
+  const rows = [row, local]
   const writes = []
   await page.route('**/*', async route => {
     const req = route.request()
@@ -32,7 +33,7 @@ async function exercise(touch) {
     if (path === '/api/owner/devices') return respond({ autoShared: true, devices: [] })
     if (path === '/api/shared/status') return respond({ available: true })
     if (path === '/api/shared/workspace/status') return respond({ host: 'Mac', available: true, scope: 'x'.repeat(43), generation: 'a'.repeat(43) })
-    if (path === '/api/shared/workspace/threads') return respond({ threads: [row, local] })
+    if (path === '/api/shared/workspace/threads') return respond({ threads: rows })
     if (path.startsWith('/api/shared/workspace/threads/')) errors.push('Unexpected thread selection: ' + path)
     return respond({ models: [], limits: [], projects: [] })
   })
@@ -73,6 +74,15 @@ async function exercise(touch) {
   await pin.waitFor({ state: 'detached' })
   await page.locator('[data-group="最近会话"]').getByText(row.title).waitFor()
   if (!touch) {
+    const fresh = { ...row, id: randomUUID(), title: '刚创建', createdAt: Math.floor(Date.now()/1000), pinned: false }
+    rows.push(fresh)
+    await page.getByRole('button', {name:'刷新会话'}).click()
+    const first = page.locator('[data-group="已置顶"] .pinned-row').first()
+    await first.locator('.phone-thread').getByText(fresh.title).waitFor()
+    await first.hover()
+    await first.getByRole('button', {name:'取消置顶：' + fresh.title}).click()
+    await page.reload()
+    await page.locator('[data-group="最近会话"]').getByText(fresh.title).waitFor()
     const localRow = page.locator('[data-group="已置顶"] [data-thread-id="' + local.id + '"]')
     await localRow.hover()
     await localRow.getByRole('button', { name: '取消置顶：' + local.title }).click()

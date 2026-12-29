@@ -150,6 +150,7 @@ function desktopSummary(thread) {
 // Only current-account workspace responses may derive titles from preview text.
 function sharedSummary(thread) {
   const summary = desktopSummary(thread);
+  if (Number.isSafeInteger(thread.createdAt)) summary.createdAt = thread.createdAt;
   summary.title = sharedTitle(thread.name, thread.preview);
   if (Number.isSafeInteger(thread.recencyAt)) summary.recencyAt = thread.recencyAt;
   if (temporaryDirectory(thread.cwd)) {

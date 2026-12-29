@@ -49,7 +49,7 @@ test('shared projections respect pin order, project metadata and a compatible re
   const projectId = randomUUID();
   const row = (cwd, preview) => ({ id: randomUUID(), cwd, preview, source: 'vscode',
     ephemeral: false, parentThreadId: null, updatedAt: 11, recencyAt: 15 });
-  const project = { ...row(join(homedir(), 'work'), '摘要'), projectId };
+  const project = { ...row(join(homedir(), 'work'), '摘要'), projectId, createdAt: 7 };
   const temp = row('/private/tmp', '共享连接测试');
   const pin = { ...row('/tmp', '先置顶'), section: { id: '01984de2-8f74-7c91-a3b2-5c5e937cf318' } };
   const sorts = [];
@@ -69,6 +69,7 @@ test('shared projections respect pin order, project metadata and a compatible re
   assert.deepEqual(threads.map(r => r.title), ['先置顶', '摘要', '共享连接测试']);
   assert.equal(threads[1].project, '项目名称');
   assert.equal(threads[1].updatedAt, 11);
+  assert.equal(threads[1].createdAt, 7);
   assert.equal(threads[1].recencyAt, 15);
   assert.equal(threads[2].project, '临时会话');
   assert.equal(threads[2].projectKey, undefined);
