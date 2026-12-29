@@ -4,9 +4,9 @@
 
 Give Codex a task before you head out. On your phone, see which projects need an answer, respond to approval requests and review code changes and test results. If something needs work, send feedback to the same thread. Pick it up again at your desk.
 
-Self-host TailAgent on Windows or macOS and connect your phone’s browser over a private Tailscale network. Your assistants and projects stay on the host computer. Keep it awake and online.
+Self-host TailAgent on Windows or macOS. Connect over your private Tailscale network from a phone browser, a Home Screen web app or a self-built iOS or Android app. Your assistants and projects stay on the host computer. Keep it awake and online.
 
-[简体中文](README.zh-CN.md) · [Quick start](#quick-start) · [Supported assistants](#supported-assistants) · [User guide](docs/guide.md) · [Roadmap](#roadmap) · [MIT license](LICENSE)
+[简体中文](README.zh-CN.md) · [Quick start](#quick-start) · [Mobile apps](#mobile-apps) · [Supported assistants](#supported-assistants) · [User guide](docs/guide.md) · [Roadmap](#roadmap) · [MIT license](LICENSE)
 
 | Find tasks waiting for you | Answer in the original thread | Review changes and test results |
 | :---: | :---: | :---: |
@@ -91,8 +91,19 @@ On Mac, the route persists after the web app exits. Run `tailscale serve --https
 ### Connect a phone
 
 1. On the host computer, open [连接手机](http://127.0.0.1:4327/#connect) or choose **切换平台 → 连接手机**. The checks leave existing routes unchanged.
-2. Once the host verifies its private route and HTTPS home page, scan the QR code or copy the address. Open it in your phone’s browser on the same tailnet and select a thread. If the list is empty, create a thread on the desktop first.
+2. Once the host verifies its private route and HTTPS home page, open the address in your phone’s browser or scan the QR code inside the [mobile app](#mobile-apps) on the same tailnet. Select a thread. If the list is empty, create a thread on the desktop first.
 3. The code contains only the private home URL. It disappears after one minute, but the URL stays valid. Tap **重新检查** to show it again. Scanning does not grant write access. [Troubleshoot the connection](docs/guide.md#connection-checks)
+
+### Mobile apps
+
+| On your phone | How to get started |
+| --- | --- |
+| Browser | [Open the private URL](#connect-a-phone). No mobile build required. |
+| Home Screen web app (PWA) | Add the page to your Home Screen from the browser. [Web notifications](docs/guide.md#windows-and-mac-notifications) are optional. |
+| iPhone · iOS 16.2+ | [Build and run in Xcode on a Mac](mobile/README.md#ios). A Mac Relay also supports [Codex alerts and Live Activities](mobile/README.md#ios-notifications). |
+| Android 8.0+ | [Build a debug APK](mobile/README.md#android) with Android Studio or Gradle. The WebView app has no native push support. |
+
+Both apps load the same private page from Relay. **`npm run build` builds the web UI only.** Deploy web changes on the host. Rebuild the app when its native code changes. See the [mobile guide](mobile/README.md) for signing, installation, first connection and troubleshooting.
 
 ## Supported assistants
 
