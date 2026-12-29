@@ -98,14 +98,14 @@ async function windowsRuntime(web) {
 const currentAccountOnly=await readHistoryPolicy();
 const web=createWebProcess({windows:process.platform==='win32'});
 const supervised=process.argv.includes('--supervised') && !!process.send;
-const maintenance=supervised?managementClient(process,web):undefined;
+const maintenance=supervised?managementClient(process,web,{listener:()=>server}):undefined;
 const {server,close,onReady,owner,busy}=process.platform==='win32' ? await windowsRuntime(web) : await macRuntime(web);
 if (!await web.restart()){
   if(supervised)throw Error('网页子进程启动失败。')
   console.warn('网页服务启动失败，执行服务继续运行。')
 }
 function report(type) {
-  if(supervised && process.connected)process.send({type},()=>{});
+  if(supervised && process.connected)process.send({type,hotRoutes:type==='listening'},()=>{});
 }
 server.once('error',async error=>{
   console.error('Relay listen failed',error.code);

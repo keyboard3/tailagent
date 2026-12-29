@@ -37,14 +37,14 @@ async function api(path:string,body?:Record<string,unknown>){
 function overview(){
   home.value=true
   current.value='codex'
-  if(scope.value)localSet('mobidesk:active:'+scope.value,'')
+  if(scope.value)localSet('tailagent:active:'+scope.value,'')
   history.replaceState(null,'',location.pathname)
 }
 function choose(name:Platform, alias=''){
   if(name==='codex'){void navigate(name,alias);return}
   if(!installed.value.includes(name)||!scope.value)return
   aim(alias)
-  localSet('mobidesk:active:'+scope.value,name)
+  localSet('tailagent:active:'+scope.value,name)
   current.value=name
   home.value=false
   history.replaceState(null,'',location.pathname+'#'+name)
@@ -60,9 +60,9 @@ async function scan(initial=false){
     installed.value=(['hermes','deepseek'] as External[]).filter(name=>result.installed.includes(name))
     ready.value=true
     if(initial){
-      const last=location.hash.slice(1)||localGet('mobidesk:active:'+scope.value)
+      const last=location.hash.slice(1)||localGet('tailagent:active:'+scope.value)
       if(last==='hermes'||last==='deepseek'){
-        if(installed.value.includes(last)){ current.value=last;home.value=false;localSet('mobidesk:active:'+scope.value,last) }
+        if(installed.value.includes(last)){ current.value=last;home.value=false;localSet('tailagent:active:'+scope.value,last) }
         else { overview();error.value=names[last]+' 暂不可用，请重新检测。' }
       }
     }

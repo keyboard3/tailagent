@@ -11,14 +11,14 @@ import PhoneWorkspace from './PhoneWorkspace.vue'
 import RemoteLibrary from './RemoteLibrary.vue'
 import type { Device } from './devices'
 import { takeWorkspaceResume, useWorkspaceUpdates } from './updates'
-const props=defineProps<{device?:Device;initialPlatform?:Platform;handoffThread?:string}>()
+const props=defineProps<{ localAlias?:string; device?:Device;initialPlatform?:Platform;handoffThread?:string}>()
 const emit=defineEmits<{devices:[];home:[];restricted:[value:boolean];selection:[id:string];control:[]}>()
 const device=props.device
 const resume=ref(takeWorkspaceResume(device?.id||''))
 const justUpdated=ref(!!resume.value)
 let updatedTimer=0
 const reconnect=ref(false)
-const reconnectKey='mobidesk:workspace-reconnect'
+const reconnectKey='tailagent:workspace-reconnect'
 function rememberDisconnect(value:boolean){
   reconnect.value=value
   try{
@@ -100,7 +100,7 @@ function choose(name: Platform, alias = '') {
   }
   platform.value = name
   if(name==='codex'&&shared.value)void refresh(true)
-  if (platformScope.value) localSet('mobidesk:active:' + platformScope.value, name)
+  if (platformScope.value) localSet('tailagent:active:' + platformScope.value, name)
 }
 async function scan() {
   const id = ++scanId
@@ -133,7 +133,7 @@ async function scan() {
     const destination=saved?.view==='codex'||saved?.view==='read'?'codex':
       saved?.scope===platformScope.value?saved.view:undefined
     if (!restored && (destination || props.initialPlatform || !location.hash) && !desktopReturn.value && !dialogOpen.value) {
-      const last = (destination || props.initialPlatform || localGet('mobidesk:active:' + platformScope.value)) as External
+      const last = (destination || props.initialPlatform || localGet('tailagent:active:' + platformScope.value)) as External
       if (installed.value.includes(last)) platform.value = last
     }
     restored = true
@@ -400,7 +400,7 @@ async function refresh(force=false){
     const beganWaiting=!automaticWaiting.value&&fresh.mode==='waiting'&&fresh.automatic
     disconnected.value=false
     // Preserve a confirmed takeover destination through a reload of the waiting page.
-    const intentKey='mobidesk:owner:handoff'+(device?':'+device.id:'')
+    const intentKey='tailagent:owner:handoff'+(device?':'+device.id:'')
     try{
       if(fresh.mode==='waiting'&&(fresh.paired||fresh.delegated&&fresh.role==='control')){
         if(!state.value){
@@ -503,7 +503,8 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
   <PlatformWorkspace v-else-if="platform !== 'codex' && platformScope && state?.platforms" :key="platform + platformScope"
     :name="platform" :scope="platformScope" :api="api" :resume="resume" :remote="!!device" />
   <PhoneWorkspace v-else-if="shared && workspace" :key="workspace.generation+':'+workspace.scope"
-    :host="device?.name || workspace.host || label" :scope="workspace.scope" :generation="workspace.generation" :base="sharedBase"
+    :host="device?.name || workspace.host || label" :host-alias="device ? props.device?.alias : props.localAlias"
+    :scope="workspace.scope" :generation="workspace.generation" :base="sharedBase"
     :api="workspaceApi" :resume="resume" :busy="!sharedReady||disconnected" :initial-id="initialId"
     @refresh="refresh()" @selected="id=>phoneSelected=id||undefined" />
   <main v-else-if="shared || (!device&&!state)" class="control-landing launch-screen" role="status">

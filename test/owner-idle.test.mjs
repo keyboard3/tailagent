@@ -22,7 +22,7 @@ function database(path, sql) {
 }
 
 async function fixture(t, { events = [opened, finished], owner = 11, goal, indexed = true, headerAccount = account, indexAccount = account, wal = false } = {}) {
-  const home = await realpath(await mkdtemp(join(tmpdir(), 'mobidesk-idle-')));
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'tailagent-idle-')));
   const root = join(home, '.codex');
   const locks = join(root, 'thread-writer-locks');
   const sessions = join(root, 'sessions', '2026', '12', '27');

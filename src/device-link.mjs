@@ -48,7 +48,7 @@ export function exchange(peer,operation,envelope,{stream,signal,transport=reques
     const offline=()=>failure('无法连接对方设备，请核对两端版本和网络。提交结果不明时请勿重发。',503)
     const req=transport({hostname:peer.ip,servername:peer.dns,agent:false,port:10443,method:'POST',signal,
       path:'/api/owner/devices/'+operation,headers:{Host:host,Origin:'https://'+host,'X-Mobile-Request':'1',
-        'X-MobiDesk-Link':'1','Content-Type':'application/json','Content-Length':body.length}},async res=>{
+        'X-TailAgent-Link':'1','X-MobiDesk-Link':'1','Content-Type':'application/json','Content-Length':body.length}},async res=>{
       try{
         if(stream&&res.statusCode===200){
           ensure(res.headers['content-type']?.startsWith('application/x-ndjson'),'副端未提供实时输出。',502)

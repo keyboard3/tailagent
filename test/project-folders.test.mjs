@@ -21,7 +21,7 @@ async function fixture(t){
 
 for(const [label,api] of Object.entries({main,companion})){
   test(label+' respects explicit roots and includes common defaults only when unset',t=>{
-    const key='MOBIDESK_PROJECT_ROOTS'
+    const key='TAILAGENT_PROJECT_ROOTS'
     const original=process.env[key]
     t.after(()=>{
       if(original===undefined)delete process.env[key]

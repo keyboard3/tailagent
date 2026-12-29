@@ -1,3 +1,4 @@
+import './migrateStorage'
 import { createApp } from 'vue'
 import Companion from './Companion.vue'
 import './phone-workspace.css'

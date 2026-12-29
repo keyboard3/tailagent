@@ -70,6 +70,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     }
     return {
       turns, nextCursor, requests,
+      ...(page.worktree ? { worktree: page.worktree } : {}),
       activeId: state?.active ? state.turnId : approvals?.turnId ?? null,
       blocked: state ? '' : page.reason || '暂时无法确认共享会话可写。',
       fullAccess: state?.access === 'danger-full-access',
@@ -106,6 +107,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
   }
 
   async function markUnread(scope, threads) {
+    if (!threads.length) return;
     const replies = await shared.pageReplies(threads);
     const latest = new Map(replies.map(reply => [reply.thread.id, reply]));
     await Promise.all(threads.map(async thread => {
@@ -212,18 +214,18 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       if (path === '/threads') {
         const key = JSON.stringify([generation, cursor]);
         if (!lists.has(key)) {
-          const reading = gateway.list(cursor).then(async page => {
+          const reading = gateway.list(cursor, { chatsOnly: true }).then(async page => {
             const threads = page.threads.filter(t => !t.sharedPin).map(t => ({ ...t }));
             await fillSharedTitles(threads, accounts.get(session));
-            return { threads, nextCursor: page.nextCursor };
+            return { ...page, threads };
           }).finally(() => lists.delete(key));
           lists.set(key, reading);
         }
-        const page = await lists.get(key);
-        if (query.get('fast') === '1') return page;
-        const threads = page.threads.map(t => ({ ...t }));
-        await markUnread(scope, threads);
-        return { threads, nextCursor: page.nextCursor };
+        const { unreadIds, threads, ...page } = await lists.get(key);
+        if (query.get('fast') === '1') return { ...page, threads };
+        const rows = threads.map(t => ({ ...t }));
+        await markUnread(scope, rows.filter(t => unreadIds?.has(t.id)));
+        return { ...page, threads: rows };
       }
       const creation = path.match(/^\/creations\/([\w-]+)$/);
       if (creation && uuid.test(creation[1])) {

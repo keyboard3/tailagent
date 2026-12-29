@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, provide, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, nextTick, provide, onMounted, onBeforeUnmount } from 'vue'
 import { Check, Laptop, Monitor, RefreshCw, X, ChevronRight } from 'lucide-vue-next'
 import OwnerShell from './OwnerShell.vue'
 import { availablePeer, deviceKey, deviceEntry, localEntry, type Device, type DeviceRole } from './devices'
@@ -12,7 +12,8 @@ const windows=document.documentElement.hasAttribute('data-windows')
 const primary=ref(false)
 const current=ref<Device>()
 const jumpVersion=ref(0)
-const activity=provideActivity(windows,row=>void jump(row.device,row.platform,'',row),deviceEntry)
+const localAlias=ref('')
+const activity=provideActivity(windows,row=>void jump(row.device,row.platform,'',row),deviceEntry,()=>localAlias.value)
 const inbox=ref<HTMLDialogElement>()
 const waiting=computed(()=>activity.rows.value.filter(row=>!row.device&&row.platform==='codex'&&row.attention))
 function openInbox(){
@@ -50,7 +51,7 @@ const selected=ref<string>()
 const readThread=ref('')
 const handoffThread=ref('')
 const directConnect=ref<boolean>()
-const remembered='mobidesk:current-device'
+const remembered='tailagent:current-device'
 let savedPeer:Device|undefined
 if(deviceEntry){
   try{
@@ -72,7 +73,7 @@ function switchTo(p?:Device,platform?:Platform,alias='',row?:ActivityRow){
   readThread.value=''
   panel.value?.close()
   initial.value=handoffThread.value?'codex':platform
-  changeDevice(p?.id||'',p?.name||localName)
+  changeDevice(p?.id||'',p?.alias||p?.name||localAlias.value||localName)
   aim(alias)
   if(row)aimThread(row.platform,row.scope,row.id,row.request)
   if(platform)jumpVersion.value++
@@ -102,10 +103,11 @@ async function call(path:string,body?:Record<string,unknown>){
 let discoveryVersion=0
 async function refresh(){
   const version=++discoveryVersion
-  const {devices,primary:isPrimary,directConnect:supported,autoShared:automatic}=await call('')
+  const {devices,primary:isPrimary,directConnect:supported,autoShared:automatic,alias}=await call('')
   if(version!==discoveryVersion)return
   primary.value=isPrimary===true
   autoShared.value=automatic===true
+  localAlias.value=typeof alias==='string'?alias:''
   peers.value=autoShared.value ? devices.map((peer:Device)=>availablePeer(peer)?{...peer,role:'control'}:peer) : devices
   directConnect.value=supported===true
   const active=current.value||savedPeer
@@ -128,7 +130,35 @@ async function run(op:()=>Promise<void>){
   try{await op()}catch(e){message.value=e instanceof Error?e.message:'无法连接设备，请稍后再试。'}
   finally{busy.value=false}
 }
+const editing=ref<{id:string;original:string}>()
+const draftName=ref('')
+const nameInput=ref<HTMLInputElement>()
+async function editName(peer?:Device){
+  message.value=''
+  editing.value={id:peer?.id||'local',original:peer?.name||localName}
+  draftName.value=peer ? peer.alias||peer.name : localAlias.value||localName
+  await nextTick()
+  nameInput.value?.select()
+}
+function saveName(value:string){
+  const target=editing.value
+  if(!target)return
+  void run(async()=>{
+    discoveryVersion++
+    const alias=value.trim()===target.original?'':value.trim()
+    const result=await call('/alias',{id:target.id,alias})
+    if(target.id==='local')localAlias.value=result.alias
+    else{
+      const peer=peers.value.find(p=>p.id===target.id)
+      if(peer)peer.alias=result.alias
+      if(current.value?.id===target.id)current.value.alias=result.alias
+    }
+    editing.value=undefined
+    activity.recheck()
+  })
+}
 function reset(){
+  editing.value=undefined
   selected.value=undefined
   message.value=''
 }
@@ -222,7 +252,7 @@ async function jump(id:string,platform:Platform,alias:string,row?:ActivityRow){
   if(message.value)panel.value?.showModal()
 }
 if(deviceEntry){
-  provide(deviceKey,{current,restricted,open,jump,autoShared,peers,all,select,showAll})
+  provide(deviceKey,{current,restricted,open,jump,autoShared,localAlias,peers,all,select,showAll})
   let timer=0
   async function discover(){
     if(!busy.value&&!document.hidden){
@@ -239,11 +269,11 @@ if(deviceEntry){
 <template>
   <FirstConnection v-if="localEntry" />
   <main v-if="current?.shared && !current.online" class="control-landing">
-    <p>{{current.name}} 当前不可用，草稿仍保留在此浏览器。</p>
+    <p>{{current.alias||current.name}} 当前不可用，草稿仍保留在此浏览器。</p>
     <button class="mode-alt" @click="switchTo()">返回本机</button>
     <button class="mode-alt" @click="open">设备管理</button>
   </main>
-  <OwnerShell v-else :key="(current ? current.id+':'+current.role : 'local')+':'+jumpVersion" :device="current" :initial-platform="initial"
+  <OwnerShell v-else :key="(current ? current.id+':'+current.role : 'local')+':'+jumpVersion" :device="current" :local-alias="localAlias" :initial-platform="initial"
     :handoff-thread="handoffThread" @selection="readThread=$event" @control="requestControl"
     @restricted="restricted=$event" @devices="open" @home="switchTo()" />
   <dialog ref="inbox" class="devices" aria-label="通知待办" @click.self="inbox?.close()">
@@ -267,8 +297,22 @@ if(deviceEntry){
   </dialog>
   <dialog ref="panel" class="devices" aria-label="设备管理" @close="reset" @cancel="busy&&$event.preventDefault()" @click.self="!busy&&panel?.close()">
     <div>
+      <form v-if="editing" @submit.prevent="saveName(draftName)">
+        <header><strong>编辑设备名称</strong></header>
+        <p>默认名称为「{{ editing.original }}」。修改仅在当前 TailAgent 入口生效，所有访问此入口的浏览器共用。</p>
+        <input ref="nameInput" v-model="draftName" aria-label="设备名称" :placeholder="editing.original" maxlength="48" :disabled="busy" />
+        <div class="device-actions">
+          <button type="button" :disabled="busy" @click="saveName('')">恢复默认</button>
+          <button type="button" :disabled="busy" @click="reset()">取消</button>
+          <button type="submit" class="allow-control" :disabled="busy||!draftName.trim()">保存</button>
+        </div>
+      </form>
+      <template v-else>
       <header><strong>设备管理</strong><button aria-label="刷新设备" :disabled="busy" @click="run(refresh)"><RefreshCw :size="17"/></button><button aria-label="关闭设备管理" :disabled="busy" @click="panel?.close()"><X :size="19"/></button></header>
-      <button class="device" :disabled="busy" @click="switchTo()"><Monitor :size="20"/><span>{{ windows?'Windows':'Mac' }} · 本机<small>当前网页所在的电脑</small></span><Check v-if="!current" :size="18"/></button>
+      <button class="device" :disabled="busy" @click="switchTo()"><Monitor :size="20"/><span>{{ localAlias||localName }} · 本机<small>当前网页所在的电脑</small></span><Check v-if="!current" :size="18"/></button>
+      <div v-if="autoShared" class="device-actions">
+        <button :disabled="busy" @click="editName()">编辑本机名称</button>
+      </div>
       <p v-if="autoShared">同一账号下的共享设备可直接切换。禁用会停止两台设备间的双向转发。同账号浏览器仍可直接打开各自的网址。</p>
       <p v-else-if="primary&&restricted">请从同一 Tailscale 账号的工作区或原接管浏览器管理设备。</p>
       <p v-else-if="directConnect===false">当前执行端需要更新。请更新两台设备后重试。</p>
@@ -276,10 +320,11 @@ if(deviceEntry){
       <template v-for="peer in peers" :key="peer.id">
         <template v-if="autoShared">
           <button class="device" :disabled="busy||!canConnect(peer)" @click="choose(peer)">
-            <Laptop :size="20"/><span>{{ peer.name }}<small>{{ peer.os }} · {{ peer.disabled?'已禁用':!peer.online?'离线':peer.shared?'在线':'不支持共享' }}</small></span>
+            <Laptop :size="20"/><span>{{ peer.alias||peer.name }}<small>{{ peer.alias ? peer.name+' · ' : '' }}{{ peer.os }} · {{ peer.disabled?'已禁用':!peer.online?'离线':peer.shared?'在线':'不支持共享' }}</small></span>
             <Check v-if="current?.id===peer.id" :size="18"/><ChevronRight v-else-if="canConnect(peer)" :size="18"/>
           </button>
           <div class="device-actions">
+            <button :disabled="busy" :aria-label="'编辑 '+peer.name+' 名称'" @click="editName(peer)">编辑名称</button>
             <button :disabled="busy" @click="disable(peer)">{{ peer.disabled?'恢复':'禁用' }} {{ peer.name }}</button>
           </div>
         </template>
@@ -310,6 +355,7 @@ if(deviceEntry){
         </template>
       </template>
       <p v-if="(autoShared||directConnect)&&!busy&&!peers.length&&!message">未找到同一 Tailscale 账号下的其他设备。请检查设备是否已加入私网。</p>
+      </template>
       <p role="status">{{message||(busy?'正在核对设备…':'')}}</p>
     </div>
   </dialog>
@@ -318,6 +364,10 @@ if(deviceEntry){
 .devices{width:min(420px,calc(100vw - 24px));padding:0;max-height:84dvh;border:1px solid var(--line);border-radius:22px;color:var(--ink);background:var(--base);box-shadow:var(--lift);margin:auto}
 .devices::backdrop{background:#09202160}
 .devices>div{padding:14px 18px}
+form input{box-sizing:border-box;width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;font-size:16px;color:inherit;background:var(--raised)}
+form p,.device-actions button{overflow-wrap:anywhere}
+form .device-actions{margin:10px 0 0;padding:0}
+form .device-actions button:first-child{margin-right:auto}
 header,button,.device,.device-actions{display:flex;align-items:center;gap:10px}
 header strong,.device span{flex:1;min-width:0;overflow-wrap:anywhere}
 button{border:0;color:var(--green);background:none;min-height:40px;justify-content:center;padding:8px;font-size:14px}

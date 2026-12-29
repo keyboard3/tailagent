@@ -132,12 +132,18 @@ export function createDevices({owner,host,directory=tailnetDirectory(host),send=
           try{shared=(await invoke(peer,'/shared/status')).available===true}
           catch{ /* Offline and incompatible peers have no shared capability. */ }
         }
-        return {id:peer.id,name:peer.name,os:peer.os,online:peer.online,disabled,shared,version}
+        return {id:peer.id,name:peer.name,os:peer.os,online:peer.online,disabled,shared,version,alias:await policy.alias?.(peer.id)}
       }))
       ensure(!closed&&await ctx.principal.recheck())
-      return {devices,name:local.name,autoShared:true}
+      return {devices,name:local.name,autoShared:true,alias:await policy.alias?.(local.id)}
     }
     const peer=local.peers.get(id)
+    if(path==='/devices/alias'){
+      const target=id==='local'?local.id:id
+      ensure(key(target)&&(id==='local'||(peer&&accepts(peer)&&id!==local.id)))
+      ensure(!closed&&await ctx.principal.recheck())
+      return {alias:await policy.setAlias(target,data.alias)}
+    }
     ensure(key(id)&&id!==local.id&&peer&&accepts(peer))
     if(path==='/devices/disable'){
       ensure(typeof data.disabled==='boolean'&&!changing.has(id))

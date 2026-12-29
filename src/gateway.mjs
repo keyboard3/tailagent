@@ -1,3 +1,5 @@
+import { worktreeInfo } from './worktree.mjs';
+import { hashProjectKey, sharedTitle, temporaryDirectory } from './shared-display.mjs';
 import { sharedSteps } from './shared-steps.mjs';
 import { desktopActivity } from './owner-activity.mjs';
 import { browserInventory } from './browser-tools.mjs';
@@ -27,7 +29,12 @@ const modelLimit = 100;
 const modelPageLimit = 5;
 // codex-rs/state/src/lib.rs PINNED_THREAD_SECTION_ID
 const pinnedSection = '01984de2-8f74-7c91-a3b2-5c5e937cf318';
-const sourceKinds = ['vscode', 'cli', 'exec'];
+const chatSources = ['vscode', 'cli'];
+const sourceKinds = [...chatSources, 'exec'];
+
+function hasUnread(thread, readStates) {
+  return chatSources.includes(thread.source) && readStates?.[thread.id]?.firstUnread != null;
+}
 const threadIdPattern = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const projectKeyPattern = /^[\w-]{22}$/;
 const clientIdPattern = /^[\w.-]{1,128}$/;
@@ -105,10 +112,6 @@ function sectionPinState(section) {
   return undefined;
 }
 
-function hashProjectKey(identity) {
-  return createHash('sha256').update(identity).digest('base64url').slice(0, 22);
-}
-
 export function threadSummary(thread) {
   const cwd = typeof thread.cwd === 'string' && isAbsolute(thread.cwd) ? thread.cwd : '';
   const projectIdentity = typeof thread.projectId === 'string' && thread.projectId.trim()
@@ -139,6 +142,18 @@ function desktopSummary(thread) {
     if (!Array.isArray(thread.status.activeFlags)) summary.attentionUnknown = true;
   } else if (thread.status?.type === 'idle') summary.running = false;
   else if (thread.status?.type === 'unknown') summary.attentionUnknown = true;
+  return summary;
+}
+
+// Only current-account workspace responses may derive titles from preview text.
+function sharedSummary(thread) {
+  const summary = desktopSummary(thread);
+  summary.title = sharedTitle(thread.name, thread.preview);
+  if (Number.isSafeInteger(thread.recencyAt)) summary.recencyAt = thread.recencyAt;
+  if (temporaryDirectory(thread.cwd)) {
+    summary.project = '临时会话';
+    delete summary.projectKey;
+  }
   return summary;
 }
 
@@ -415,12 +430,23 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     throw failure(502, unavailable);
   }
 
-  async function threadPage({ cursor = null, limit = listLimit, includedThreadIds, useStateDbOnly, projectId, cwd } = {},
+  let recencySupported = true;
+  async function threadPage({ cursor = null, limit = listLimit, includedThreadIds, useStateDbOnly, projectId, cwd, chatsOnly = false } = {},
     channel = transport) {
-    const response = await query('thread/list', {
-      cursor, limit, includedThreadIds, useStateDbOnly, projectId, cwd, sourceKinds, currentAccountOnly: true,
-      modelProviders: [], archived: false, sortKey: 'updated_at', sortDirection: 'desc'
-    }, channel);
+    const recent = chatsOnly && recencySupported;
+    const params = {
+      cursor, limit, includedThreadIds, useStateDbOnly, projectId, cwd, sourceKinds: chatsOnly ? chatSources : sourceKinds, currentAccountOnly: true,
+      modelProviders: [], archived: false, sortKey: recent ? 'recency_at' : 'updated_at', sortDirection: 'desc'
+    };
+    let response;
+    try {
+      response = await channel.request('thread/list', params);
+    } catch (error) {
+      // Never reuse a cursor from a different sort order.
+      if (!recent || cursor || error?.rpcCode !== -32602) throw failure(503, unavailable);
+      response = await query('thread/list', { ...params, sortKey: 'updated_at' }, channel);
+      recencySupported = false;
+    }
     return { ...checkedPage(response, cursor, limit), readStates: response.readStates };
   }
 
@@ -454,11 +480,46 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     return { projects, complete: false };
   }
 
-  async function currentScopeThread(id) {
+  async function chatList(page, unique, firstPage) {
+    // Preserve section order and keep the page's fresher read state for duplicates.
+    const pins = firstPage ? await pinnedThreads(true, undefined, chatSources).catch(() => null) : null;
+    const rows = new Map(pins?.threads.map(t => [t.id, t]));
+    for (const [id, thread] of unique) if (!rows.has(id)) rows.set(id, thread);
+    const projects = firstPage || [...rows.values()].some(t => t.projectId)
+      ? await loadProjects(modelTransport).catch(() => null) : null;
+    const unreadIds = new Set();
+    const threads = [];
+    for (const thread of rows.values()) {
+      const state = unique.has(thread.id) ? page.readStates : pins?.readStates;
+      if (hasUnread(thread, state)) unreadIds.add(thread.id);
+      const summary = sharedSummary(thread);
+      const project = projects?.projects.get(summary.projectKey);
+      if (project) summary.project = project.name.trim().slice(0, 120);
+      threads.push(summary);
+    }
+    const result = { threads, unreadIds, nextCursor: page.nextCursor };
+    if (firstPage && projects?.complete) {
+      // Legacy chats have only cwd. Never guess when two projects share a root.
+      const owners = new Map();
+      for (const [key, project] of projects.projects) {
+        for (const root of project.roots) owners.set(root, owners.has(root) ? null : key);
+      }
+      result.projects = [...projects.projects].map(([key, project]) => ({
+        key, name: project.name.trim().slice(0, 120),
+        aliases: project.roots.filter(root => owners.get(root) === key && !temporaryDirectory(root))
+          .map(root => hashProjectKey(`cwd:${root}`))
+      }));
+    }
+    return result;
+  }
+
+  async function currentScope(id) {
     // thread/read can load metadata for archived threads. Use the discovery filters for access.
-    const { data } = await threadPage({ limit: 1, includedThreadIds: [id] });
-    const matches = thread => isOrdinary(thread) && thread.id === id;
-    const direct = data.find(matches);
+    const match = page => {
+      const thread = page.data.find(t => isOrdinary(t) && t.id === id);
+      if (thread) return { thread, scope: 'current', unread: hasUnread(thread, page.readStates) };
+    };
+    const direct = match(await threadPage({ limit: 1, includedThreadIds: [id] }));
     if (direct) return direct;
     if (!windows) return false;
     // Windows builds can miss a targeted lookup. Recheck fresh discovery
@@ -467,7 +528,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     let cursor = null;
     for (let n = 0; n < 100; n++) {
       const page = await threadPage({ cursor });
-      const found = page.data.find(matches);
+      const found = match(page);
       if (found) return found;
       if (!page.nextCursor) return false;
       if (seen.has(page.nextCursor)) break;
@@ -477,16 +538,17 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     throw failure(503, unavailable);
   }
 
-  async function pinnedThreads(currentAccountOnly, id) {
+  async function pinnedThreads(currentAccountOnly, id, sources = sourceKinds) {
     const limit = id ? 1 : 100;
-    const { data, nextCursor } = checkedPage(await query('thread/list', {
-      limit, currentAccountOnly, archived: false, sourceKinds,
+    const response = await query('thread/list', {
+      limit, currentAccountOnly, archived: false, sourceKinds: sources,
       sectionId: pinnedSection, sortKey: 'section_position', useStateDbOnly: true, modelProviders: [],
       ...(id ? { includedThreadIds: [id] } : {})
-    }), null, limit);
+    });
+    const { data, nextCursor } = checkedPage(response, null, limit);
     if (id && nextCursor !== null) throw failure(502, unavailable);
-    const threads = data.filter(thread => isOrdinary(thread) && sectionPinState(thread.section) === true);
-    return { threads, nextCursor };
+    const threads = data.filter(thread => isOrdinary(thread) && sources.includes(thread.source) && sectionPinState(thread.section) === true);
+    return { threads, nextCursor, readStates: response.readStates };
   }
 
   async function authorizedPins(threads) {
@@ -498,7 +560,8 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
   }
 
   async function readScope(id, includePins = true) {
-    if (await currentScopeThread(id)) return { scope: 'current' };
+    const current = await currentScope(id);
+    if (current) return current;
     if (includePins && allowedPins) {
       const { threads } = await pinnedThreads(false, id);
       const authorized = await authorizedPins(threads.filter(thread => thread.id === id));
@@ -650,13 +713,18 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     if (pageCache?.key !== key) pageCache = { key, entries: new Map() };
     const { entries } = pageCache;
     const pending = threads.map(thread => {
+      // Without a list timestamp, recheck Desktop read state on every request.
       const cacheable = thread.updatedAt > 0 && !thread.running;
       const cached = cacheable && entries.get(thread.id);
       if (cached && cached.updatedAt === thread.updatedAt && cached.until > Date.now()) return cached.result;
       const entry = { updatedAt: thread.updatedAt, until: Infinity };
       const slot = lane++ % pageReads.length;
       entry.result = pageReads[slot].then(async () => {
-        await readScope(thread.id, false);
+        // A missing local receipt alone does not imply a new reply.
+        if (!(await readScope(thread.id, false)).unread) {
+          entry.until = 0;
+          return;
+        }
         const reply = await readReply(thread.id, 0, undefined, true);
         entry.until = Date.now() + 15000;
         return reply && { thread, ...reply };
@@ -950,6 +1018,10 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       turns.unshift(view);
     }
     const page = { turns, nextCursor, writable: !reason, reason, settings };
+    if (currentOnly && !cursor && scope === 'current') {
+      const worktree = await worktreeInfo(thread?.cwd);
+      if (worktree) page.worktree = worktree;
+    }
     if (shared) page.shared = { turnId: shared.turnId, active: shared.active };
     if (controls && !cursor && scope === 'current' && data[0]) {
       const latest = data[0];
@@ -1053,8 +1125,9 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
         return browserInventory(page);
       },
       async resolveThread(id) {
-        const thread = await currentScopeThread(threadId(id));
-        return thread && thread.attachedToThreadId == null ? desktopSummary(thread) : null;
+        const current = await currentScope(threadId(id));
+        const thread = current?.thread;
+        return thread && thread.attachedToThreadId == null ? sharedSummary(thread) : null;
       },
       replies: sharedReplies,
       pageReplies,
@@ -1065,7 +1138,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       options: controls.options,
       async create(data, verify) {
         const thread = await controls.create(data, verify);
-        return { thread: threadSummary(thread) };
+        return { thread: sharedSummary({ ...thread, preview: thread.preview || data.text }) };
       },
       action: sharedAction
     },
@@ -1123,10 +1196,13 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
         ...(sharedRoot && threads.length ? { sharedRoot: true } : {})
       };
     },
-    async list(cursor, { stateOnly = false } = {}) {
+    async list(cursor, { stateOnly = false, chatsOnly = false } = {}) {
       // A state-file wake must not trigger a rollout scan that can update the same index.
-      const page = await threadPage({ cursor: inputCursor(cursor), useStateDbOnly: stateOnly || undefined });
-      const unique = new Map(page.data.filter(isOrdinary).map(thread => [thread.id, thread]));
+      // Filter before pagination so a page of background executions cannot hide older chats.
+      const sources = chatsOnly ? chatSources : sourceKinds;
+      const page = await threadPage({ cursor: inputCursor(cursor), useStateDbOnly: stateOnly || undefined, chatsOnly });
+      const unique = new Map(page.data.filter(t => isOrdinary(t) && sources.includes(t.source)).map(t => [t.id, t]));
+      if (chatsOnly) return chatList(page, unique, !cursor);
       const result = { threads: [...unique.values()].map(desktopSummary), nextCursor: page.nextCursor };
       if (cursor) return result;
       try {

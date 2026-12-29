@@ -6,7 +6,7 @@ import { chromium, devices } from 'playwright'
 import { createWebAssets } from '../src/web-assets.mjs'
 
 const origin = 'https://relay.example.ts.net:10443'
-const dist = process.env.MOBIDESK_SMOKE_DIST || fileURLToPath(new URL('../dist/', import.meta.url))
+const dist = process.env.TAILAGENT_SMOKE_DIST || fileURLToPath(new URL('../dist/', import.meta.url))
 const asset = createWebAssets({ dist, windows: true })
 const browser = await chromium.launch({ channel: 'msedge' })
 const button = (page, name) => page.getByRole('button', { name, exact: true })

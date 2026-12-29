@@ -102,7 +102,7 @@ async function scene(browser, entry) {
   }
   if (delegated) {
     await page.addInitScript(device => {
-      sessionStorage.setItem('mobidesk:current-device', JSON.stringify(device))
+      sessionStorage.setItem('tailagent:current-device', JSON.stringify(device))
     }, peer)
   }
   let fail = false
@@ -272,7 +272,7 @@ async function scene(browser, entry) {
   try {
     await page.goto(origin)
     if (entry === 'bookmark') {
-      const key = ['mobidesk', 'phone', status.host, status.scope, 'reading', thread.id].join(':')
+      const key = ['tailagent', 'phone', status.host, status.scope, 'reading', thread.id].join(':')
       const mark = {item: fixture.turns[0].items[1].id, dy: -12}
       await page.evaluate(([key, mark]) => localStorage.setItem(key, JSON.stringify(mark)), [key, mark])
     }

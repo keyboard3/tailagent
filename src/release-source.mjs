@@ -10,13 +10,13 @@ const execute = promisify(execFile)
 const remote = 'https://github.com/keyboard3/tailagent.git'
 const branch = 'refs/heads/main'
 const fetchedBranch = 'refs/heads/release-main'
-const revisionFile = '.mobidesk-revision'
+const revisionFile = '.tailagent-revision'
 const smokeTests = ['test/owner-devices.test.mjs', 'test/supervisor.test.mjs', 'test/maintenance.test.mjs']
 const requiredFiles = [
   'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.mjs', 'web/index.html',
   'src/main.mjs', 'src/web-child.mjs', 'src/supervisor.mjs', 'src/install-root.mjs', 'src/maintenance.mjs', ...smokeTests
 ]
-const reservedRootEntries = new Set(['.mobidesk-releases', revisionFile, '.local', 'dist', 'node_modules'])
+const reservedRootEntries = new Set(['.tailagent-releases', '.mobidesk-releases', '.mobidesk-revision', revisionFile, '.local', 'dist', 'node_modules'])
 const dependencyFields = [
   'dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta',
   'overrides', 'workspaces', 'bundleDependencies', 'bundledDependencies'
@@ -162,7 +162,7 @@ async function validateAssets(directory, preserveCompanion = false) {
 }
 
 async function validateSources(directory) {
-  for (const name of ['.local', '.mobidesk-releases', 'node_modules']) {
+  for (const name of ['.local', '.tailagent-releases', '.mobidesk-releases', 'node_modules']) {
     if (await fileStat(join(directory, name))) throw new ReleaseError(messages.files)
   }
   await validateFiles(directory)
@@ -213,7 +213,7 @@ export function createReleaseSource({root, run = execute, env = process.env}) {
       return loopbackProxy(removeLineEnding(stdout))
     } catch (error) {
       if (error.code !== 1) throw error
-      return loopbackProxy(env.MOBIDESK_GIT_PROXY)
+      return loopbackProxy(env.TAILAGENT_GIT_PROXY ?? env.MOBIDESK_GIT_PROXY)
     }
   }
 
@@ -240,7 +240,7 @@ export function createReleaseSource({root, run = execute, env = process.env}) {
     let directory
     try {
       const proxy = await configuredProxy()
-      directory = await mkdtemp(join(tmpdir(), 'mobidesk-release-check-'))
+      directory = await mkdtemp(join(tmpdir(), 'tailagent-release-check-'))
       const work = join(directory, 'query')
       await mkdir(work)
       const git = await isolatedGit(directory, proxy)
@@ -261,7 +261,7 @@ export function createReleaseSource({root, run = execute, env = process.env}) {
     let staging
     try {
       const rootPath = await realpath(installation)
-      const releases = join(rootPath, '.mobidesk-releases')
+      const releases = join(rootPath, '.tailagent-releases')
       await mkdir(releases, {recursive: true})
       if (!(await fileStat(releases))?.isDirectory()) throw new ReleaseError(messages.install)
       if (await fileStat(join(releases, 'node_modules'))) throw new ReleaseError(messages.install)

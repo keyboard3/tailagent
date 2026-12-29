@@ -299,7 +299,10 @@
 .phone-answer-option input { appearance: none; border: 1px solid var(--phone-muted); border-radius: 50%; margin: 3px 0; }
 .phone-answer-option input:checked { background: var(--green); border-color: var(--green); box-shadow: inset 0 0 0 3px var(--base); }
 @media (max-width: 700px) {
-  .phone-mobile-thread { position: relative; grid-template-rows: minmax(0, 1fr); }
+  .phone-mobile-thread {
+    position: fixed; inset-inline: 0; top: var(--phone-top, 0px);
+    grid-template-rows: minmax(0, 1fr);
+  }
   .phone-mobile-thread .phone-main { grid-area: 1 / 1; grid-template-rows: minmax(0, 1fr); }
   .phone-mobile-thread .phone-top, .phone-mobile-thread .phone-composer-region {
     position: absolute; inset-inline: 0; transition: opacity 140ms ease, transform 180ms ease;
@@ -535,3 +538,34 @@
   .shared-actions { margin-left: -14px; }
   .shared-actions summary { width: 44px; height: 44px; }
 }
+
+.phone-switches { container-type: inline-size; position: relative; display: flex; gap: 8px; margin: 4px 0 5px; }
+.phone-switches + .phone-new-action { margin: 0; padding-inline: 9px; min-height: 48px; }
+.phone-navigation-top:has(.phone-switches) { border-bottom: 1px solid var(--line); margin-inline: 12px; padding-inline: 0; }
+.phone-navigation-top:has(.phone-switches):not(:has(.phone-previous)) { padding-bottom: 3px; }
+
+@container (max-width: 245px) {
+  .phone-switches .device-list .device-trigger,
+  .phone-switches .platform-menu.compact .platform-current { gap: 4px; padding-inline: 6px; font-size: 13px; }
+}
+@container (max-width: 276px) {
+  .phone-switches .device-trigger svg:first-child { display: none; }
+}
+.phone-folder-thread.device-thread time { max-width: 48%; overflow-wrap: anywhere; }
+
+.tree-trigger {
+  display: flex; align-items: center; gap: 5px; flex: none; max-width: min(24vw, 280px);
+  color: inherit; font-size: 13px; background: transparent; border: 0; border-radius: 8px; padding: 7px;
+}
+.tree-trigger:hover { background: var(--line); }
+.tree-trigger svg { flex: none; }
+.tree-trigger span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#thread-worktree {
+  position: fixed; inset: calc(54px + env(safe-area-inset-top)) 12px auto auto; margin: 0;
+  width: min(270px, 85vw); padding: 16px; color: inherit; background: var(--base);
+  border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 6px 24px #0002;
+  overflow-wrap: anywhere; font-size: 14px;
+}
+#thread-worktree small { display: block; opacity: .65; margin-bottom: 4px; }
+#thread-worktree small + small { margin-top: 14px; }
+@media (max-width: 760px) { .tree-trigger span { display: none; } }

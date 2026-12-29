@@ -151,7 +151,7 @@ const info = computed(()=>{
               @click="browse(mode,[...trail,dir])">
               <Folder :size="18"/><span dir="auto">{{ dir.name }}</span><ChevronRight :size="16"/>
             </button>
-            <p v-if="!folders.length">{{ here?'没有更多子目录':'没有可浏览的开发目录，请在电脑上配置 MOBIDESK_PROJECT_ROOTS。' }}</p>
+            <p v-if="!folders.length">{{ here?'没有更多子目录':'没有可浏览的开发目录，请在电脑上配置 TAILAGENT_PROJECT_ROOTS。' }}</p>
             <p v-if="limited">目录较多，仅显示部分结果。</p>
           </template>
           <template v-else>

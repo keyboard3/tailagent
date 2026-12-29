@@ -4,7 +4,9 @@ $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $node=(Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
-$name='MobiDesk Relay - '+$identity.User.Value
+$name='TailAgent - '+$identity.User.Value
+$legacy='MobiDesk Relay - '+$identity.User.Value
+if(Get-ScheduledTask -TaskPath '\' -TaskName $legacy -ErrorAction SilentlyContinue){throw 'Existing legacy task. Migrate it before registering TailAgent.'}
 foreach($file in "$root\scripts\supervisor.mjs","$root\src\main.mjs","$root\dist\index.html","$root\node_modules\vue\package.json"){
   if(!(Test-Path -LiteralPath $file -PathType Leaf)){throw "Incomplete installation: $file"}
 }

@@ -19,7 +19,7 @@ const document=new File(['内容'],'说明.txt')
 
 async function fixture(t,makeSession=createOwnerSession){
   // Windows upload storage requires a private user directory, even in a clean checkout.
-  const cwd=await mkdtemp(join(process.platform==='win32'?homedir():tmpdir(),'mobidesk-owner-files-'))
+  const cwd=await mkdtemp(join(process.platform==='win32'?homedir():tmpdir(),'tailagent-owner-files-'))
   t.after(()=>rm(cwd,{recursive:true,force:true}))
   const root=join(cwd,'uploads'),store=createUploadStore({root})
   const id=randomUUID(),head=randomUUID(),turnId=randomUUID()
@@ -260,7 +260,7 @@ test('owner mode rechecks remote principal after saving and rejects a stale gene
 test('owner upload previews are bound to a visible user message, session, account and thread',async t=>{
   // Preview validation uses the installation's default upload root. Never write to a live checkout.
   const base=await realpath(process.platform==='win32'?homedir():tmpdir())
-  const root=await mkdtemp(join(base,'mobidesk-upload-preview-'))
+  const root=await mkdtemp(join(base,'tailagent-upload-preview-'))
   let upload
   t.after(async()=>{
     try{await upload?.discard()}

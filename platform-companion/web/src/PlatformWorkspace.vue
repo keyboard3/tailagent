@@ -23,7 +23,7 @@ const props = defineProps<{name:External;scope:string;remote?:boolean;api:(path:
 const emit = defineEmits<{ home: [] }>()
 const base = '/platforms/' + props.name
 let requested = activate(props.name, props.scope)
-const prefix = 'mobidesk:external:' + props.scope + ':' + props.name + ':'
+const prefix = 'tailagent:external:' + props.scope + ':' + props.name + ':'
 const drawer = ref(true)
 const list = ref<Row[]>([])
 const more = ref(false)
@@ -591,7 +591,7 @@ async function disconnect(){
     clearCurrent()
     capabilities.value=undefined
     list.value=[];epoch.value='';error.value='';syncing.value='';stopped.value=true
-    localSet('mobidesk:active:'+props.scope,'codex')
+    localSet('tailagent:active:'+props.scope,'codex')
   }catch(e){if(!gone)showError(e)}
   finally{acting.value=false;schedule()}
 }

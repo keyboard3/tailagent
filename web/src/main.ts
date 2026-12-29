@@ -1,3 +1,4 @@
+import './migrateStorage'
 import { createApp } from 'vue'
 import DevicePortal from './DevicePortal.vue'
 import ConnectionStatus from './ConnectionStatus.vue'

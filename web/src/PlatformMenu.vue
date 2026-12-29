@@ -7,7 +7,7 @@ import SystemUpdates from './SystemUpdates.vue'
 const devices=inject(deviceKey)
 const windows=document.documentElement.hasAttribute('data-windows')
 
-defineProps<{ disabled?: boolean }>()
+defineProps<{ disabled?: boolean; compact?: boolean }>()
 const hub = inject(platformKey)
 const open = ref(false)
 const root = ref<HTMLElement>()
@@ -29,22 +29,28 @@ function choose(name: Platform) {
 function outside(event: Event) {
   if (!root.value?.contains(event.target as Node)) open.value = false
 }
-onMounted(() => document.addEventListener('pointerdown', outside))
-onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
+onMounted(() => {
+  document.addEventListener('pointerdown', outside)
+  document.addEventListener('focusin', outside)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', outside)
+  document.removeEventListener('focusin', outside)
+})
 </script>
 
 <template>
-  <div v-if="hub" ref="root" class="platform-menu" @keydown.esc.stop="open = false">
+  <div v-if="hub" ref="root" class="platform-menu" :class="{compact}" @keydown.esc.stop="open = false; platformButton?.focus()">
     <button ref="platformButton" type="button" class="platform-current" :aria-expanded="open" :disabled="disabled"
       aria-label="切换平台" @click="open = !open">
-      <Layers :size="16" /><strong>{{ devices?.current.value ? devices.current.value.os+' · ' : '' }}{{ names[hub.current.value] }}</strong>
+      <Layers :size="16" /><strong>{{ !compact && devices?.current.value ? devices.current.value.os+' · ' : '' }}{{ names[hub.current.value] }}</strong>
       <ChevronDown :size="15" :class="{ turned: open }" />
     </button>
     <div v-if="open" class="platform-choices" role="group" aria-label="本机平台">
       <button v-if="localEntry" type="button" class="device-link" @click="openConnection"><QrCode :size="16" />连接手机</button>
-      <button v-if="devices?.autoShared.value&&devices.current.value" type="button" class="device-link" @click="open=false;devices.select()">返回本机</button>
+      <button v-if="!compact&&devices?.autoShared.value&&devices.current.value" type="button" class="device-link" @click="open=false;devices.select()">返回本机</button>
       <p v-if="devices&&windows&&!devices.autoShared.value&&devices.restricted.value&&!devices.current.value">请在原接管浏览器中管理设备。</p>
-      <button v-else-if="devices" type="button" class="device-link" @click="open=false;devices.open()"><Laptop :size="16"/>设备管理</button>
+      <button v-else-if="devices && !compact" type="button" class="device-link" @click="open=false;devices.open()"><Laptop :size="16"/>设备管理</button>
       <button v-for="name of (['codex', ...hub.installed.value] as Platform[])" :key="name"
         type="button" :aria-pressed="hub.current.value === name" @click="choose(name)">
         {{ names[name] }} <Check v-if="hub.current.value === name" :size="15" />
@@ -78,4 +84,10 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
 .platform-choices .rescan { color: var(--green); font-size: 12px; }
 .platform-choices .updates-link { border-top: 1px solid var(--line); border-radius: 0 0 10px 10px; }
 .platform-choices .updates-link:hover { background: var(--control-hover); }
+.platform-menu.compact { position: static; margin: 0; min-width: 0; flex: 1; z-index: auto; }
+.compact .platform-current { gap: 7px; padding-inline: 10px; }
+.compact .platform-current strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.compact .platform-current svg { flex: none; }
+.compact .platform-current[aria-expanded=true] { border-color: var(--muted); }
+.compact .platform-choices { z-index: 5; top: calc(100% + 7px); }
 </style>
