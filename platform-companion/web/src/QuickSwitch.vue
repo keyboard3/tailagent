@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { platformKey, type Platform } from './platform'
-import { recent, visit } from './recent'
+import { recent, visit, visitSource } from './recent'
+import QuickSwipe from '../../../web/src/QuickSwipe.vue'
+import { protectedRow, useQuickDismissals, type QuickState } from '../../../web/src/quickDismiss'
 import { CornerUpLeft, MessagesSquare, X } from 'lucide-vue-next'
 
 type Row = { id: string; title: string; project: string; updatedAt?: number; pinned?: boolean; running?: boolean; sharedPin?: boolean }
@@ -18,8 +20,14 @@ const above = ref(true)
 const hub = inject(platformKey)
 const platform = hub?.current.value || 'codex'
 const labels = { codex: 'Codex', hermes: 'Hermes', deepseek: 'DeepSeek' }
-type Choice = Row & { last: boolean; platform: Platform }
-const choices = ref<Choice[]>([])
+type Choice = Row & QuickState & { last: boolean; platform: Platform; session?: string }
+const candidates = computed(() => opened.value ? shortlist() : [])
+const { dismiss, visible } = useQuickDismissals(candidates, row =>
+  JSON.stringify([visitSource(row.platform), row.platform, row.session || row.id]))
+const choices = computed(() => {
+  const rows = candidates.value.filter(visible)
+  return [...rows.filter(protectedRow), ...rows.filter(row => !protectedRow(row)).slice(0, 4)]
+})
 watch(() => props.ready && props.items.find(row => !row.sharedPin && row.id === props.current),
   (row, old) => { if (row && row.id !== (old && old.id)) visit(platform, row.id, row.title || '未命名会话') }, { immediate: true })
 const age = 7 * 24 * 3600_000
@@ -49,8 +57,9 @@ function shortlist() {
   for (const row of props.items) {
     if (row.id && row.id !== props.current && !row.sharedPin && !available.has(row.id)) available.set(row.id, row)
   }
+  const history = read()
   const counts = new Map<string, number>()
-  for (const visit of read()) {
+  for (const visit of history) {
     if (available.has(visit.id)) counts.set(visit.id, (counts.get(visit.id) || 0) + 1)
   }
   const last = props.previous && available.has(props.previous) ? props.previous : counts.keys().next().value
@@ -63,15 +72,16 @@ function shortlist() {
     if (v.platform === platform) {
       const id = v.id
       if (id && available.has(id)) {
-        merged.push({ ...available.get(id)!, platform, last: !merged.length })
+        merged.push({ ...available.get(id)!, platform, visitedAt: v.at, last: !merged.length })
         ids.delete(id)
       }
     } else if (hub && (v.platform === 'codex' || hub.installed.value.includes(v.platform))) {
-      merged.push({ id: v.alias, title: v.title, project: '', platform: v.platform, last: !merged.length })
+      merged.push({ id: v.alias, session: v.id, title: v.title, project: '', platform: v.platform, visitedAt: v.at, last: !merged.length })
     }
   }
-  for (const id of ids) merged.push({ ...available.get(id)!, platform, last: !merged.length && id === last })
-  return merged.slice(0,4)
+  for (const id of ids) merged.push({ ...available.get(id)!, platform,
+    visitedAt: history.find(row => row.id === id)?.at, last: !merged.length && id === last })
+  return merged
 }
 function position() {
   const el = dialog.value, button = trigger.value
@@ -98,7 +108,6 @@ function listeners(add: boolean) {
 }
 async function show() {
   if (props.disabled || opened.value) return
-  choices.value = shortlist()
   opened.value = true
   await nextTick()
   if (!opened.value || !dialog.value) return
@@ -128,6 +137,7 @@ function pick({id, platform: dest}: Choice) {
   if (id !== props.current && props.items.some(row => row.id === id && !row.sharedPin)) emit('select', id)
 }
 watch(() => props.current, close)
+watch(choices, () => { if (opened.value) void nextTick(position) })
 watch(() => props.disabled, disabled => { if (disabled) close() })
 onBeforeUnmount(close)
 </script>
@@ -141,12 +151,15 @@ onBeforeUnmount(close)
     <dialog ref="dialog" class="quick-panel" aria-label="常用会话" @click.self="outside" @cancel.prevent="close">
       <header>最近会话<button type="button" aria-label="关闭常用会话" @click="close"><X :size="16" /></button></header>
       <div v-if="!choices.length" class="quick-empty">暂无其他会话</div>
-      <button v-for="row in (above ? [...choices].reverse() : choices)" :key="row.platform + row.id" type="button"
-        class="quick-row" :data-first="row.id === choices[0]?.id" :class="{ previous: row.last }" @click="pick(row)">
-        <CornerUpLeft v-if="row.last" :size="13" aria-label="上次" />
-        <span class="quick-name">{{ row.title || '未命名会话' }}</span>
-        <span class="quick-tag" :class="row.platform">{{ labels[row.platform] }}</span>
-      </button>
+      <QuickSwipe v-for="row in (above ? [...choices].reverse() : choices)" :key="row.platform + row.id"
+        :title="row.title" :enabled="!protectedRow(row)" @dismiss="dismiss(row)">
+        <button type="button" class="quick-row" :data-first="row === choices[0]"
+          :class="{ previous: row.last }" @click="pick(row)">
+          <CornerUpLeft v-if="row.last" :size="13" aria-label="上次" />
+          <span class="quick-name">{{ row.title || '未命名会话' }}</span>
+          <span class="quick-tag" :class="row.platform">{{ labels[row.platform] }}</span>
+        </button>
+      </QuickSwipe>
     </dialog>
   </Teleport>
 </template>

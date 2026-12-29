@@ -1,4 +1,6 @@
+import { codeBlocks } from '../../../web/src/codeBlocks'
 import MarkdownIt from 'markdown-it'
+import { buttonsFor, suggestionButtons, type Suggestion } from '../../../web/src/markdownSuggestions'
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true })
 type Token = ReturnType<typeof markdown.parse>[number]
@@ -77,21 +79,22 @@ function diagramKey(index: number, token: Token) {
   return `${index}:${token.content}`
 }
 
+markdown.use(codeBlocks)
+markdown.use(suggestionButtons)
 const originalFenceRenderer = markdown.renderer.rules.fence!
 markdown.renderer.rules.fence = (tokens, index, options, env, renderer) => {
   const token = tokens[index]
   if (token.meta?.diff) return '<div data-diff-block="' + index + '"></div>\n'
   const diagrams = env?.diagrams as ReadonlyMap<string, DiagramResult> | undefined
-  if (!token.meta?.diagram || !diagrams) {
-    return originalFenceRenderer(tokens, index, options, env, renderer)
-  }
+  const source = originalFenceRenderer(tokens, index, options, env, renderer)
+  if (!token.meta?.diagram || !diagrams) return source
   const result = diagrams.get(diagramKey(index, token))
   const preview = result && 'svg' in result
     ? `<button type="button" class="mermaid-preview" aria-haspopup="dialog" aria-label="放大查看 Mermaid 图">${result.svg}</button>`
     : result
       ? `<p class="mermaid-error" role="status">${escape(result.error)}</p>`
       : '<p class="mermaid-loading" role="status">正在绘制 Mermaid 图…</p>'
-  return `<div class="mermaid-diagram">${preview}<details class="mermaid-source"${result && 'error' in result ? ' open' : ''}><summary>查看 Mermaid 源码</summary><pre><code class="language-mermaid">${escape(token.content)}</code></pre></details></div>\n`
+  return `<div class="mermaid-diagram">${preview}<details class="mermaid-source"${result && 'error' in result ? ' open' : ''}><summary>查看 Mermaid 源码</summary>${source}</details></div>\n`
 }
 
 export function parseMessage(text: string, compact = false) {
@@ -107,6 +110,6 @@ export function parseMessage(text: string, compact = false) {
   return { tokens, diagrams }
 }
 
-export function renderMessage(tokens: Token[], diagrams: ReadonlyMap<string, DiagramResult>) {
-  return markdown.renderer.render(tokens, markdown.options, { diagrams })
+export function renderMessage(tokens: Token[], diagrams: ReadonlyMap<string, DiagramResult>, actions?: Suggestion[]) {
+  return markdown.renderer.render(tokens, markdown.options, { diagrams, buttons: buttonsFor(markdown, tokens, actions) })
 }

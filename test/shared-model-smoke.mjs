@@ -12,7 +12,7 @@ const origin = 'https://relay.invalid'
 const session = {host:windows?'Windows':'Mac',available:true,scope:'a'.repeat(43),generation:'b'.repeat(43)}
 const id = randomUUID(), turnId = randomUUID()
 const thread = '/threads/'+id
-const other = randomUUID(), missing = randomUUID()
+const other = randomUUID(), missing = randomUUID(), old = randomUUID()
 const models = ['first','second'].map(id=>({id,displayName:id,efforts:['low','high']}))
 const errors = [], writes = []
 let running = true
@@ -52,15 +52,17 @@ try {
         return await route.fulfill({json:{state:'accepted'}})
       }
       if(target==='/threads/'+missing+'/summary')return route.fulfill({json:{thread:null}})
+      if(target==='/threads/'+old+'/summary')return route.fulfill({json:{thread:{id:old,title:'旧链接会话',
+        createdAt:1,updatedAt:10,pinned:false,canPin:false,project:''}}})
       if(target==='/threads/'+other+'/summary')return route.fulfill({json:{thread:{id:other,title:'目标会话',
         createdAt:Math.floor(Date.now()/1000),updatedAt:10,pinned:false,canPin:false,project:''}}})
-      if(target==='/threads/'+other)return route.fulfill({json:{activeId:null,requests:[],settings,
+      if(target==='/threads/'+other||target==='/threads/'+old)return route.fulfill({json:{activeId:null,requests:[],settings,
         turns:[{id:randomUUID(),status:'completed',items:[{id:'back',kind:'answer',text:'[回到任务](https://chatgpt.com/c/'+id+')'}]}]}})
       const json = target===thread ? {
         activeId:running?turnId:null,requests:[],settings:running&&!windows?{...settings,version:undefined}:settings,
         turns:[{id:turnId,status:running?'inProgress':'completed',finalId:'answer',
           items:[{id:'question',kind:'user',text:'当前任务'},{id:'links',kind:'answer',
-            text:`[站内会话](https://chatgpt.com/c/${other}) [网页会话](https://chatgpt.com/c/${missing}) [扩展消息安全治理新会话](codex://threads/${other})。 codex://threads/${id} [无效](codex://threads/invalid)`},
+            text:`[早期会话](https://chatgpt.com/c/${old}) [站内会话](https://chatgpt.com/c/${other}) [网页会话](https://chatgpt.com/c/${missing}) [扩展消息安全治理新会话](codex://threads/${other})。 codex://threads/${id} [无效](codex://threads/invalid)`},
             ...(!running?[{id:'answer',kind:'answer',text:'本轮结束'}]:[])]}]
       } : {'/threads':{threads:[{id,title:'模型测试',updatedAt:Date.now()/1000,pinned:true}]},
         '/models':{models},'/account':{limits:[]},'/projects':{projects:[]}}[target]
@@ -85,6 +87,24 @@ try {
   const pins = page.locator('[data-group="已置顶"] [data-thread-id]')
   assert.deepEqual(await pins.evaluateAll(rows=>rows.map(row=>row.dataset.threadId)),[other,id])
   await page.getByRole('link',{name:'站内会话'}).click()
+  await page.getByRole('link',{name:'回到任务'}).click()
+  await page.getByRole('link',{name:'早期会话'}).click()
+  const current = page.locator('.current-thread')
+  const oldPin = pins.filter({hasText:'旧链接会话'})
+  await page.locator('.phone-header .phone-menu').click()
+  await current.getByRole('button',{name:'置顶当前会话：旧链接会话'}).click()
+  await oldPin.waitFor()
+  await current.locator('[aria-current]').click()
+  await page.getByRole('link',{name:'回到任务'}).click()
+  await page.reload()
+  await page.getByText('当前任务',{exact:true}).waitFor()
+  await page.locator('.phone-header .phone-menu').click()
+  await oldPin.locator('.phone-thread').click()
+  await page.locator('.phone-header .phone-menu').click()
+  await current.getByRole('button',{name:'取消置顶当前会话：旧链接会话'}).click()
+  await oldPin.waitFor({state:'detached'})
+  await current.getByRole('button',{name:'置顶当前会话：旧链接会话'}).waitFor()
+  await current.locator('[aria-current]').click()
   await page.getByRole('link',{name:'回到任务'}).click()
   await page.getByText('当前任务',{exact:true}).waitFor()
   assert.equal(await draft.inputValue(),'下一轮草稿')

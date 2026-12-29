@@ -1,8 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Menu, ArrowUp, ArrowDown, Square, SquarePen, RefreshCw, ChevronLeft, ChevronDown, X, LoaderCircle, Unplug, Folder, CircleUserRound, Box } from 'lucide-vue-next'
+import { Menu, ArrowDown, SquarePen, RefreshCw, ChevronLeft, X, LoaderCircle, Unplug, Folder, CircleUserRound } from 'lucide-vue-next'
+import WorkspaceHeading from '../../../web/src/WorkspaceHeading.vue'
+import PlatformThreadList from '../../../web/src/PlatformThreadList.vue'
+import CurrentThread from '../../../web/src/CurrentThread.vue'
+import PinButton from '../../../web/src/PinButton.vue'
+import { usePlatformPins } from '../../../web/src/platformPins'
+import PlatformComposerTools from '../../../web/src/PlatformComposerTools.vue'
 import PlatformMenu from './PlatformMenu.vue'
 import OwnerAttachments from './OwnerAttachments.vue'
+import AnswerActions from '../../../web/src/AnswerActions.vue'
 import PlatformSentDiff from '../../../web/src/PlatformSentDiff.vue'
 import { useSentDiffs } from '../../../web/src/useSentDiffs'
 import { useOwnerAttachments } from './useOwnerAttachments'
@@ -11,6 +18,9 @@ import QuickSwitch from './QuickSwitch.vue'
 import { activate } from './recent'
 import { type External, names, localGet, localSet } from './platform'
 import MessageBody from './MessageBody.vue'
+import { parseMessage } from './markdown'
+import { platformSuggestion } from '../../../web/src/platformSuggestion'
+import PlatformSteps from '../../../web/src/PlatformSteps.vue'
 import HermesReport, { hermesNotice } from '../../../web/src/HermesReport.vue'
 import { useImmersiveConversation } from './immersive'
 import PlatformPanels, { type Capabilities, type SessionInfo, type ProjectRequest } from '../../../web/src/PlatformPanels.vue'
@@ -40,11 +50,6 @@ const current = ref<Detail>()
 const model = computed(()=>[current.value?.info?.model,current.value?.info?.provider]
   .filter(value=>typeof value==='string'&&value.trim()).join(' · '))
 const runningCount = computed(()=>list.value.filter(r=>r.running).length)
-const dates = new Intl.DateTimeFormat('zh-CN', {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
-function localDate(seconds?:number){
-  const date = new Date((seconds ?? 0)*1000)
-  return seconds && Number.isFinite(date.getTime()) ? dates.format(date) : ''
-}
 const collapsed = ref(new Set<string>())
 const expanded = ref(new Set<string>())
 function toggle(keys:Set<string>,key:string){
@@ -60,7 +65,16 @@ function byActivity<T>(items:T[],time:(item:T)=>number|undefined){
 function priority(row:Row){
   return row.running ? 3 : row.unreadReply ? 2 : row.pinned ? 1 : 0
 }
-const orderedRows = computed(()=>[...list.value].sort((a,b)=>priority(b)-priority(a)))
+const { withPin, setPin, pinError } = usePlatformPins()
+const orderedRows = computed(()=>list.value.map(row=>withPin(props.scope,props.name,row))
+  .sort((a,b)=>priority(b)-priority(a)))
+const currentPin = computed(()=>{
+  const view = current.value
+  if(!view)return
+  const {id,title,project,updatedAt,pinned} = orderedRows.value.find(row=>row.id===view.id)
+    ?? withPin(props.scope,props.name,view)
+  return {id,title,project,updatedAt:updatedAt??0,pinned,canPin:true}
+})
 const groups = computed(()=>{
   const rows = orderedRows.value
   const top = {key:'',label:'',suffix:'',rows,hidden:0}
@@ -68,7 +82,7 @@ const groups = computed(()=>{
   top.rows=rows.filter(row=>priority(row)>0)
   const projects = new Map<string,Row[]>()
   for(const row of rows){
-    if(priority(row)>0)continue
+    if(priority(row)>0&&!row.pinned)continue
     const key = row.projectKey || 'project:'+row.project
     if(!projects.has(key))projects.set(key,[])
     projects.get(key)!.push(row)
@@ -116,6 +130,8 @@ const transcript = computed(()=>{
 const connecting = ref(false)
 const acting = ref(false)
 const sending = ref(false)
+const quickReply = ref<string>()
+const sendingText = computed(()=>quickReply.value ?? draft.value)
 const sendKeys = composerKeys()
 let reading: Promise<unknown> | undefined
 async function read(path:string,body?:Record<string,unknown>){
@@ -175,6 +191,10 @@ const chrome = useImmersiveConversation({active:computed(()=>small.value && !dra
 const { immersive } = chrome
 const reconnecting = ref(false)
 const unavailable = computed(()=>acting.value || connecting.value || reconnecting.value || history.value.loading || !epoch.value)
+const suggestion = computed(()=>{
+  if(unavailable.value||error.value||syncing.value||pendingCheck.value||pendingStop.value)return
+  return platformSuggestion(current.value,transcript.value.at(-1),parseMessage)
+})
 let gone = false, serial = 0, timer = 0, frame = 0
 let nextList = 0, nextRead = 0, failures = 0, forceRefresh = false
 const height = ref<number>()
@@ -535,12 +555,19 @@ async function connect(next=false,quiet=false,initial=false){
   }
   if(restoreId&&!gone)await enter(restoreId,keepDrawer)
 }
-async function act(action:'send'|'cancel'){
+function agree(message:Message,text:string){
+  const choice=suggestion.value
+  if(choice?.message!==message||!choice.actions.some(a=>a.text===text))return
+  void act('send',text)
+}
+async function act(action:'send'|'cancel',reply?:string){
   const view=current.value
   if(!view||view.channel||unavailable.value||error.value||syncing.value||pendingCheck.value)return
-  if(action==='send'&&(!canSend.value||view.running||view.stop==='unknown'))return
+  const fromDraft=action==='send'&&reply===undefined
+  if(action==='send'&&(view.running||view.stop==='unknown'||(fromDraft&&!canSend.value)))return
   if(action==='cancel'&&(!view.running||!view.runId||pendingStop.value))return
   acting.value=true
+  quickReply.value=reply
   sending.value=action==='send'
   const connection=epoch.value
   try{
@@ -549,15 +576,15 @@ async function act(action:'send'|'cancel'){
     const target=current.value
     if(reconnecting.value||syncing.value||forceRefresh||pendingCheck.value||connection!==epoch.value||
        target?.id!==view.id||target.running!==view.running||target.runId!==view.runId||
-       (action==='send'&&(!canSend.value||target.stop==='unknown'))){
+       (reply!==undefined&&target!==view)||(fromDraft&&!canSend.value)||(action==='send'&&target.stop==='unknown')){
       forceRefresh=true
       if(!pendingCheck.value)syncing.value='已暂停本次操作，正在核对会话。'
       return
     }
     if(sending.value)void nextTick(follow)
     else pendingStop.value=view.runId!
-    const submitted=action==='send'&&canAttach.value?files.value:[]
-    const text=draft.value
+    const submitted=fromDraft&&canAttach.value?files.value:[]
+    const text=sendingText.value
     const result=await props.api(base+'/'+view.id,{epoch:connection,action,revision:target.revision,
       runId:view.runId,text:action==='send'?text:undefined,
       ...(submitted.length?{files:submitted}:{})})
@@ -570,9 +597,11 @@ async function act(action:'send'|'cancel'){
     if(result?.id!==view.id||!Array.isArray(result.messages)||result.state==='unknown')throw new Error('未收到完整的会话状态。')
     accept(result)
     if(action==='send'&&result.stop!=='unknown'){
-      if(submitted.length)sentDiffs.remember(connection,target,result,text,submitted)
-      updateDraft('')
-      attached.value.clear()
+      if(fromDraft){
+        if(submitted.length)sentDiffs.remember(connection,target,result,text,submitted)
+        updateDraft('')
+        attached.value.clear()
+      }
       await nextTick(follow)
     }
   }catch(e){
@@ -584,6 +613,7 @@ async function act(action:'send'|'cancel'){
     }
   }finally{
     sending.value=false
+    quickReply.value=undefined
     acting.value=false
     queueRead()
     schedule()
@@ -634,85 +664,75 @@ onBeforeUnmount(()=>{
   <div class="external" :style="height ? {height:height+'px'} : undefined" :class="{ reading: immersive, sending }" @pointerdown.capture="chrome.onPointerDown"
     @focusin="chrome.onFocus" @focusout="chrome.onBlur" @compositionstart="chrome.onCompositionStart"
     @compositionend="chrome.onCompositionEnd">
-    <aside v-show="!small || drawer" class="external-side">
-      <div class="external-bar"><PlatformMenu :disabled="acting" @home="emit('home')" />
-        <button v-if="small && current" type="button" aria-label="返回会话" @click="back"><X :size="19"/></button>
+    <aside v-show="!small || drawer" class="external-side" aria-label="会话导航">
+      <div class="workspace-nav-title">
+        <h2>会话</h2>
+        <button class="phone-icon" aria-label="刷新会话" :disabled="connecting||acting" @click="connect()"><RefreshCw :size="17"/></button>
+        <button v-if="small && current" class="phone-icon" type="button" aria-label="返回会话" @click="back"><X :size="19"/></button>
       </div>
+      <PlatformMenu :disabled="acting" @home="emit('home')" />
+      <CurrentThread v-if="currentPin" :title="currentPin.title || '未命名会话'" :disabled="acting||connecting" @open="back">
+        <PinButton :thread="currentPin" :busy="acting||connecting" :waiting="false"
+          @toggle="row=>setPin(scope,name,row.id,!row.pinned)" />
+      </CurrentThread>
       <div class="ext-actions">
-        <button class="ext-new" :disabled="unavailable" @click="enter()"><SquarePen :size="17"/>新建会话</button>
-        <button v-if="canChooseProject" class="ext-new" :disabled="unavailable" aria-haspopup="dialog"
+        <button class="ext-new phone-new-action" :disabled="unavailable" @click="enter()"><SquarePen :size="17"/>新建会话</button>
+        <button v-if="canChooseProject" class="ext-new phone-new-action" :disabled="unavailable" aria-haspopup="dialog"
           @click="panel='projects'"><Folder :size="17"/>选择项目</button>
       </div>
-      <div class="external-bar"><strong>{{ desktop?'桌面会话 · '+list.length:'会话' }}</strong>
-        <small v-if="runningCount" class="live-count">{{ runningCount }} 条执行中</small>
-        <button aria-label="刷新会话" :disabled="connecting||acting" @click="connect()"><RefreshCw :size="16"/></button>
+      <div class="ext-section navigation-heading">
+        <span>{{ desktop?'桌面会话 · '+list.length:'最近会话' }}</span>
+        <span v-if="runningCount" class="live-count">{{ runningCount }} 条执行中</span>
       </div>
       <p v-if="!desktop" class="ext-help">{{ name==='deepseek'?'仅列出可恢复的会话。':fallback?'桌面网关暂不可用，目前只显示 ACP 会话。断开再连接可重新检测。':'这里显示当前配置下的 ACP 会话。' }}</p>
-      <nav aria-label="平台会话">
+      <nav class="phone-thread-list" aria-label="平台会话">
         <p v-if="connecting" role="status"><LoaderCircle class="spinning" :size="16"/> 正在连接 {{ names[name] }}</p>
         <p v-else-if="error" role="alert">{{ error }}</p>
         <p v-else-if="syncing" role="status">{{ syncing }} 正在重新核对…</p>
         <p v-else-if="stopped">已断开，刷新列表可重新连接。</p>
         <p v-else-if="!list.length">暂无可恢复会话，可新建会话。</p>
-        <section v-for="group in groups" :key="group.key">
-          <button v-if="group.key" type="button" class="ext-project" :aria-expanded="!collapsed.has(group.key)"
-            @click="toggle(collapsed,group.key)">
-            <ChevronDown :size="15"/><strong :title="group.label">{{ group.label }}</strong>
-            <small v-if="group.suffix">{{ group.suffix }}</small><small>{{ group.rows.length+group.hidden }}</small>
-          </button>
-          <button v-for="row in group.rows" :key="row.id" :aria-current="current?.id===row.id?'true':undefined"
-            :disabled="unavailable" class="ext-row" @click="enter(row.id)">
-            <strong :title="row.title">
-              <LoaderCircle v-if="row.running" class="spinning" :size="15" aria-hidden="true"/>
-              <span v-else-if="row.unreadReply" class="unread-dot" role="img" aria-label="未读回复"></span>
-              {{ row.title || '未命名会话' }}
-            </strong>
-            <small v-if="row.running || row.pinned || row.updatedAt || (!group.key && row.project)">
-              <span v-if="row.running" class="running-dot">执行中</span>
-              <span v-if="row.pinned">已置顶</span>
-              <span v-if="!group.key && row.project" class="ext-row-project" :title="row.project">{{ row.project }}</span>
-              <time v-if="row.updatedAt">{{ localDate(row.updatedAt) }}</time>
-            </small>
-          </button>
-          <button v-if="group.hidden && !collapsed.has(group.key)" type="button" class="ext-more"
-            @click="expanded.add(group.key)">展开更多（{{ group.hidden }}）</button>
-        </section>
-        <button v-if="more && epoch" :disabled="unavailable" @click="connect(true)">更多会话</button>
+        <p v-if="pinError" role="status">{{ pinError }}</p>
+        <PlatformThreadList :groups="groups" :collapsed="collapsed" :selected="current?.id" :disabled="unavailable"
+          @unpin="setPin(scope,name,$event,false)"
+          @toggle="toggle(collapsed,$event)" @expand="expanded.add($event)" @select="enter" />
+        <button class="phone-more" v-if="more && epoch" :disabled="unavailable" @click="connect(true)">更多会话</button>
       </nav>
       <div class="external-bar">
         <QuickSwitch v-if="!small || drawer" :items="orderedRows" :current="current?.id||''" :storage="prefix+'quick'"
           :ready="!!epoch" :disabled="acting" @select="enter" />
-        <button v-if="epoch" class="ext-disconnect" :disabled="unavailable || (!desktop&&list.some(row=>row.running))" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
+        <button v-if="epoch" class="ext-disconnect phone-more" :disabled="unavailable || (!desktop&&list.some(row=>row.running))" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
       </div>
-      <button v-if="epoch" class="ext-account" aria-haspopup="dialog" :disabled="unavailable"
+      <button v-if="epoch" class="ext-account phone-new-action" aria-haspopup="dialog" :disabled="unavailable"
         @click="panel='account'"><CircleUserRound :size="18"/>账号与用量</button>
     </aside>
     <PlatformPanels v-if="epoch" :key="epoch" :panel="panel" :platform="names[name]" :source="source"
       :account="capabilities?.account" :session="current" :disabled="unavailable" :request="projectRequest"
       @close="closePanel" @start="key=>enter(undefined,false,false,key)" />
     <main v-show="!small || !drawer" class="external-main" :aria-label="names[name]">
-      <header ref="header" :inert="immersive" class="external-bar">
-        <button v-if="small" aria-label="会话列表" @click="openList"><Menu :size="20"/></button>
-        <strong v-if="!history.reset">{{ names[name] }}</strong>
+      <header ref="header" :inert="immersive" class="phone-header">
+        <button v-if="small" class="phone-icon" aria-label="会话列表" @click="openList"><Menu :size="20"/></button>
+        <WorkspaceHeading v-if="!history.reset" :title="current ? current.title || '未命名会话' : names[name]" :context="current?.project">
+          <template #source><span>{{ epoch ? source : names[name] }}</span></template>
+        </WorkspaceHeading>
         <div v-else class="ext-reset" role="status">
           历史已更新
-          <button v-if="history.cursor" type="button" :disabled="unavailable || history.loading" @click="loadOlder">
+          <button v-if="history.cursor" class="phone-more" type="button" :disabled="unavailable || history.loading" @click="loadOlder">
             {{ history.loading ? '正在加载…' : '重新加载早期消息' }}
           </button>
         </div>
-        <button v-if="!latest" aria-label="最新消息" @click="follow"><ArrowDown :size="17"/></button>
-        <button aria-label="刷新正文" :disabled="unavailable" @click="refresh(true)"><RefreshCw :size="16"/></button>
+        <button v-if="!latest" class="phone-icon" aria-label="最新消息" @click="follow"><ArrowDown :size="17"/></button>
+        <button class="phone-icon" aria-label="刷新正文" :disabled="unavailable" @click="refresh(true)"><RefreshCw :size="16"/></button>
       </header>
       <div ref="timeline" class="ext-timeline" @scroll.passive="onScroll"
         @touchstart.passive="chrome.onTouchStart" @touchmove.passive="chrome.onTouchMove"
         @touchend.passive="chrome.onTouchEnd" @touchcancel.passive="chrome.onTouchCancel"
         @wheel.passive="chrome.onWheel" @click="chrome.onTimelineClick">
-        <div class="ext-transcript">
+        <div class="ext-transcript shared-chat phone-turn">
           <p v-if="!current">请选择或新建会话。</p>
           <template v-else>
             <p v-if="current.partial || history.partial" class="ext-help">部分历史消息缺失或已截断。</p>
             <div v-if="name==='hermes' && history.cursor" class="ext-history">
-              <button type="button" class="ext-older" :disabled="unavailable || history.loading" @click="loadOlder">
+              <button type="button" class="ext-older phone-more" :disabled="unavailable || history.loading" @click="loadOlder">
                 {{ history.loading ? '正在加载…' : '加载更早消息' }}
               </button>
               <p v-if="history.error" role="alert">{{ history.error }}</p>
@@ -720,155 +740,107 @@ onBeforeUnmount(()=>{
             <p v-if="!transcript.length && !current.partial && !history.cursor && !sending">可以发送第一条消息了。</p>
             <article v-for="m in transcript" :key="current.id+':'+m.index" class="phone-message" :data-index="m.index"
               :class="'phone-message--'+(m.notice?'notice':m.role)" :aria-label="m.notice || (m.role==='user'?'你':names[name])">
-              <details v-if="m.role==='tool'" class="ext-tools">
-                <summary>工具调用 · {{ m.tools.length }} 次</summary>
-                <p v-for="(text,i) in m.tools" :key="i">{{ text }}</p>
-              </details>
+              <PlatformSteps v-if="m.role==='tool'" :history="m.tools" />
               <HermesReport v-else-if="m.notice" :text="m.text" :label="m.notice" v-slot="{body}">
                 <MessageBody :text="body" />
               </HermesReport>
-              <MessageBody v-else :text="m.text" :compact="m.role==='user' && name!=='hermes'" :class="{'phone-user-bubble':m.role==='user'}" />
+              <MessageBody v-else :text="m.text" :compact="m.role==='user' && name!=='hermes'" :class="{'phone-user-bubble':m.role==='user'}"
+                :actions="suggestion?.message===m?suggestion.actions:undefined" @agree="agree(m,$event)" />
               <PlatformSentDiff v-for="(file,i) in sentDiffs.lookup(current.id,m.index,m.text)" :key="i" :file="file" />
+              <AnswerActions v-if="m.role==='answer' && m.text" :text="m.text" />
             </article>
             <article v-if="sending" class="phone-message phone-message--user" aria-label="你">
-              <MessageBody v-if="draft.trim()" :text="draft" :compact="name!=='hermes'" class="phone-user-bubble" />
-              <p v-for="(file,i) in files" :key="i" class="sending-file">{{ file.name }}</p>
+              <MessageBody v-if="sendingText.trim()" :text="sendingText" :compact="name!=='hermes'" class="phone-user-bubble" />
+              <p v-for="(file,i) in quickReply===undefined?files:[]" :key="i" class="sending-file">{{ file.name }}</p>
             </article>
-            <div v-if="current.running" class="progress" role="status">
-              <div class="phase"><LoaderCircle class="spinning" :size="15"/>{{ current.phase || '执行中' }}<span v-if="current.tools">工具调用 {{ current.tools }} 次</span></div>
-              <div v-for="(tool,i) in current.activity?.slice(-4)" :key="i" class="tool">
-                {{ tool.name }}<span>{{ tool.state==='running'?'执行中':tool.state==='failed'?'未成功':'已完成' }}</span>
-              </div>
-            </div>
+            <PlatformSteps v-if="current.running" :key="current.id" :run="current" />
             <p v-else-if="current.stop==='cancelled'">已停止</p>
             <p v-if="current.notice" role="status">{{ current.notice }}</p>
           </template>
         </div>
       </div>
-      <footer ref="footer" :inert="immersive">
-        <p v-if="error" role="alert">{{ error }}<button v-if="current" type="button" :disabled="unavailable" @click="enter(current.id)">重新核对</button><button v-else @click="openList"><ChevronLeft :size="16"/>返回列表</button></p>
-        <p v-else-if="pendingCheck && current" role="alert">{{ pendingCheck }}<button type="button" :disabled="unavailable" @click="enter(current.id,false,true)">重新核对</button></p>
+      <footer class="phone-composer-wrap" ref="footer" :inert="immersive">
+        <p v-if="error" role="alert">{{ error }}<button class="phone-more" v-if="current" type="button" :disabled="unavailable" @click="enter(current.id)">重新核对</button><button class="phone-more" v-else @click="openList"><ChevronLeft :size="16"/>返回列表</button></p>
+        <p v-else-if="pendingCheck && current" role="alert">{{ pendingCheck }}<button class="phone-more" type="button" :disabled="unavailable" @click="enter(current.id,false,true)">重新核对</button></p>
         <p v-else-if="syncing" role="status">{{ syncing }} 正在重新核对…</p>
-        <p v-if="missingFiles" role="alert">未发送的附件已丢失，请重新选择。<button type="button" :disabled="acting" @click="clearMissingFiles">仅保留正文</button></p>
+        <p v-if="missingFiles" role="alert">未发送的附件已丢失，请重新选择。<button class="phone-more" type="button" :disabled="acting" @click="clearMissingFiles">仅保留正文</button></p>
         <p v-if="current?.running&&!current.runId&&!pendingStop&&current.phase!=='正在停止'" role="status">仅跟踪，请在原端停止</p>
         <p v-if="current?.channel" role="status">{{ current.channel }} 会话仅供查看，请在原渠道回复。</p>
-        <form v-else-if="current" :class="small?'phone-composer':'composer'" @submit.prevent="act('send')">
+        <form v-else-if="current" class="phone-composer workspace-composer" @submit.prevent="act('send')">
           <OwnerAttachments :key="epoch+':'+current.id" :draft="attached" :thread-id="current.id" :direct="canAttach" :disabled="acting">
             <textarea ref="textarea" :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
               :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="1" maxlength="60000"></textarea>
-            <div class="ext-input-tools">
+          </OwnerAttachments>
+          <PlatformComposerTools :model="model || source" :running="current.running" :can-stop="!!current.runId"
+            :stopping="!!pendingStop || current.phase==='正在停止'" :pending-stop="!!pendingStop" :sending="sending"
+            :stop-disabled="unavailable||!!pendingStop||!!error||!!syncing||!!pendingCheck"
+            :send-disabled="unavailable||!!error||!!syncing||!!pendingCheck||!canSend||current.stop==='unknown'"
+            @stop="act('cancel')">
               <QuickSwitch v-if="small && !drawer" :items="orderedRows" :current="current.id" :storage="prefix+'quick'"
                 :ready="!!epoch" :disabled="unavailable" @select="enter" />
-              <span v-if="small" class="model-summary"><span>{{ model || source }}</span></span>
-              <button v-if="current.running&&current.runId" class="send-button" type="button" :disabled="unavailable||!!pendingStop||!!error||!!syncing||!!pendingCheck"
-                :aria-label="pendingStop?'正在停止':'停止当前轮次'" @click="act('cancel')">
-                <LoaderCircle v-if="pendingStop" class="spinning" :size="16"/><Square v-else :size="16"/>
-              </button>
-              <span v-else-if="current.running" class="watching">{{ pendingStop||current.phase==='正在停止'?'正在停止':'仅跟踪' }}</span>
-              <button v-else class="send-button" type="submit" :disabled="unavailable||!!error||!!syncing||!!pendingCheck||!canSend||current.stop==='unknown'"
-                aria-label="发送"><LoaderCircle v-if="sending" class="spinning" :size="19"/><ArrowUp v-else :size="17"/></button>
-            </div>
-          </OwnerAttachments>
+          </PlatformComposerTools>
         </form>
-        <div v-if="current && !small" class="composer-caption">
-          <span v-if="model" class="model-summary"><Box :size="15" aria-hidden="true"/><span>{{ model }}</span></span>
-          <span class="composer-state">{{ source }}</span>
-        </div>
+        <div v-if="current?.channel && model && !small" class="composer-caption">{{ model }}</div>
       </footer>
     </main>
   </div>
 </template>
 
+<style scoped src="../../../web/src/platformChrome.css"></style>
 <style scoped>
-.external { height: 100dvh; display: grid; grid-template-columns: clamp(260px,26vw,330px) minmax(0,1fr); color: var(--ink); background: var(--base); }
-.external-side, .external-main { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
-.external-side { padding: max(10px,env(safe-area-inset-top)) 12px max(12px,env(safe-area-inset-bottom)); background: var(--surface); border-right: 1px solid var(--line); }
-.external-bar { display: flex; align-items: center; gap: 8px; min-height: 48px; font-size: 14px; }
-.external-bar strong,.external-bar :deep(.platform-menu) { flex: 1; min-width: 0; margin-inline: 0; }
-.external button:not(:where(form button)) { border: 0; background: transparent; min-height: 42px; padding: 7px 11px; border-radius: 12px; color: inherit; display: inline-flex; align-items: center; justify-content: center; gap: 7px; font-size: 14px; }
-.external button:disabled { opacity: .5; }
-.external.sending button:disabled:not([type=submit]) { opacity: 1; }
-.ext-actions { display:flex; gap:6px; }
-.external .ext-new { flex:1; padding-inline:5px; border: 1px solid var(--line); background: var(--raised); }
-.external .ext-account { justify-content:flex-start; color:var(--green); }
-.external nav, .ext-timeline { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
-.external .ext-row { width: 100%; align-items: flex-start; gap: 4px; flex-direction: column; text-align: left; padding-block: 11px; }
-.ext-row > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.ext-row strong svg,.unread-dot { display:inline-block; vertical-align:middle; margin-right:5px; color:var(--green); }
-.unread-dot { width:8px; height:8px; border-radius:50%; background:var(--green); }
+.ext-timeline { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .sending-file { overflow-wrap:anywhere; }
-.ext-row small { display:flex; align-items:center; gap:6px; font-size:12px; }
-.ext-row small > * { flex-shrink:0; }
-.ext-row .ext-row-project { flex-shrink:1; overflow:hidden; text-overflow:ellipsis; }
-.ext-row[aria-current] { background: var(--control-active); }
-.external .ext-project { width:100%; justify-content:flex-start; text-align:left; }
-.ext-project strong { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.ext-project[aria-expanded="false"] svg { transform:rotate(-90deg); }
-.external .ext-more,.external .ext-older { color:var(--green); font-size:13px; }
+.external .ext-older { color:var(--green); font-size:13px; }
 .ext-history { text-align:center; margin-bottom:12px; }
-.ext-reset { display:flex; flex:1; align-items:center; gap:4px; font-size:12px; color:var(--muted); }
-.ext-reset button { font-size:12px; padding-inline:4px; color:var(--green); }
-.ext-tools { border:1px solid var(--line); border-radius:13px; padding-inline:12px; font-size:13px; }
-.ext-tools summary { cursor:pointer; color:var(--muted); padding-block:12px; }
-.ext-tools p { white-space:pre-wrap; overflow-wrap:anywhere; }
-.external .live-count,.running-dot,.phase { color:var(--green); font-weight:600; }
-.progress { padding:10px 13px; background:var(--surface); border-radius:14px; font-size:13px; }
-.phase,.tool { display:flex; align-items:center; gap:8px; line-height:1.9; }
-.phase span,.tool span { margin-left:auto; }
-.tool,.watching { color:var(--muted); font-size:12px; }
-@media (width > 700px) {
-  .progress { font-size:15px; }
-  .progress .tool { font-size:14px; }
-}
-.watching { white-space:nowrap; padding:10px 8px; }
-.external p, .external small, .external .ext-disconnect { color: var(--muted); font-size: 13px; line-height: 1.6; }
+.external p { color: var(--muted); font-size: 13px; line-height: 1.6; }
 .external .ext-help { font-size: 12px; margin: 0 4px 14px; }
-.external-main { position: relative; }
-.external-main header,.external-main footer { padding: 5px 12px; background: var(--base); z-index: 1; }
-.external-main header { border-bottom: 1px solid var(--line); padding-top: calc(5px + env(safe-area-inset-top)); }
-.external-main footer { padding-bottom: max(12px,env(safe-area-inset-bottom)); }
 .ext-transcript { max-width: 780px; margin: auto; padding: 20px 17px; }
 .ext-timeline { overflow-anchor: none; }
-.external form, .external .composer-caption { max-width:760px; margin-inline:auto; }
-.external form :deep(.owner-input) { align-items:center; gap:5px; }
-.external form :deep(.attachment-toggle), .external form .send-button {
-  position:relative; width:32px; height:32px; padding:0; margin:0; border-radius:9px; flex:0 0 32px;
-}
-.external form .send-button:disabled { opacity:1; }
-.external form .send-button::after { content:""; position:absolute; inset:-6px -4px; }
-.external form textarea {
-  flex:1 1 0; min-width:0; min-height:44px; max-height:136px; padding:11px 6px;
-  font-size:16px; line-height:22px; field-sizing:content; overflow-y:auto; outline:none;
-}
-.ext-input-tools { display:contents; }
-.external .model-summary { min-width:0; }
-.external .model-summary span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.external .composer-caption { margin-top:8px; }
 @media (width > 700px) {
   .ext-transcript { padding-block:16px 9px; }
-  .ext-transcript > :is(.phone-message,.ext-history,p) { margin-block:0; }
-  .ext-transcript > * + .phone-message { margin-top:12px; }
-  .ext-transcript > * + .phone-message--user { margin-top:16px; }
-  .ext-transcript > * + :is(.phone-message--tool,.progress,p) { margin-top:8px; }
+  .ext-transcript > :is(.ext-history,p) { margin-block:0; }
+  .ext-transcript > * + :is(.progress,p) { margin-top:8px; }
   .ext-transcript :deep(.markdown > :first-child) { margin-top:0; }
   .ext-transcript :deep(.markdown > :last-child) { margin-bottom:0; }
-  .ext-tools p, .ext-history p, .external-main footer > p { margin-block:0 6px; }
+  .ext-history p { margin-block:0 6px; }
 }
 @media(max-width:700px){
-  .external form :deep(.owner-input) { flex-wrap:wrap; row-gap:0; }
-  .external form textarea { min-height:46px; max-height:max(46px,21dvh); padding-block:12px; }
-  .ext-input-tools { display:flex; align-items:center; flex:0 0 100%; gap:4px; min-width:0; }
-  .ext-input-tools .model-summary { flex:1; }
-  .ext-input-tools .send-button { margin-inline-start:auto; }
-
-  .external { grid-template-columns: minmax(0,1fr); }
-  .external-side,.external-main { grid-area: 1 / 1; }
-  .external-main header,.external-main footer { position: absolute; inset-inline: 0; transition: opacity 150ms, transform 170ms; }
-  .external-main header { top: 0; }
-  .external-main footer { bottom: 0; }
   .ext-transcript { padding-block: calc(18px + var(--conversation-top-inset,0px)) calc(18px + var(--conversation-bottom-inset,0px)); }
-  .reading header, .reading footer { opacity: 0; pointer-events: none; }
-  .reading header { transform: translateY(-100%); }
-  .reading footer { transform: translateY(100%); }
 }
+</style>
+
+<style scoped>
+/* The companion has its own global theme. Match Codex only inside the session controls. */
+.external { --workspace-sidebar: clamp(244px, 22vw, 292px); }
+.external :is(.external-side, .phone-header, .phone-composer-wrap) {
+  --ink: #202020; --muted: #696969; --phone-muted: var(--muted); --subtle: #727272;
+  --green: #252525; --line: #e9e9e9; --surface: #f8f8f8; --edge: #dedede;
+  --control: #f1f1f1; --control-hover: #ededed; --control-active: #e8e8e8;
+  --accent: #202020; --on-accent: #fff; --lift: 0 3px 12px #00000008, 0 1px 3px #00000006;
+  color: var(--ink);
+}
+[data-theme="dark"] .external :is(.external-side, .phone-header, .phone-composer-wrap) {
+  --ink: #efefef; --muted: #aeaeae; --subtle: #a0a0a0; --green: #e5e5e5;
+  --line: #353535; --surface: #181818; --raised: #2b2b2b; --edge: #454545;
+  --control: #303030; --control-hover: #363636; --control-active: #383838;
+  --accent: #f0f0f0; --on-accent: #191919;
+}
+.workspace-nav-title { display: flex; align-items: center; min-height: 54px; padding: 5px 10px 5px 18px; gap: 2px; }
+.workspace-nav-title h2 { margin: 0; flex: 1; font-size: 15px; font-weight: 600; }
+.ext-section.navigation-heading { margin: 12px 10px 5px; padding: 0; font-size: 12px; font-weight: 550; color: var(--muted); }
+.external-side .phone-new-action:not(:hover) { background: transparent; }
+.external-side .phone-new-action { color: var(--ink); font-weight: 550; border-radius: 9px; }
+.external-side :deep(.phone-row) { margin-block: 1px; }
+.external-side :deep(.phone-thread) { min-height: 50px; padding: 7px 4px 7px 8px; border-color: transparent; }
+.external-side :deep(.phone-thread-copy) { gap: 2px; }
+.external-side :deep(.phone-thread strong), .external-side :deep(.phone-folder-toggle strong) { font-size: 14px; line-height: 20px; font-weight: 520; }
+.external-side :deep(.phone-unread) { flex: none; width: 8px; height: 8px; margin-inline: 4px; border-radius: 50%; background: var(--green); }
+.external-side :deep(.phone-thread time) { font-variant-numeric: tabular-nums; }
+.external .workspace-composer { position: relative; border-radius: 22px; }
+.external .workspace-composer:focus-within { border-color: var(--subtle); }
+.workspace-composer :deep(.attachment-toggle), .workspace-composer :deep(.phone-send) {
+  position: relative; width: 32px; height: 32px; min-height: 32px; padding: 0;
+}
+.workspace-composer :deep(.attachment-toggle) { color: var(--muted); border-radius: 8px; }
+.workspace-composer :deep(:is(.attachment-toggle, .phone-send)::after) { content: ""; position: absolute; inset: -6px -4px; }
 </style>

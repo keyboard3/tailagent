@@ -29,7 +29,12 @@ test('standalone companion uses the same attachment checks and picker as the mai
   for(const path of ['src/upload-validation.mjs','src/platform-upload.mjs',
       'src/uploads.mjs','src/attachment-text.mjs','src/install-root.mjs','src/windows-files.mjs',
       ...['AttachmentPicker.vue','AttachmentImage.vue','attachments.ts','useOwnerAttachments.ts','OwnerAttachments.vue'].map(f=>'web/src/'+f)]){
-    const from=async path=>(await readFile(new URL('../'+path,import.meta.url),'utf8')).replaceAll('\r\n','\n')
+    const from=async path=>{
+      const url=new URL('../'+path,import.meta.url)
+      const source=(await readFile(url,'utf8')).replaceAll('\r\n','\n')
+      return source.replace(/import AttachmentPreview from '([^']+)'/,(_,relative)=>
+        "import AttachmentPreview from '"+new URL(relative,url).href+"'")
+    }
     assert.equal(await from(path),await from('platform-companion/'+path),path)
   }
 })

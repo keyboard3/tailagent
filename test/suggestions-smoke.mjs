@@ -99,7 +99,7 @@ try {
     assert.equal(await page.locator('.quick-agree').count(), 1)
     assert.equal(await page.locator('table .quick-agree, .suggestion-actions').count(), 0)
     const sentence = page.locator('.markdown p').filter({ hasText: push })
-    const button = sentence.getByRole('button', { name: '同意', exact: true })
+    const button = sentence.getByRole('button', { name: '采用', exact: true })
     assert.equal(await button.evaluate(el => el.previousSibling.textContent), push)
     if (process.env.INLINE_PREVIEW) await page.locator('[data-message="msg"] .markdown').screenshot({
       path: '.tmp/inline-' + (desktop ? 'desktop' : 'mobile') + '.png',
@@ -109,7 +109,7 @@ try {
   }
   for (const desktop of [false, true]) {
     const { page, check } = await scene({ text: '本轮验证完成。\n\n**下一轮建议进入 R5「首次连接」**，重点完善环境检查、手机扫码连接和故障诊断。' }, desktop)
-    assert.deepEqual(await page.locator('.markdown .quick-agree').allTextContents(), ['同意'])
+    assert.deepEqual(await page.locator('.markdown .quick-agree').allTextContents(), ['采用'])
     await page.locator('.quick-agree').click()
     await check('同意：下一轮建议进入 R5「首次连接」，重点完善环境检查、手机扫码连接和故障诊断。')
   }
@@ -121,7 +121,7 @@ try {
     const { page, check } = await scene({ text })
     const buttons = page.locator('.quick-agree')
     assert.equal(await buttons.count(), 3)
-    assert.deepEqual(await buttons.allTextContents(), ['同意', '同意', '全部同意'])
+    assert.deepEqual(await buttons.allTextContents(), ['采用', '采用', '全部采用'])
     const nearby = await page.locator('.markdown .quick-agree').evaluateAll(nodes => nodes.map(el => el.previousSibling.textContent))
     assert.match(nearby[0], /补充测试。?$/)
     assert.match(nearby[1], /完善文档。?$/)
@@ -131,7 +131,7 @@ try {
   {
     const { page, check } = await scene({ text: '建议二选一：\n\n- 使用本地服务\n- 使用云服务' })
     assert.equal(await page.locator('.quick-agree').count(), 2)
-    assert.deepEqual(await page.locator('li .quick-agree').allTextContents(), ['选择', '选择'])
+    assert.deepEqual(await page.locator('li .quick-agree').allTextContents(), ['采用', '采用'])
     await page.locator('.quick-agree').last().click()
     await check('选择：使用云服务')
   }
@@ -154,7 +154,31 @@ try {
     await buttons.nth(desktop ? 1 : 0).evaluate(el => { el.click(); el.click() })
     await check(desktop ? 'D1-C 只快进更新 main 并推送' : 'A1 检查现有会话')
   }
+  for (const [text, count, index, expected] of [
+    ['还需要确定保存策略。\n\n- **D1（推荐）**：保留图片。\n- **D2**：到期删除。\n\n已记录。', 1, 0, 'D1 保留图片。'],
+    ['- **D2**：到期删除。\n- **D1** (推荐)：保留图片。', 1, 0, 'D1 保留图片。'],
+    ['请选择：\n\n- D1（推荐）：保留图片。\n- D2（不推荐）：到期删除。', 1, 0, 'D1 保留图片。'],
+    ['- D1（推荐）：运行 `npm test`\n- D2：跳过测试。', 1, 0, 'D1 运行 npm test'],
+    ['1. 到期删除。\n2. （推荐）：保留图片。', 1, 0, '2 保留图片。'],
+    ['1. **D1（推荐）**：保留图片。\n2. D2：到期删除。', 1, 0, 'D1 保留图片。'],
+    ['- 到期删除。\n- 保留图片。（推荐）', 1, 0, '选择：保留图片。'],
+    ['请选择：\n\n- **D1（推荐）**：保留图片。\n- **D2**：到期删除。\n\n已记录。', 2, 1, 'D2 到期删除。'],
+    ['请选择：\nD1（推荐）：保留图片。\nD2：到期删除。', 2, 0, 'D1 保留图片。'],
+  ]) {
+    const { page, check } = await scene({ text })
+    const buttons = page.locator('.quick-agree')
+    assert.deepEqual(await buttons.allTextContents(), Array(count).fill('采用'), text)
+    if (text.includes('- **D1')) assert.equal(await page.locator('li').filter({ hasText: '保留图片' }).locator('.quick-agree').count(), 1)
+    await buttons.nth(index).click()
+    await check(expected)
+  }
   for (const text of [
+    '- D1（不推荐）：保留图片。\n- D2：到期删除。',
+    '- D1（推荐）：保留图片。\n- D1：到期删除。',
+    '- D1（推荐）：保留图片。\n  - D2：到期删除。',
+    '- `D1（推荐）`：保留图片。\n- D2：到期删除。',
+    '> - D1（推荐）：保留图片。\n> - D2：到期删除。',
+    '~~~\n- D1（推荐）：保留图片。\n- D2：到期删除。\n~~~',
     '| 建议 | 结果 |\n|---|---|\n| 我建议推送代码。 | R1–R6 功能及测试 |',
     'R1–R6 功能及测试\n\n本轮已完成。',
     '下一步建议如下：\n\n~~~text\n我建议推送 main。\n~~~',

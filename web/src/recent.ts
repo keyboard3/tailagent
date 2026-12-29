@@ -1,6 +1,6 @@
 import { names, type Platform } from './platform'
 
-export type Visit = { platform: Platform; alias: string; title: string; at: number; id?: string; device?:string; host?:string }
+export type Visit = { platform: Platform; alias: string; title: string; at: number; id?: string; device?:string; host?:string; source?:string }
 type Local = Visit & { id: string }
 type LocalHistory = { id: string; at: number }
 const sources = new Map<Platform, string>()
@@ -9,7 +9,7 @@ let activeDevice = '', activeHost = document.documentElement.hasAttribute('data-
 export function changeDevice(id:string,name:string){
   if(activeDevice===id)return
   otherVisits.set(activeDevice,recent().filter(v=>v.id&&!v.device).map(v=>({
-    id:v.id,alias:v.alias,platform:v.platform,title:v.title,at:v.at,device:activeDevice,host:activeHost
+    id:v.id,alias:v.alias,platform:v.platform,title:v.title,at:v.at,device:activeDevice,host:activeHost,source:sources.get(v.platform)
   })).slice(0,5))
   otherVisits.delete(id)
   activeDevice=id;activeHost=name
@@ -23,8 +23,9 @@ export function acrossDevices(platform: Platform): Visit[] {
   const key = sources.get(platform)
   const local = key ? readLocal(key) : []
   const localTimes = new Map(local.map(row => [row.id, row.at]))
-  return [...recent().filter(row => row.platform !== platform || !row.id || row.at > (localTimes.get(row.id) ?? 0)),
-    ...local.map(row => ({ ...row, platform, alias: '', title: '' })),
+  return [...recent().filter(row => row.platform !== platform || !row.id || row.at > (localTimes.get(row.id) ?? 0))
+      .map(row => ({ ...row, source: sources.get(row.platform) })),
+    ...local.map(row => ({ ...row, platform, alias: '', title: '', source: key })),
     ...Array.from(otherVisits.values()).flat().filter(valid)].sort((a,b)=>b.at-a.at)
 }
 const isPrivateHost = location.protocol === 'https:' && /^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(location.hostname)

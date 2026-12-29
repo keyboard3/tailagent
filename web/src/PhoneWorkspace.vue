@@ -32,6 +32,7 @@ import TaskReview, { type Review } from './TaskReview.vue'
 import { activate, incomingRequest, takeVisitTarget, visit, type RequestTarget } from './recent'
 import { activityKey, sameHead, type ThreadPage } from './activity'
 import PinButton from './PinButton.vue'
+import CurrentThread from './CurrentThread.vue'
 import PinnedThreadRow from './PinnedThreadRow.vue'
 import RenameThread from './RenameThread.vue'
 import CopyConversation from './CopyConversation.vue'
@@ -41,6 +42,7 @@ import ChatImages from './ChatImages.vue'
 import SentPicture from './SentPicture.vue'
 import SentDiff from './SentDiff.vue'
 import MessageBody from './MessageBody.vue'
+import AnswerActions from './AnswerActions.vue'
 import CopyAnswer from './CopyAnswer.vue'
 import { projectLabel, questionReplies, questionReply, type QuestionChoice, titleOf, type Thread, type ThreadSettings, type Turn, type UnreadReply } from './thread'
 import { observeReply } from './observeReply'
@@ -160,13 +162,14 @@ function creationTime(row: Thread) {
   const created = row.createdAt ?? 0
   return created > 1e12 ? created : created * 1000
 }
-const threads = computed(() => [...pendingRows.value.values(), ...sourceThreads.value].map(row => {
+function displayedThread(row: Thread) {
   const pref = preferences.value.get(row.id)
   const time = creationTime(row)
   const autoPinAt = pref?.autoPinAt ?? (time >= autoPinSince ? time : 0)
   if (autoPinAt && pref?.pin !== false && !row.sharedPin) return {...row, pinned:true, autoPinAt}
   return pref ? {...row, pinned:pref.pin ?? row.pinned} : row
-}))
+}
+const threads = computed(() => [...pendingRows.value.values(), ...sourceThreads.value].map(displayedThread))
 function setPreference(id:string, patch:Preference) {
   const next = {...preferences.value.get(id),...patch}
   const value = next.pin !== undefined ? JSON.stringify(next) : ''
@@ -300,7 +303,7 @@ let pollCount = 0
 
 const linkedThread = ref<Thread>()
 const selected = computed(() => threads.value.find(thread => thread.id === selectedId.value)
-  ?? (linkedThread.value?.id === selectedId.value ? linkedThread.value : undefined))
+  ?? (linkedThread.value?.id === selectedId.value ? displayedThread(linkedThread.value) : undefined))
 const desktopProjects = ref<SidebarProject[]>([])
 const projects = computed(() => groupProjects(desktopProjects.value, threads.value, projectLabel))
 const expanded = ref(new Set(restore('expanded-projects').split(',').filter(Boolean)))
@@ -624,17 +627,39 @@ async function renameThread(id: string, name: string) {
   feed?.refresh()
   void readList(true)
 }
+// A link may point beyond the loaded pages. Persist only IDs and resolve live
+// summaries in this workspace before showing a restored pin or its controls.
+function savedPinIds() {
+  return new Set(restore('pin-ids').split(',').filter(id => /^[a-f0-9-]{36}$/i.test(id)))
+}
+function rememberPin(row: Thread, pinned: boolean) {
+  if (!shared) return
+  const ids = savedPinIds()
+  if (pinned) ids.add(row.id)
+  else ids.delete(row.id)
+  const value = [...ids].join(',')
+  store('pin-ids', value)
+  if (restore('pin-ids') !== value) pinError.value = '浏览器无法保存置顶索引，刷新后可能需要重新查找会话。'
+  if (sourceThreads.value.some(item => item.id === row.id)) return
+  if (pinned) pendingRows.value.set(row.id, row)
+  else if (!pendingRows.value.get(row.id)?.createdAt || creationTime(row) < autoPinSince) {
+    if (selectedId.value === row.id) linkedThread.value = row
+    pendingRows.value.delete(row.id)
+  }
+}
 async function togglePin(thread: Thread) {
   if (props.busy || pinning.value || checking.value || action.value || !showPinAction(thread)) return
+  const original = sourceThreads.value.find(row=>row.id===thread.id) ?? pendingRows.value.get(thread.id)
+    ?? (linkedThread.value?.id === thread.id ? linkedThread.value : undefined)
+  if (!original) return
   if (thread.autoPinAt || !thread.canPin || preferences.value.get(thread.id)?.pin !== undefined) {
-    const original = sourceThreads.value.find(row=>row.id===thread.id) ?? pendingRows.value.get(thread.id)
-    if (!original) return
     try {
       const pin = !thread.pinned
       // An explicit dismissal must survive subsequent lists with the same creation time.
       const override = thread.autoPinAt || pin !== !!original.pinned ? pin : undefined
       setPreference(thread.id, {pin:override, autoPinAt:undefined})
       pinError.value = pin ? '已在此浏览器置顶。' : '已在此浏览器取消置顶。'
+      rememberPin(original, pin)
     } catch (e) { pinError.value = readableError(e,'置顶未保存。') }
     return
   }
@@ -643,6 +668,8 @@ async function togglePin(thread: Thread) {
   try {
     const result = await props.api(threadPath(thread.id), { action: 'pin', pinned: !thread.pinned })
     if (result.state !== 'confirmed') throw Error('置顶状态待核对。')
+    original.pinned = !thread.pinned
+    rememberPin(original, original.pinned)
   } catch (error) {
     pinError.value = readableError(error, '置顶状态未确认。')
   } finally {
@@ -673,6 +700,28 @@ if(savedCatalog){
   restorePreferences(sourceThreads.value)
 }
 const loadingListPage = ref(false)
+const resolving = new Set<string>()
+async function resolveMissing(id: string) {
+  if (resolving.has(id) || threads.value.some(row => row.id === id)) return
+  resolving.add(id)
+  try {
+    const {thread} = await props.api(threadPath(id) + '/summary') as {thread:Thread|null}
+    if (destroyed || thread?.id !== id || thread.sharedPin || threads.value.some(row => row.id === id)) return
+    restorePreferences([thread])
+    if (id === selectedId.value) linkedThread.value = thread
+    if (displayedThread(thread).pinned) pendingRows.value.set(id, thread)
+  } catch { /* A missing summary must never grant access based on cached metadata. */ }
+  finally { resolving.delete(id) }
+}
+watch(() => shared && !listLoading.value && !selected.value && selectedId.value, id => {
+  if (id) void resolveMissing(id)
+})
+async function restorePins() {
+  for (const id of savedPinIds()) {
+    if (destroyed) return
+    await resolveMissing(id)
+  }
+}
 async function loadNextPage() {
   if (!listCursor.value || loadingListPage.value) return
   loadingListPage.value = true
@@ -1024,8 +1073,8 @@ async function openConversationLink(event: MouseEvent) {
       return
     }
     linkedThread.value = thread
-    if (creationTime(thread) >= autoPinSince && !sourceThreads.value.some(row => row.id === id)) {
-      restorePreferences([thread])
+    restorePreferences([thread])
+    if (displayedThread(thread).pinned && !sourceThreads.value.some(row => row.id === id)) {
       pendingRows.value.set(id, thread)
     }
     panel.close()
@@ -1676,7 +1725,7 @@ onMounted(() => {
   if (creating.value) store('writing', 'new')
   if (selectedId.value) { store('selected', selectedId.value); store('writing', '') }
   emit('selected', selectedId.value)
-  void readList()
+  void readList().then(() => { if (shared && !destroyed) return restorePins() })
   void readModels()
   void readDetail()
   setViewport()
@@ -1782,6 +1831,12 @@ onBeforeUnmount(() => {
         <button v-if="!combinedList" type="button" class="phone-new-action" :disabled="busy || !!action" @click="composeNew()">
           <SquarePen :size="17" />{{ busy ? '正在连接…' : action ? '正在提交…' : '新建会话' }}
         </button>
+        <CurrentThread v-if="selectedId" :title="selected ? titleOf(selected) : '未命名会话'"
+          :disabled="busy || !!action || checking" @open="selectOpened(selectedId)">
+          <PinButton v-if="selected" :thread="selected" :busy="busy || !!pinning || !!action || checking"
+            :aria-label="(selected.pinned ? '取消置顶当前会话：' : '置顶当前会话：') + titleOf(selected)"
+            :waiting="pinning === selectedId" @toggle="togglePin" />
+        </CurrentThread>
         <button v-if="!combinedList && previousId && previousId !== selectedId" class="phone-previous" type="button"
           :title="threadTitle(previousId)" :disabled="!!action || checking" @click="selectOpened(previousId)">
           <History :size="17" aria-hidden="true" />
@@ -1858,7 +1913,7 @@ onBeforeUnmount(() => {
               </span>
               <time v-if="thread.updatedAt">{{ localDate(thread.updatedAt) }}</time>
             </button>
-            <PinButton :thread="{...thread,canPin:true}" :busy="busy || !!pinning || !!action || checking" :waiting="pinning === thread.id" @toggle="togglePin(thread)" />
+            <PinButton :thread="thread" :busy="busy || !!pinning || !!action || checking" :waiting="pinning === thread.id" @toggle="togglePin(thread)" />
           </div>
           <button v-if="group.name === '已置顶' && group.rows.length > 5" type="button" class="phone-more" @click="showPins = !showPins">
             {{ showPins ? '收起置顶' : '查看全部 ' + group.rows.length + ' 条置顶' }}
@@ -1938,14 +1993,13 @@ onBeforeUnmount(() => {
                 <EditLastMessage v-if="shared && turn.id === latestTurn?.id && turn.editItemId === item.id && item.kind === 'user' && !activeId"
                   :text="item.text" :disabled="!settingsAllowed || !!draft || !!attachments.state.items.length"
                   @resend="resend(turn, item.id, $event)" />
-                <div v-if="shared && item.kind === 'answer' && item.text && !item.questions?.length" class="shared-actions">
-                  <CopyAnswer :text="item.text" icon-only />
+                <AnswerActions v-if="shared && item.kind === 'answer' && item.text && !item.questions?.length" :text="item.text">
                   <details v-if="item === result && hasProcess" @keydown.esc="($event.currentTarget as HTMLDetailsElement).open = false"
                     @focusout="closeActions">
                     <summary aria-label="更多操作" title="更多操作"><Ellipsis :size="16" aria-hidden="true" /></summary>
                     <button type="button" @click="toggleProcess(turn.id, $event)">{{ collapsed ? '查看执行过程' : '收起执行过程' }}</button>
                   </details>
-                </div>
+                </AnswerActions>
                 <CopyAnswer v-else-if="!shared && item.kind === 'answer' && item.text && item !== footerAnswer" :text="item.text" />
                 <ul v-if="item.files?.length" class="sent-files" aria-label="已发文件"
                   :class="{ 'sent-files--pictures': direct && item.files.some((_, index) => item.uploadPreviews?.[index]) }">

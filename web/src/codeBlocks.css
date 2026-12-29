@@ -1,0 +1,20 @@
+.markdown :deep(.code-block) {
+  min-width: 0; margin: .7em 0; border-radius: 13px; background: var(--surface);
+  border: 1px solid var(--line); overflow: hidden;
+}
+.markdown :deep(.code-toolbar) {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  padding: 2px 6px 2px 14px; font-size: 12px; color: var(--muted); user-select: none;
+}
+.markdown :deep(.code-toolbar > span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.markdown :deep(.copy-code) {
+  display: inline-flex; align-items: center; gap: 5px; flex: none; padding: 0 8px;
+  min-height: 34px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit;
+}
+.markdown :deep(.copy-code:hover), .markdown :deep(.copy-code:focus-visible) {
+  color: var(--ink); background: var(--control-hover);
+}
+.markdown :deep(.code-block > pre) {
+  margin: 0; padding: 6px 14px 14px; border-radius: 0; background: transparent; color: var(--ink);
+}
+@media (pointer: coarse) { .markdown :deep(.copy-code) { min-height: 42px; } }
