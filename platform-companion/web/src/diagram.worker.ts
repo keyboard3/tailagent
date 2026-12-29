@@ -31,7 +31,8 @@ self.addEventListener('message', async (event: MessageEvent<{ id: string; source
       throw new Error('Diagram exceeds the output limit')
     }
     self.postMessage({ svg, width, height })
-  } catch {
-    self.postMessage({ error: 'Mermaid 图无法绘制。' })
+  } catch (error) {
+    const syntaxError = error instanceof Error && 'code' in error && error.code === 'SYNTAX'
+    self.postMessage({ error: 'Mermaid 图无法绘制。', syntaxError })
   }
 })

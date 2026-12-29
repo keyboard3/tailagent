@@ -234,9 +234,10 @@ svg { flex-shrink: 0; }
 .send-button[disabled] { background: #dde7dc; color: #718679; }
 .attachment-toggle { width: 44px; height: 44px; color: var(--green); }
 .attachment-toggle[aria-expanded="true"] { background: #e5ebe0; }
-.attachment-menu { position: absolute; z-index: 2; bottom: calc(100% + 6px); inset-inline-start: 0; width: min(218px, 100%); max-height: min(166px, max(64px, calc(var(--mobile-viewport-height, 100dvh) - 130px))); overflow: auto; padding: 4px; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 12px; background: #fffefa; color: #2d5847; box-shadow: 0 6px 18px #33463826; }
+.attachment-menu { position: absolute; z-index: 2; bottom: calc(100% + 6px); inset-inline-start: 0; width: min(218px, 100%); max-height: min(166px, max(64px, calc(var(--mobile-viewport-height, 100dvh) - 130px))); overflow: auto; padding: 4px; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); color: var(--ink); box-shadow: 0 6px 20px #00000014, 0 1px 4px #0000000a; }
 .attachment-menu button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; text-align: start; font-size: 14px; }
-.attachment-menu button:hover, .attachment-menu button:focus-visible { background: var(--control); }
+.attachment-menu button:hover, .attachment-menu button:focus-visible, .attachment-menu button:active { background: var(--control-hover); }
+.attachment-menu svg { color: var(--muted); }
 .attachment-menu button:focus-visible { outline-offset: -2px; }
 .composer-attachments { display: flex; gap: 6px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; list-style: none; padding: 2px 2px 5px; margin: 0; }
 .composer-attachment { display: flex; flex: none; align-items: center; gap: 5px; max-width: min(168px, 76%); height: 52px; padding-inline-start: 8px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--green); }
@@ -338,10 +339,10 @@ svg { flex-shrink: 0; }
 }
 [data-theme="dark"] :is(.sidebar, .conversation-header, .composer-region) { background: var(--surface); }
 [data-theme="dark"] :is(.icon-button, .status-button, .question-preface, .question-answer, .question-title, .question-replies dt, .question-option,
-.progress-message, .model-summary, .attachment-menu, .markdown blockquote) { color: var(--muted); }
-[data-theme="dark"] :is(.icon-button, .text-button, .project-button, .attachment-menu button, .attachment-remove):hover,
+.progress-message, .model-summary, .markdown blockquote) { color: var(--muted); }
+[data-theme="dark"] :is(.icon-button, .text-button, .project-button, .attachment-remove):hover,
 [data-theme="dark"] :is(.project-button[aria-expanded="true"], .attachment-toggle[aria-expanded="true"], .thread-row:hover) { background: var(--control-hover); }
-[data-theme="dark"] :is(.status-button, .user-bubble, .sent-file, .question-card, .automation-message, .attachment-menu,
+[data-theme="dark"] :is(.status-button, .user-bubble, .sent-file, .question-card, .automation-message,
 .attachment-preview, .composer-attachment, .chat-thumbnail, .pin-button.is-pinned, .pin-feedback, .delivery-notice) {
   background: var(--control); border-color: var(--line);
 }

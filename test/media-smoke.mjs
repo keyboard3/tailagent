@@ -14,10 +14,12 @@ const userText = '[用户链接](https://example.org/user)'
 const body = [
   '[官网](https://example.org/path?q=1&x=2) [本地源码](/Users/sample/src/App.vue#L12)',
   '![远端图](https://outside.invalid/photo.jpg) [拒绝](javascript:alert(1))',
-  fence('flowchart TD\nA[手机<br/>浏览器] --> B[桌面]'),
+  fence('flowchart TD\nA["手机<br/>浏览器"] -->|"内部消息"| B[桌面]\n  style B fill:#fff3cd,stroke:#d69e00,stroke-width:2px,color:#123456,font-size:90px\nstyle A opacity:0'),
   fence('sequenceDiagram\nAlice->>Bob: hello'),
   fence('flowchart TD\nA --> ['),
-  fence('flowchart LR\nA[安全]\nclick A "https://outside.invalid/bad"'),
+  fence('flowchart TD\nA --> B; style B fill:url(https://outside.invalid/image)'),
+  fence('graph LR\nA --> B; style B fill:red; click B callback'),
+  fence('graph TD\nA --> B\nstyle A fill:javascript:alert(1)'),
   '```js\nconst untouched = true\nif (a < b && b > 0) {\n  run()\n}\n```',
   '行内 `code`',
   '    echo hello'
@@ -51,6 +53,8 @@ try {
   page.on('pageerror',err=>issues.push(err.message))
   page.on('console',m=>{if(m.type()==='error') console.log(m.text().slice(0,200))})
   await page.route('**/*',route=>{
+    if(route.request().url()===origin+'/api/owner/status')
+      return route.fulfill({json:{mode:'desktop',host:'Mac',local:true,generation:id}})
     if(new URL(route.request().url()).origin===origin)return route.continue()
     issues.push('external request')
     return route.abort()
@@ -66,15 +70,20 @@ try {
   assert.equal(await page.locator('.mermaid-preview svg').count(),2)
   assert.equal(await page.locator('.mermaid-preview a,.mermaid-preview foreignObject,.mermaid-preview script,.markdown img,.markdown a[href^="javascript:"]').count(),0)
   assert.match(await page.locator('.mermaid-preview').first().textContent(),/手机/)
-  assert.equal(await page.locator('.mermaid-source[open]').count(),2)
-  assert.equal(await page.locator('.mermaid-error').count(),2)
+  const styled = page.locator('.mermaid-preview').first()
+  assert.equal(await styled.locator('rect[fill="#fff3cd"][stroke="#d69e00"][stroke-width="2px"]').count(),1)
+  assert.equal(await styled.locator('text[fill="#123456"]').textContent(),'桌面')
+  assert.equal(await styled.locator('[opacity="0"],[font-size="90px"],[style]').count(),0)
+  assert.equal(await page.locator('.mermaid-source[open]').count(),4)
+  assert.equal(await page.locator('.mermaid-error').count(),4)
+  assert.equal(await page.locator('.mermaid-error').filter({hasText:'外部资源'}).count(),3)
   assert.equal(await page.getByRole('link',{name:'官网'}).getAttribute('href'),'https://example.org/path?q=1&x=2')
   assert.equal(await page.getByRole('link',{name:'用户链接'}).count(),1)
   assert.equal(await page.locator('.markdown code').filter({hasText:'untouched'}).count(),1)
   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{
     writeText:async text=>{if(window.denyCopy)throw Error('denied');window.copied=text}
   }}))
-  assert.equal(await page.locator('.copy-code').count(),6)
+  assert.equal(await page.locator('.copy-code').count(),8)
   const js=page.locator('.code-block:has(code.language-js)')
   await js.screenshot({path:'.tmp/copy-code.png'})
   await js.getByRole('button',{name:'复制代码'}).tap()

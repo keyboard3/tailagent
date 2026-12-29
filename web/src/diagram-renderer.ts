@@ -1,7 +1,7 @@
 import DOMPurify from 'dompurify'
 import type { DiagramResult } from './markdown'
 
-type WorkerResult = { svg: string; width: number; height: number } | { error: string }
+type WorkerResult = { svg: string; width: number; height: number } | { error: string; syntaxError?: boolean }
 
 const renderError = { error: 'Mermaid 图无法绘制。' }
 const maxSourceLength = 12_000
@@ -94,24 +94,52 @@ function sanitizeDiagram(id: string, result: Extract<WorkerResult, { svg: string
   return { svg: svg.outerHTML }
 }
 
-function sourceError(source: string) {
+// Rebuild node styles from literal values only. Never forward arbitrary CSS.
+function normalizeStyles(source: string, omit = false) {
+  return source.replace(/(^|[;\n])([ \t]*)style\b([^;\n]*)/gi, (_, separator, indent, body: string) => {
+    const match = /^[ \t]+([\p{L}\p{N}_-]+)[ \t]+(.+)$/u.exec(body)
+    if (omit || !match) return separator
+    const declarations: string[] = []
+    for (const entry of match[2].split(',')) {
+      const [key, value, extra] = entry.split(':').map(part => part.trim())
+      if (!value || extra !== undefined) continue
+      if (key === 'stroke-width') {
+        if (!/^(?:\d+(?:\.\d+)?|\.\d+)(?:px)?$/.test(value) || parseFloat(value) > 16) continue
+      } else if (!['fill', 'stroke', 'color'].includes(key) ||
+        !/^(?:#[a-f\d]{3,4}|#[a-f\d]{6}|#[a-f\d]{8}|[a-z]+)$/i.test(value) ||
+        !CSS.supports('color', value)) continue
+      declarations.push(key + ':' + value)
+    }
+    return declarations.length ? separator + indent + 'style ' + match[1] + ' ' + declarations.join(',') : separator
+  })
+}
+
+function sourceError(source: string, flowchart: boolean) {
   if (source.length > maxSourceLength) return 'Mermaid 源码超过长度限制。'
   const inspected = source.replace(/<br[ \t]*\/?>/gi, '')
-  const directives = /^\s*---(?:[\t ]*\n|$)|%%\s*\{|(?:^|[;\n])\s*(?:click|link|links|style|classDef|linkStyle)\b/i
+  const directives = /^\s*---(?:[\t ]*\n|$)|%%\s*\{|(?:^|[;\n])\s*(?:click|link|links|classDef|linkStyle)\b/i
   const externalContent = /[a-z][a-z\d+.-]*:\/\/|(?:^|[\s("'=])\/\/[^\s/]+|\b(?:javascript|data|file|blob|mailto):|\burl\s*\(|\]\(/i
   const markup = /<\/?[a-z][a-z\d:-]*(?:[ \t][^<>\r\n]*|\/?)>|[\w-]+\s*:\s*image\b|@\{[^}]*\b(?:img|image)\s*:/i
-  if (directives.test(inspected) || externalContent.test(inspected) || markup.test(inspected)) {
+  if (directives.test(inspected) || externalContent.test(inspected) || markup.test(inspected) ||
+      (!flowchart && /(?:^|[;\n])\s*style\b/i.test(inspected))) {
     return 'Mermaid 源码包含外部资源、交互或自定义配置。'
   }
 }
 
 export function renderDiagram(source: string, isCurrent: () => boolean): Promise<DiagramResult> {
-  const error = sourceError(source)
+  source = source.replace(/\r\n?/g, '\n')
+  const flowchart = /^\s*(?:(?:%%[^\n]*)\n\s*)*(?:flowchart|graph)\b/i.test(source)
+  const error = sourceError(source, flowchart)
   if (error) return Promise.resolve({ error })
   const result = queue.then(async () => {
     if (!isCurrent()) return renderError
     const id = `codex-diagram-${++sequence}`
-    const result = await requestDiagram(id, source)
+    const normalized = flowchart ? normalizeStyles(source) : source
+    let result = await requestDiagram(id, normalized)
+    if (flowchart && 'error' in result && result.syntaxError && isCurrent()) {
+      const plain = normalizeStyles(normalized, true)
+      if (plain !== normalized) result = await requestDiagram(id, plain)
+    }
     if ('error' in result) return result
     return isCurrent() ? sanitizeDiagram(id, result) : renderError
   }).catch(() => renderError)

@@ -112,8 +112,13 @@ async function handleLocalLink(event: MouseEvent) {
 .markdown :deep(.mermaid-source > summary) {
   width: fit-content;
   margin-block: .3em;
-  color: var(--link);
+  color: light-dark(#696969, #aeaeae);
+  font-size: .9em;
   cursor: pointer;
+}
+
+.markdown :deep(.mermaid-source > summary::marker) {
+  font-size: .8em;
 }
 
 .markdown :deep(.mermaid-error),
