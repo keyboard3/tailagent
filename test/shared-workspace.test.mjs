@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { EventEmitter } from 'node:events';
+import { createSharedEvents } from '../src/shared-events.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -363,4 +365,44 @@ test('file changes require a current session and a read-only route with opaque f
   await assert.rejects(call(path+'?file=../secret'));
   await assert.rejects(call(path, {action:'stage'}));
   await assert.rejects(request(path,undefined,{method:'GET',generation:'expired'}));
+});
+
+test('shared live requires current device, generation and thread before sending public deltas', async t => {
+  const { request, shared, id, turnId, itemId, generation } = await fixture(t);
+  const events = createSharedEvents();
+  t.after(() => events.reset());
+  shared.listen = events.listen;
+  shared.resolveThread = async key => key === id ? { id } : null;
+  const frames = [];
+  const response = () => Object.assign(new EventEmitter(), {
+    writeHead(status, headers) {
+      assert.equal(status, 200);
+      assert.match(headers['Content-Type'], /ndjson/);
+    },
+    write(line) { frames.push(JSON.parse(line)); },
+    end() { this.writableEnded = true; }
+  });
+  const stream = response();
+  const open = (key, options = {}) => request('/threads/' + key + '/live', undefined,
+    { method: 'GET', stream, generation, ...options });
+  await assert.rejects(open(id, { generation: 'stale' }), { statusCode: 409 });
+  await assert.rejects(open(id, { authorize: async () => { throw Error('revoked'); } }), /revoked/);
+  await assert.rejects(open(randomUUID()), { statusCode: 404 });
+  assert.equal(frames.length, 0);
+  await open(id);
+  const send = (method, params) => events.receive({ method, params: { threadId: id, turnId, ...params } });
+  const item = { type: 'agentMessage', phase: 'final_answer', id: itemId };
+  send('item/started', { item: { ...item, hidden: true } });
+  send('item/agentMessage/delta', { itemId, delta: 'hidden' });
+  send('item/started', { item });
+  send('item/agentMessage/delta', { threadId: randomUUID(), itemId, delta: 'other' });
+  send('item/agentMessage/delta', { itemId, delta: '你好' });
+  send('item/agentMessage/delta', { itemId, delta: '！' });
+  assert.deepEqual(frames.map(f => [f.type, f.kind, f.text, f.offset]), [
+    ['ready', undefined, undefined, undefined], ['delta', 'answer', '你好', 0], ['delta', 'answer', '！', 2]
+  ]);
+  events.reset();
+  assert.equal(stream.writableEnded, true);
+  await open(id, { stream: response() });
+  assert.deepEqual(frames.slice(3), [{ type: 'ready' }]);
 });

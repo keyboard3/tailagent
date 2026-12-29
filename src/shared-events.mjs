@@ -1,3 +1,4 @@
+import { createOwnerLive } from './owner-live.mjs';
 import { settingView } from './shared-controls.mjs';
 import { randomUUID } from 'node:crypto';
 import { cuaToolInfo } from './shared-steps.mjs';
@@ -36,17 +37,30 @@ export function createSharedEvents() {
   const settings = new Map();
   const runningTools = new Map();
   let epoch = randomUUID();
+  let live = createOwnerLive();
+  function listen(id, res, verify) { live.listen(id, res, verify); }
   function clearTools(threadId, turnId) {
     for (const [key, entry] of runningTools) {
       if (entry.threadId === threadId && (turnId == null || entry.turnId === turnId)) runningTools.delete(key);
     }
   }
   function reset() {
+    live.dispose();
+    live = createOwnerLive();
     requests.clear(); settings.clear(); runningTools.clear(); epoch = randomUUID();
   }
   function receive(message, reply) {
     const { id, method, params: p } = message;
     if (!p || typeof p.threadId !== 'string') return;
+    // Tool data and approval requests stay on the existing snapshot path.
+    if (method === 'item/agentMessage/delta') {
+      live.event(method, p);
+      return;
+    }
+    if (method === 'turn/started' || method === 'turn/completed' || method === 'thread/closed' ||
+        ((method === 'item/started' || method === 'item/completed') && p.item?.type === 'agentMessage')) {
+      live.event(method, p);
+    }
     const threadId = p.threadId;
     if (method === 'thread/closed' || method === 'turn/started') clearTools(threadId);
     if (method === 'turn/completed') clearTools(threadId, p.turn?.id ?? p.turnId);
@@ -145,5 +159,5 @@ export function createSharedEvents() {
       kind: message.method === 'item/tool/requestUserInput' ? 'answer' : 'approval'
     }));
   }
-  return { receive, reset, list, liveToolSteps, answer, settings, pendingSignals, get pending() { return requests.size; }, get epoch() { return epoch; } };
+  return { receive, reset, listen, list, liveToolSteps, answer, settings, pendingSignals, get pending() { return requests.size; }, get epoch() { return epoch; } };
 }

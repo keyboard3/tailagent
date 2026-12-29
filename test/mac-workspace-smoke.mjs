@@ -21,6 +21,7 @@ const unread=[1,2].map(n=>({id:randomUUID(),title:'回复'+n,updatedAt:Date.now(
 threads.push(...unread)
 let running=true
 let toolStatus
+let commandProgress=false
 function toolSteps(status) {
   if (!status) return []
   const call = (id,title,status,appId) => ({
@@ -35,6 +36,9 @@ function toolSteps(status) {
   ]},[{id:'p'}])
 }
 let edit
+let steer
+let steeredItem
+const steerText='请继续核对计算结果'
 const runId=randomUUID()
 const project = {key:'p'.repeat(43),name:'测试项目',parent:'工作区'}
 let available = false
@@ -44,6 +48,7 @@ try {
   const page = await browser.newPage({...devices['iPhone 13']})
   page.setDefaultTimeout(10000)
   page.on('pageerror', error => errors.push(error))
+  await page.clock.install()
   await page.route('**/*',async route => {
     try {
       const req = route.request()
@@ -65,6 +70,9 @@ try {
       const target = path.slice(prefix.length)
       if (target === '/status') return await route.fulfill({json:session})
       assert.equal(req.headers()['x-owner-generation'],session.generation)
+      // Exercise snapshot progress updates without an open streaming connection.
+      if (req.method() === 'GET' && threads.some(row => target === '/threads/'+row.id+'/live'))
+        return await route.fulfill({status:204})
       if (req.method() === 'POST') {
         if(target.endsWith('/read')){
           const row=unread.find(r=>target==='/threads/'+r.id+'/read')
@@ -73,13 +81,23 @@ try {
           return await route.fulfill({json:{cleared:true}})
         }
         if(target==='/threads/'+id){
-          if(req.postDataJSON().action==='rename'){
-            assert.equal(req.postDataJSON().name,'原生新标题')
+          const body=req.postDataJSON()
+          if(body.action==='rename'){
+            assert.equal(body.name,'原生新标题')
             threads[0].title='原生新标题'
             return await route.fulfill({json:{state:'confirmed',name:threads[0].title}})
           }
+          if(body.action==='steer'){
+            assert.equal(steer,undefined)
+            assert.equal(body.turnId,runId)
+            assert.equal(body.expectedTurnId,runId)
+            assert.equal(body.text,steerText)
+            assert.ok(body.clientId)
+            steer=body
+            return await route.fulfill({json:{state:'accepted'}})
+          }
           assert.equal(edit,undefined)
-          edit=req.postDataJSON()
+          edit=body
           assert.equal(edit.action,'edit')
           assert.equal(edit.expectedTurnId,runId)
           assert.equal(edit.editItemId,'user')
@@ -106,11 +124,11 @@ try {
       }
       const row = threads.find(t=>target==='/threads/'+t.id)
       if(row?.id===id && running)return await route.fulfill({json:{
-        turns:[{id:runId,status:'inProgress',activity:{total:1,thinking:true,groups:[{kind:'command',total:1,running:0,failed:0}]},
-          steps:[{after:'a',kind:'search',state:'done',count:2},{after:'a',kind:'command',state:'done',count:3},{after:'p',kind:'read',file:'activity.ts',state:'done',count:1},...toolSteps(toolStatus)],
+        turns:[{id:runId,status:'inProgress',activity:{total:1,thinking:!commandProgress,groups:[{kind:'command',total:1,running:0,failed:0}]},
+          steps:[{after:'a',kind:'search',state:'done',count:2},{after:'a',kind:'command',state:'done',count:3},{after:'p',kind:'read',file:'activity.ts',state:'done',count:1},...toolSteps(toolStatus),...(commandProgress ? [{after:'p',kind:'command',state:'done',count:2}] : [])],
           items:[{id:'q',kind:'progress',text:'',questions:[{key:'q',title:'允许显示这张图片吗？',options:['允许']}]},
             {id:'a',kind:'user',text:'允许',replies:[{key:'q',question:'允许显示这张图片吗？',answer:'允许'}]},
-            {id:'p',kind:'progress',text:'正在修正共享状态显示'}]}],
+            {id:'p',kind:'progress',text:commandProgress?'我先核对开发约定，再接通正文增量。':'正在修正共享状态显示'},...(steeredItem ? [steeredItem] : [])]}],
         activeId:runId,requests:[],settings:{},review:{turnId:runId,state:'tracking',checks:[]}
       }})
       const json = row ? {
@@ -156,6 +174,16 @@ try {
   assert.equal(await page.locator('.task-review').count(),0)
   assert.equal(await page.getByText('正在恢复实时连接').count(),0)
   await page.getByText('已搜索文件 2 次，已运行 3 条命令',{exact:true}).waitFor()
+  commandProgress=true
+  const summary=page.getByRole('button',{name:'核对开发约定',exact:true})
+  await summary.waitFor({timeout:6000})
+  assert.equal(await summary.getAttribute('aria-expanded'),'false')
+  assert.equal(await page.getByText('正在处理',{exact:true}).count(),0)
+  assert.equal(await page.getByText('接通正文增量',{exact:true}).count(),0)
+  assert.equal(await page.getByText(/已运行 2 条命令/).count(),0)
+  await summary.click()
+  await page.getByText(/已运行 2 条命令/).waitFor()
+  commandProgress=false
   toolStatus='inProgress'
   const group=page.locator('.phone-turn button[aria-expanded]').filter({hasText:'输入并核对'})
   await group.waitFor({timeout:4500})
@@ -179,6 +207,22 @@ try {
     assert.ok(await page.locator('.shared-chat').evaluate(el => el.scrollWidth <= el.clientWidth))
     if (process.env.CHECK_LAYOUT) await page.locator('.shared-chat').screenshot({path:'.tmp/chat-'+size.width+'.png'})
   }
+  const draft=page.getByLabel('会话草稿',{exact:true})
+  await draft.fill(steerText)
+  await page.getByRole('button',{name:'追加给当前轮次'}).click()
+  const steerEcho=page.locator('.phone-local')
+  const steerNotice=page.getByText('当前步骤结束后，追加消息可能才会显示。请勿重复发送。',{exact:true})
+  await steerEcho.getByText('追加已受理，等待会话显示',{exact:true}).waitFor()
+  assert.equal(await steerNotice.count(),0)
+  assert.equal(await page.getByText(steerText,{exact:true}).count(),1)
+  await page.clock.fastForward(30000)
+  await steerNotice.waitFor()
+  assert.equal(await page.getByText(steerText,{exact:true}).count(),1)
+  steeredItem={id:'steered',kind:'user',text:steer.text,clientId:steer.clientId}
+  await page.locator('[data-message="steered"]').getByText(steerText,{exact:true}).waitFor()
+  await steerEcho.waitFor({state:'detached'})
+  assert.equal(await steerNotice.count(),0)
+  assert.equal(await page.getByText(steerText,{exact:true}).count(),1)
   running=false
   await page.getByText('桌面任务的答复').waitFor()
   await page.getByText('原始问题').waitFor()
@@ -189,7 +233,6 @@ try {
   await page.getByRole('button',{name:'保存',exact:true}).click()
   await page.locator('.phone-header h1').filter({hasText:'原生新标题'}).waitFor()
   assert.equal(threads[0].title,'原生新标题')
-  const draft=page.getByLabel('会话草稿',{exact:true})
   await draft.fill('等待设置的草稿')
   assert.equal(await draft.inputValue(),'等待设置的草稿')
   await draft.fill('')

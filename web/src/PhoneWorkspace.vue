@@ -105,7 +105,7 @@ type Detail = {
   blocked?: string
   uncertain?: boolean
 }
-type Pending = { clientId: string; draft: string; card?: boolean; reviewOf?: string; cleared?: boolean; accepted?: boolean; queued?: boolean; attachmentNames?: string[] }
+type Pending = { clientId: string; draft: string; card?: boolean; reviewOf?: string; cleared?: boolean; accepted?: boolean; acceptedAt?: number; steerTurnId?: string; queued?: boolean; attachmentNames?: string[] }
 type Action = 'edit' | 'settings' | 'send' | 'steer' | 'interrupt' | 'answer' | 'desktop' | 'reclaim' | 'review'
 
 const props = defineProps<{
@@ -216,7 +216,12 @@ const echoDelayed = ref(false)
 watch(() => shared && pending.value?.accepted && pending.value.clientId, (key, _, cleanup) => {
   echoDelayed.value = false
   if (!key) return
-  const timer = window.setTimeout(() => { echoDelayed.value = true }, 30000)
+  const elapsed = Math.max(0, Date.now() - (pending.value?.acceptedAt ?? Date.now()))
+  if (elapsed >= 30000) {
+    echoDelayed.value = true
+    return
+  }
+  const timer = window.setTimeout(() => { echoDelayed.value = true }, 30000 - elapsed)
   cleanup(() => window.clearTimeout(timer))
 }, { immediate: true, flush: 'sync' })
 const lastSend = ref<{ total: number; relay?: number; first?: number }>()
@@ -355,6 +360,21 @@ const liveRequests = computed(() => detail.value?.requests ?? [])
 const blocked = computed(() => detail.value?.blocked?.trim() ?? '')
 const uncertain = computed(() => Boolean(detail.value?.uncertain))
 const awaitingEcho = computed(() => !!pending.value && !actionError.value && (!!action.value || desktopSending.value || !!pending.value.accepted))
+const pendingStatus = computed(() => {
+  const item = pending.value
+  if (item?.queued) return '已入队'
+  if (!item?.accepted) return desktopSending.value ? '正在发送…' : '尚未确认送达'
+  if (!shared) return '已受理，等待同步'
+  return item.steerTurnId ? '追加已受理，等待会话显示' : '已受理，等待会话显示'
+})
+const pendingHint = computed(() => {
+  const item = pending.value
+  if (!item?.accepted) return '发送结果待核对，请先确认会话中是否已有这条消息。'
+  if (shared && item.steerTurnId && item.steerTurnId === activeId.value && !syncError.value && !uncertain.value) {
+    return '当前步骤结束后，追加消息可能才会显示。请勿重复发送。'
+  }
+  return '请核对会话中的消息，避免重复发送。'
+})
 const desktopSupported = computed(() => props.threadDesktop === true && props.base === '/api/owner' && props.host === 'Windows')
 const reclaimWaiting = ref(false)
 const reclaiming = ref(new Set<string>())
@@ -416,7 +436,7 @@ const chrome = useImmersiveConversation({
   timeline, header: phoneTop, footer: composerRegion,
 })
 const { immersive } = chrome
-const streamThread = computed(() => shared || props.busy ? '' : selectedId.value)
+const streamThread = computed(() => remoteShared || props.busy ? '' : selectedId.value)
 const { connected, message, activity } = usePhoneLive(streamThread, props.generation, async initial => {
   const id = selectedId.value
   if (initial && detailInFlight?.id === id) return
@@ -439,6 +459,22 @@ function toggleProcess(id: string, event: MouseEvent) {
     details.closest('.phone-turn')?.scrollIntoView({block:'start'})
   })
 }
+// Only label the trailing command group. A later message supersedes its context.
+const commandGroup = computed(() => {
+  const turn = renderedTurns.value.at(-1)
+  if (!shared || !turn || turn.id !== activeId.value) return
+  const item = turn.items.at(-1)
+  if (!item || item.questions?.length || item.automation) return
+  const group = turn.steps?.filter(step => step.after === item.id)
+  if (!group?.some(step => step.kind === 'command') ||
+      !group.every(step => ['command','read','search','list'].includes(step.kind) && step.state !== 'unknown')) return
+  // Use only the first explicit action from public commentary, never a later planned step.
+  const first = item.kind === 'progress' ? item.text.trim().split(/[，。；！？,;!?\n]/u, 1)[0].trim() : ''
+  const action = /^(?:我(?:会)?(?:先|正在)|我会|正在)(.{2,32})$/u.exec(first)?.[1]
+  const title = action && /^(?:核对|检查|验证|读取|查看|对比|排查|定位|运行|执行|测试|更新|修改|修复|修正|接通|整理|分析|确认|构建|部署|同步|搜索|梳理|查找|加载|补充|调整|清理|合并|安装|编译|审查|对齐).+/u.test(action)
+    && !/[<>#*\[\]`]/u.test(action) ? action : undefined
+  return { id: item.id, title }
+})
 const expandedTurns = ref(new Set<string>())
 watch(selectedId, () => expandedTurns.value.clear())
 const transcriptRows = computed(() => renderedTurns.value.map(turn => {
@@ -1241,11 +1277,16 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
     if (kind === 'desktop') openRequested = result.state === 'requested'
     if (submission) {
       if (desktopSends.value.get(id)?.clientId !== submission.clientId) return
+      const accepted = () => holdPending({
+        ...submission, accepted: true,
+        ...(shared ? { acceptedAt: Date.now() } : {}),
+        ...(shared && kind === 'steer' && typeof payload.turnId === 'string' ? { steerTurnId: payload.turnId } : {})
+      }, id)
       if (id !== selectedId.value) {
         rejected = result?.state === 'rejected'
         if (result?.state !== 'accepted') throw Error(result?.message || '没有收到提交回执。')
         if (submission.attachmentNames) attachmentsFor(id).clear()
-        holdPending({ ...submission, accepted: true }, id)
+        accepted()
         return
       }
       if (result?.state === 'rejected') {
@@ -1261,7 +1302,7 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
         firstOutput = { thread: id, turn: result.turnId, start: started }
         checkOutput()
       }
-      if (pending.value?.clientId === submission.clientId) holdPending({ ...submission, accepted: true })
+      if (pending.value?.clientId === submission.clientId) accepted()
     }
   } catch (error) {
     if (!destroyed && submission && id !== selectedId.value && desktopSends.value.get(id)?.clientId === submission.clientId) {
@@ -1883,7 +1924,8 @@ onBeforeUnmount(() => {
                   </template>
                 </ul>
               </article>
-              <SharedSteps v-if="steps.has(item.id)" :steps="steps.get(item.id)" />
+              <SharedSteps v-if="steps.has(item.id)" :steps="steps.get(item.id)"
+                :command-group="turn.id === activeId && commandGroup?.id === item.id ? commandGroup : undefined" />
               <ChangePreview v-if="!collapsed && turn.id !== pendingReviewId && editsAt(turn,item.id)" :edits="editsAt(turn,item.id)!" />
               </template>
               <div v-if="compactTools" class="phone-turn-tools">
@@ -1904,10 +1946,10 @@ onBeforeUnmount(() => {
 
             <article v-if="pending" class="phone-message phone-message--user phone-local" aria-label="你的消息">
               <div class="phone-user-bubble phone-echo">{{ [pending.draft, ...(pending.attachmentNames ?? [])].filter(Boolean).join('\n') }}</div>
-              <span class="phone-byline" role="status">{{ pending.queued ? '已入队' : pending.accepted ? (shared ? (echoDelayed ? '已受理，暂未同步' : activeId ? '执行中' : '思考中…') : '已受理，等待同步') : desktopSending ? '正在发送…' : '尚未确认送达' }}</span>
+              <span class="phone-byline" role="status">{{ pendingStatus }}</span>
             </article>
             <PhoneActivity v-if="activeId" :key="activeId" :activity="desktop || shared ? latestTurn?.activity : activity?.turn === activeId ? activity : undefined" :started="observedAt" :updates="shared ? 0 : progressCount"
-              :connected="(shared ? !busy : connected) && !syncError" :polling="shared" :inline-running="shared && latestTurn?.steps?.some(step => step.state === 'running')" :waiting="!!liveRequests.length" :stopping="action === 'interrupt'"
+              :connected="(shared ? !busy : connected) && !syncError" :polling="shared" :inline-summary="!!commandGroup" :inline-running="shared && latestTurn?.steps?.some(step => step.state === 'running')" :waiting="!!liveRequests.length" :stopping="action === 'interrupt'"
               :effort="detail?.settings?.reasoningEffort" :latest="activeMessage" />
             <section v-if="!shared && detail?.collaboration && !liveRequests.some(r => r.collaboration)" class="phone-requests" aria-label="Mac 协作">
               <details class="phone-request mac-result" :key="detail.collaboration.taskId">
@@ -2004,7 +2046,7 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="pending?.queued" class="phone-byline" role="status">消息已入队，等待桌面处理。请勿重复发送。</div>
             <div v-else-if="pending && !action && !desktopSending && (!pending.accepted || (shared ? echoDelayed : slowSend))" class="phone-byline" role="status">
-              <span>{{ pending.accepted ? '请核对会话中的消息，避免重复发送。' : '发送结果待核对，请先确认会话中是否已有这条消息。' }}</span>
+              <span>{{ pendingHint }}</span>
               <button v-if="!uncertain" class="phone-secondary" type="button"
                 :disabled="checking" @click="clearPendingAfterCheck">已核对会话，恢复操作</button>
             </div>

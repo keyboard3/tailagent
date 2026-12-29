@@ -18,7 +18,7 @@ export function createOwnerLive(){
     }
     if(method==='item/started'){
       const item=p.item
-      if(item?.type!=='agentMessage'||typeof item.id!=='string'||item.delivery==='async'||
+      if(item?.type!=='agentMessage'||typeof item.id!=='string'||item.delivery==='async'||item.hidden||item.restricted||
         (item.moderation?.display?item.moderation.display.mode!=='show':item.moderation?.moderated)||
         (item.phase!=null&&!['commentary','partial_answer','final_answer'].includes(item.phase)))return
       const msg={turn:p.turnId,item:item.id,kind:item.phase==='commentary'?'progress':'answer',text:''}
@@ -31,7 +31,7 @@ export function createOwnerLive(){
       const msg=items.get(id)
       if(msg&&msg.item===p.item?.id&&msg.turn===p.turnId)items.delete(id)
       const moderation=p.item?.moderation
-      if(moderation?.display?moderation.display.mode!=='show':moderation?.moderated){
+      if(p.item?.hidden||p.item?.restricted||(moderation?.display?moderation.display.mode!=='show':moderation?.moderated)){
         emit(id,{type:'sync',remove:p.item.id})
       }else if(['agentMessage','userMessage'].includes(p.item?.type))refresh(id)
     }else if(['turn/started','turn/completed','thread/closed'].includes(method)){

@@ -314,6 +314,18 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       if (ctx.method === 'POST' && pathname === '/threads') error.notDispatched = true;
       throw error;
     }
+    const live = /^\/threads\/([0-9a-f-]{36})\/live$/.exec(pathname);
+    if (live && ctx.method === 'GET' && ctx.stream) {
+      const id = live[1];
+      const validate = async () => {
+        await verify();
+        requireState(await shared.resolveThread(id), '会话不可用。', 404);
+        await verify();
+      };
+      // Detail reads own thread/resume. A stream never loads or changes a thread.
+      await validate();
+      return shared.listen(id, ctx.stream, validate);
+    }
     const result = await dispatch(pathname, searchParams, ctx.method, body, session, verify);
     await verify();
     return result;

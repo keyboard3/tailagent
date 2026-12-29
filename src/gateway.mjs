@@ -1115,6 +1115,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
 
   return {
     shared: controls && {
+      listen: sharedEvents.listen,
       available: controls.available,
       account: async authorize => ownerAccount({ client: sharedTransport, account: await identity(sharedTransport), authorize }),
       async browserTools(id, verify) {
