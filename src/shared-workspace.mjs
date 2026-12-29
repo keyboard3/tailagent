@@ -101,6 +101,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
   }
 
   async function markUnread(scope, threads) {
+    if (!threads.length) return;
     const replies = await shared.pageReplies(threads);
     const latest = new Map(replies.map(reply => [reply.thread.id, reply]));
     await Promise.all(threads.map(async thread => {
@@ -205,10 +206,10 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
           manage: true };
       }
       if (path === '/threads') {
-        const page = await gateway.list(cursor);
+        const page = await gateway.list(cursor, { chatsOnly: true });
         const threads = page.threads.filter(t => !t.sharedPin);
-        await markUnread(scope, threads);
-        return { threads, nextCursor: page.nextCursor };
+        await markUnread(scope, threads.filter(t => page.unreadIds?.has(t.id)));
+        return { threads, nextCursor: page.nextCursor, ...(page.projects && { projects: page.projects }) };
       }
       const creation = path.match(/^\/creations\/([\w-]+)$/);
       if (creation && uuid.test(creation[1])) {

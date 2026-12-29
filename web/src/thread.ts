@@ -7,6 +7,7 @@ export type Thread = {
   title: string
   project: string
   updatedAt: number
+  recencyAt?: number
   running?: boolean
   unreadReply?: UnreadReply
   reviewPending?: boolean

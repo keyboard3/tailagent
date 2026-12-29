@@ -1,7 +1,9 @@
-import { basename, dirname, isAbsolute } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, relative, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { projectManager } from './owner-projects.mjs';
-import { checked } from './project-folders.mjs';
+import { hashProjectKey, temporaryDirectory } from './shared-display.mjs';
+import { checked, safe } from './project-folders.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('base64url');
 function requireState(value, message) {
@@ -61,11 +63,24 @@ export function sharedControls({ client, identity, available, models, events, gu
     const rows = [manager.temporary];
     for (const thread of await recent()) {
       const cwd = thread.cwd;
-      if (typeof cwd !== 'string' || !isAbsolute(cwd) || !basename(cwd) || manager.isScratch(cwd) ||
+      if (typeof cwd !== 'string' || !isAbsolute(cwd) || !basename(cwd) || manager.isScratch(cwd) || temporaryDirectory(cwd) ||
           thread.attachedToThreadId != null || !await checked(cwd)) continue;
       rows.push({ cwd, name: basename(cwd), parent: basename(dirname(cwd)), projectId: thread.projectId ?? null, source: thread.id });
     }
-    rows.push(...await manager.catalog());
+    if (process.env.MOBIDESK_PROJECT_ROOTS !== undefined) {
+      rows.push(...await manager.catalog());
+    } else {
+      // Existing Desktop projects only. Keep folder browsing and creation scoped to the configured roots.
+      const registered = await manager.registered().catch(() => []);
+      for (const row of registered) {
+        const path = relative(homedir(), row.cwd);
+        const parts = path.split(sep);
+        // Codex keeps its own worktrees under a hidden directory. No other hidden paths qualify.
+        const worktree = parts.length >= 4 && parts[0] === '.codex' && parts[1] === 'worktrees';
+        if (isAbsolute(path) || !parts.slice(worktree ? 2 : 0).every(safe) || temporaryDirectory(row.cwd)) continue;
+        if (await checked(row.cwd)) rows.push(row);
+      }
+    }
     const choices = new Map();
     for (const row of rows) {
       const key = digest([account, row.projectId, row.cwd]);
@@ -78,7 +93,8 @@ export function sharedControls({ client, identity, available, models, events, gu
     const { models: items } = await models();
     await verify();
     return { models: items, projects: [...choices].map(([key, r]) => ({
-      key, name: r.name, parent: r.parent, temporary: !!r.temporary, source: r.source ?? ''
+      key, name: r.name, parent: r.parent, temporary: !!r.temporary, source: r.source ?? '',
+      ...(r.projectId && { groupKey: hashProjectKey(`project:${r.projectId}`) })
     })) };
   }
   async function manageProject(data, verifySession) {

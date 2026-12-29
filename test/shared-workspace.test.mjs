@@ -19,7 +19,7 @@ async function fixture(t, platform) {
   };
   const gateway = {
     shared,
-    list: async () => ({ threads: [{ id }, { id: randomUUID(), sharedPin: true }] }),
+    list: async () => ({ unreadIds: new Set([id]), threads: [{ id }, { id: randomUUID(), sharedPin: true }] }),
     history: async () => ({
       turns: [{ id: turnId, items: [{ images: [{ url: '/api/threads/' + id + '/images/key' }] }] }],
       shared: { turnId, version: 'settings', active: false }
@@ -139,7 +139,8 @@ test('paged reply lookup reads just the latest turn regardless of age and caches
     close() {},
     async request(method, params) {
       if (method === 'thread/list') return {
-        data: [{ id, ephemeral: false, source: 'vscode', archived: false }], nextCursor: null
+        data: [{ id, ephemeral: false, source: 'vscode', archived: false }], nextCursor: null,
+        readStates: { [id]: { firstUnread: { type: 'turn', turnId: 'old' } } }
       };
       assert.equal(method, 'thread/turns/list');
       assert.equal(params.limit, 1);
@@ -226,4 +227,54 @@ test('editing requires explicit replacement confirmation and consumes the reques
   assert.equal((await call(path,confirmed)).state,'accepted');
   assert.equal((await call(path,confirmed)).state,'unknown');
   assert.equal(writes,1);
+});
+
+test('shared lists filter executions before pagination and merge native unread state for pins and chats', async t => {
+  const { createGateway } = await import('../src/gateway.mjs');
+  const { records, account } = await fixture(t);
+  const row = (source, pinned = false) => ({
+    id: randomUUID(), source, ephemeral: false, parentThreadId: null, updatedAt: 100,
+    section: pinned ? { id: '01984de2-8f74-7c91-a3b2-5c5e937cf318' } : null
+  });
+  const read = row('vscode'), missing = row('cli'), unread = row('cli'), pinned = row('vscode', true);
+  const exec = row('exec', true), archived = { ...row('vscode'), archived: true };
+  const states = { [read.id]: { firstUnread: null } };
+  for (const r of [unread, pinned, exec, archived]) states[r.id] = { firstUnread: { type: 'turn', turnId: 'turn' } };
+  const turns = [], sources = [];
+  const transport = {
+    close() {},
+    async request(method, params) {
+      if (method === 'thread/turns/list') {
+        turns.push(params.threadId);
+        return { data: [{ id: 'turn', status: 'completed', completedAt: 1,
+          items: [{ id: 'answer', type: 'agentMessage', text: 'response', phase: 'final_answer' }] }], nextCursor: null };
+      }
+      assert.equal(method, 'thread/list');
+      const target = params.includedThreadIds?.[0];
+      if (target) return { data: [unread, pinned, exec, missing, read].filter(r => r.id === target), readStates: states, nextCursor: null };
+      sources.push(params.sourceKinds);
+      // Also check the defensive filter when a server ignores sourceKinds.
+      const data = params.sectionId ? [exec, pinned] : params.cursor ? [exec, unread] : [read, missing, exec, archived];
+      return { data, readStates: states, nextCursor: params.sectionId || params.cursor ? null : 'next' };
+    }
+  };
+  const gateway = createGateway({ transport, sharedAvailable: async () => true, sharedGuard: async () => ({ ok: true }),
+    identity: async () => account });
+  t.after(() => gateway.close());
+  const request = createSharedWorkspace({ gateway, records });
+  const { generation } = await request('/status', undefined, { method: 'GET' });
+  const list = (path = '/threads') => request(path, undefined, { method: 'GET', generation });
+  const first = await list();
+  assert.deepEqual(first.threads.map(r => r.id), [pinned.id, read.id, missing.id]);
+  assert.deepEqual(first.threads.map(r => !!r.unreadReply), [true, false, false]);
+  assert.equal(first.nextCursor, 'next');
+  const next = await list('/threads?cursor=next');
+  assert.deepEqual(next.threads.map(r => r.id), [unread.id]);
+  assert.ok(next.threads[0].unreadReply);
+  assert.deepEqual(sources, Array(3).fill(['vscode', 'cli']));
+  assert.deepEqual(turns, [pinned.id, unread.id]);
+  states[unread.id].firstUnread = null;
+  assert.equal((await list('/threads?cursor=next')).threads[0].unreadReply, undefined);
+  assert.deepEqual(await gateway.shared.pageReplies([{ id: unread.id }, { id: exec.id }, { id: missing.id }]), []);
+  assert.deepEqual(turns, [pinned.id, unread.id]);
 });

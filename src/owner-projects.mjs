@@ -87,5 +87,5 @@ export function projectManager({client,authorize,alone,canCreate=alone,account,r
       insist(await checked(dir),'临时工作目录不可用。')
     }
   }
-  return {registry:direct,manage,catalog,temporary,prepareScratch,isScratch:path=>!!path&&isAbsolute(path)&&same(path,scratch)}
+  return {registry:direct,manage,catalog,registered,temporary,prepareScratch,isScratch:path=>!!path&&isAbsolute(path)&&same(path,scratch)}
 }

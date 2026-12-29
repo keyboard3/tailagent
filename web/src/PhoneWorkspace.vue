@@ -3,6 +3,7 @@ import { editsAt, showPinAction } from './thread'
 import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import PlatformMenu from './PlatformMenu.vue'
 import WorkspaceHeading from './WorkspaceHeading.vue'
+import { groupProjects, type SidebarProject } from './sidebarProjects'
 import { useProjectPreview } from './projectPreview'
 import { composerKeys, useSlowSend } from './composer'
 import DeviceList from "./DeviceList.vue"
@@ -271,18 +272,8 @@ let timer: number | undefined
 let pollCount = 0
 
 const selected = computed(() => threads.value.find(thread => thread.id === selectedId.value))
-const projects = computed(() => {
-  const grouped = new Map<string, { key: string; name: string; rows: Thread[] }>()
-  for (const row of threads.value) {
-    if (!row.project || !row.projectKey) continue
-    const key = row.projectKey
-    if (!grouped.has(key)) grouped.set(key, { key, name: projectLabel(row.project), rows: [] })
-    const group = grouped.get(key)!
-    group.rows.push(row)
-  }
-  return [...grouped.values()]
-    .sort((a, b) => Math.max(...b.rows.map(t => t.updatedAt)) - Math.max(...a.rows.map(t => t.updatedAt)))
-})
+const desktopProjects = ref<SidebarProject[]>([])
+const projects = computed(() => groupProjects(desktopProjects.value, threads.value, projectLabel))
 const expanded = ref(new Set(restore('expanded-projects').split(',').filter(Boolean)))
 const projectPreview = useProjectPreview()
 const showAll = ref(false)
@@ -302,7 +293,7 @@ function toggleProject(key: string) {
 function draftContext(key = '', sources: string[] = []) {
   const id = key ? 'project:' + key : ''
   const scope = (name: string) => name === 'new-model' || name === 'new-effort' ? '' : id
-  return { id, sources,
+  return { id, sources, groupKey: shared ? key : undefined,
     restore: (name: string) => restore(name, scope(name)),
     store: (name: string, value: string) => store(name, value, scope(name)) }
 }
@@ -310,7 +301,7 @@ function resumeDraft() {
   if (creating.value && !props.initialNew) {
     try {
       const {key,sources} = JSON.parse(restore('writing-project'))
-      if (typeof key === 'string' && key && Array.isArray(sources) && sources.length &&
+      if (typeof key === 'string' && key && Array.isArray(sources) && (shared || sources.length) &&
         sources.every(id => typeof id === 'string')) return draftContext(key,sources)
     } catch { /* No project draft was selected. */ }
   }
@@ -598,24 +589,17 @@ async function togglePin(thread: Thread) {
     pinning.value = ''
   }
 }
-const olderThreads=ref<Thread[]>([])
-const listCursor=ref<string>()
-const loadingListPage=ref(false)
-async function loadNextPage(){
-  if(!listCursor.value||loadingListPage.value)return
-  loadingListPage.value=true
-  try{
-    const result=await props.api('/threads?cursor='+encodeURIComponent(listCursor.value))
-    if(destroyed)return
-    const known=new Set(sourceThreads.value.map(t=>t.id))
-    const rows:Thread[]=result.threads.filter((t:Thread)=>!known.has(t.id))
-    olderThreads.value.push(...rows)
-    listCursor.value=result.nextCursor
-    await readList(true)
-  }catch(e){listError.value=readableError(e,'无法读取更多会话。')}
-  finally{loadingListPage.value=false}
+type ThreadPage = { threads: Thread[]; activityRevision?: number; nextCursor?: string; projects?: SidebarProject[] }
+let loadedPages: ThreadPage[] = []
+const listCursor = ref<string>()
+const loadingListPage = ref(false)
+async function loadNextPage() {
+  if (!listCursor.value || loadingListPage.value) return
+  loadingListPage.value = true
+  try { await readList(true, false, true) }
+  finally { loadingListPage.value = false }
 }
-async function readList(force = false, refresh = false) {
+async function readList(force = false, refresh = false, extend = false) {
   if (listInFlight && !force) {
     if (refresh) listQueued = true
     return
@@ -624,13 +608,39 @@ async function readList(force = false, refresh = false) {
   const revision = ++listRevision
   listInFlight = true
   try {
-    const result = await props.api('/threads') as { threads: Thread[]; activityRevision?: number; nextCursor?:string }
-    if(shared){
-      const recent=new Set(result.threads.map(t=>t.id))
-      result.threads.push(...olderThreads.value.filter(t=>!recent.has(t.id)))
-      if(!olderThreads.value.length)listCursor.value=result.nextCursor
-    }
+    const head = await props.api('/threads') as ThreadPage
     if (destroyed || revision !== listRevision) return
+    const result = { ...head }
+    if (shared) {
+      const previous = loadedPages[0]
+      // Some servers keep the same cursor even when a chat moves across the boundary.
+      const unchanged = previous && previous.nextCursor === head.nextCursor &&
+        previous.threads.length === head.threads.length &&
+        head.threads.every((row, i) => row.id === previous.threads[i].id)
+      const pages = [head]
+      if (unchanged && (!force || extend)) pages.push(...loadedPages.slice(1))
+      // Rebuild from the new cursor chain. Allow one more page for a displaced tail
+      // when the user had reached the end. Never commit a partial or superseded read.
+      const wasComplete = loadedPages.length > 1 && !loadedPages.at(-1)?.nextCursor
+      const depth = loadedPages.length + Number(extend || (wasComplete && !unchanged))
+      const seen = new Set(pages.map(page => page.nextCursor))
+      while (pages.length < depth && pages.at(-1)?.nextCursor) {
+        const cursor = pages.at(-1)!.nextCursor!
+        const page = await props.api('/threads?cursor=' + encodeURIComponent(cursor)) as ThreadPage
+        if (destroyed || revision !== listRevision) return
+        if (page.nextCursor && seen.has(page.nextCursor)) throw Error('会话分页重复，请刷新。')
+        seen.add(page.nextCursor)
+        pages.push(page)
+      }
+      const rows = new Map<string, Thread>()
+      for (const page of pages) {
+        for (const row of page.threads) if (!rows.has(row.id)) rows.set(row.id, row)
+      }
+      result.threads = [...rows.values()]
+      loadedPages = pages
+      listCursor.value = pages.at(-1)?.nextCursor
+      if (head.projects) desktopProjects.value = head.projects
+    }
     for (const thread of result.threads) filterReceipt(thread.id, thread)
     listActivityRevision.value = result.activityRevision ?? 0
     for (const row of result.threads) {
@@ -1002,7 +1012,7 @@ async function checkSync() {
   if (syncing.value !== undefined || checking.value || action.value) return
   syncing.value = selectedId.value
   emit('refresh')
-  try { await Promise.all([readList(), readModels(), readDetail()]) }
+  try { await Promise.all([readList(true), readModels(), readDetail()]) }
   finally { syncing.value = undefined }
 }
 async function clearPendingAfterCheck() {
@@ -1537,7 +1547,7 @@ onBeforeUnmount(() => {
         <p v-if="batchNotice" class="phone-list-note" role="status">{{ batchNotice }}</p>
         <p v-if="listError" class="phone-list-note" role="status">{{ listError }}</p>
         <p v-else-if="listLoading" class="phone-list-note" role="status">正在读取会话…</p>
-        <p v-else-if="!threads.length" class="phone-list-note">暂无最近会话。</p>
+        <p v-else-if="!threads.length && !projects.length" class="phone-list-note">暂无最近会话。</p>
         <p v-if="pinError" class="phone-list-note" role="alert">{{ pinError }}</p>
         <section v-for="group in groups" :key="group.name" class="phone-group" :data-group="group.name">
           <h3 v-if="shared && group.name === '未读回复'" class="unread-heading">
@@ -1552,12 +1562,18 @@ onBeforeUnmount(() => {
               <div class="phone-folder-bar">
                 <button class="phone-folder-toggle" type="button" :aria-expanded="expanded.has(p.key)" @click="toggleProject(p.key)">
                   <ChevronRight :size="14" aria-hidden="true" /><Folder :size="16" aria-hidden="true" />
-                  <strong>{{ p.name }}</strong><small>{{ p.rows.length }}</small>
+                  <strong>{{ p.name }}</strong><small v-if="p.rows.length || !listCursor">{{ p.rows.length }}</small>
                 </button>
                 <button type="button" class="phone-icon phone-folder-add" :aria-label="'在 ' + p.name + ' 新建会话'"
                   :title="'在 ' + p.name + ' 新建会话'" :disabled="busy || !!action" @click="composeNew(p.key, p.rows)"><Plus :size="17" /></button>
               </div>
               <div v-if="expanded.has(p.key)" class="phone-folder-list">
+                <template v-if="!p.rows.length">
+                  <button v-if="listCursor" class="phone-more" type="button" :disabled="busy || loadingListPage" @click="loadNextPage">
+                    {{ loadingListPage ? '正在加载…' : '加载更早的会话' }}
+                  </button>
+                  <p v-else class="phone-list-note">暂无聊天</p>
+                </template>
                 <button v-for="row in p.preview.visible" :key="row.id" class="phone-folder-thread" type="button"
                   :aria-current="row.id === selectedId ? 'true' : undefined" :disabled="!!action || checking" @click="select(row.id)">
                   <Pin v-if="row.pinned" :size="13" aria-label="已置顶" />
@@ -1601,7 +1617,7 @@ onBeforeUnmount(() => {
     </aside>
 
     <main class="phone-main" :aria-label="selected ? titleOf(selected) : undefined" :inert="isNarrow && drawerOpen">
-      <PhoneNew v-if="creating" :shared="shared" :can-choose-access="canChooseAccess" ref="newPage" :key="newDraft.id" :sources="newDraft.sources" :api="api" :models="models" :models-loading="modelsLoading" :previous="previousId" :busy="busy"
+      <PhoneNew v-if="creating" :shared="shared" :can-choose-access="canChooseAccess" ref="newPage" :key="newDraft.id" :sources="newDraft.sources" :group-key="newDraft.groupKey" :api="api" :models="models" :models-loading="modelsLoading" :previous="previousId" :busy="busy"
         :store="newDraft.store" :restore="newDraft.restore" :new-id="requestClientId" :direct="direct" :attachments="attachmentsFor(newDraft.id)"
         :notice="newNotice" @open="created" />
       <div v-else-if="!selectedId" class="phone-empty">

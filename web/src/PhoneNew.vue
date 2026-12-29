@@ -7,12 +7,13 @@ import OwnerAttachments from './OwnerAttachments.vue'
 import type { OwnerAttachmentDraft } from './useOwnerAttachments'
 import { ArrowLeft, FolderPlus, FolderOpen, MessageCircle, ChevronRight } from 'lucide-vue-next'
 
-type Project = { key: string; name: string; parent: string; source: string; temporary?: boolean }
+type Project = { groupKey?: string; key: string; name: string; parent: string; source: string; temporary?: boolean }
 type FolderChoice = { key:string; name:string; root:boolean }
 type Model = { id: string; displayName: string; efforts: string[] }
 const props = defineProps<{
   notice?: string
   api: (path: string, body?: Record<string, unknown>) => Promise<any>
+  groupKey?: string
   sources: string[]; models: Model[]; busy: boolean; previous: string
   restore: (key: string) => string
   store: (key: string, value: string) => void
@@ -35,7 +36,7 @@ const reviewSupported = ref(false)
 const needsReview = ref(false)
 const sendKeys = composerKeys()
 const pendingFiles = ref(props.restore('new-pending-files'))
-const project = ref(props.sources.length && !pending.value ? '' : props.restore('new-project'))
+const project = ref((props.groupKey || props.sources.length) && !pending.value ? '' : props.restore('new-project'))
 const model = ref(props.restore('new-model'))
 const effort = ref(props.restore('new-effort'))
 const choices = ref<Project[]>([])
@@ -131,13 +132,14 @@ async function load() {
     reviewSupported.value = result.reviewSupported === true
     manage.value = !!result.manage
     temporary.value = result.temporary
-    if (props.sources.length && !pending.value) {
+    if ((props.groupKey || props.sources.length) && !pending.value) {
       props.store('new-project', '')
-      const matches = choices.value.filter(p => props.sources.includes(p.source))
+      const direct = props.groupKey ? choices.value.filter(p => p.groupKey === props.groupKey) : []
+      const matches = direct.length ? direct : choices.value.filter(p => props.sources.includes(p.source))
       project.value = matches.length === 1 ? matches[0].key : ''
       if (!project.value) {
         choices.value = matches.length ? matches : choices.value
-        error.value = matches.length ? '这个项目有多个工作目录，请选择一个。' : '项目目录已变化，请重新选择。'
+        error.value = matches.length ? '这个项目有多个工作目录，请选择一个。' : '项目目录不可用或已变化，请重新选择。'
         if (!sheet.value?.open) sheet.value?.showModal()
       }
     } else if (!current.value && !pending.value) {
