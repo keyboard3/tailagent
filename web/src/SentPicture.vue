@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ZoomSurface from './ZoomSurface.vue'
 import { inject, computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { FileText, RotateCw, X, ZoomIn, ZoomOut } from 'lucide-vue-next'
 
@@ -11,6 +12,12 @@ const opened = ref(false)
 const zoom = ref(false)
 const failure = ref<'retry' | 'missing'>()
 const url = ref('')
+const aspect = ref<string>()
+function rememberSize(event: Event) {
+  const image = event.target as HTMLImageElement
+  if (props.source && image.naturalWidth && image.naturalHeight)
+    aspect.value = image.naturalWidth + ' / ' + image.naturalHeight
+}
 const active = computed(() => (visible.value || opened.value) && !failure.value)
 let observer: IntersectionObserver | undefined
 
@@ -77,14 +84,14 @@ function imageError(event: Event) {
 </script>
 
 <template>
-  <li ref="item" :class="failure === 'missing' ? 'sent-file' : 'sent-picture'">
+  <li ref="item" :class="failure === 'missing' ? 'sent-file' : 'sent-picture'" :style="{aspectRatio:aspect}">
     <template v-if="failure === 'missing'"><FileText :size="15" />{{ name }}</template>
     <button v-else-if="failure === 'retry'" type="button" class="sent-retry" :aria-label="'重试加载 · ' + name"
       :title="name" @click="failure = undefined"><RotateCw :size="18" />重试</button>
     <span v-else-if="!url" class="sent-placeholder" :title="name">{{ name }}</span>
     <template v-else>
       <button type="button" class="sent-thumbnail" :data-source="source" :aria-label="'查看大图 · ' + name" :title="name" @click="preview">
-        <img :key="url" :src="url" :alt="name" decoding="async" @error="imageError" />
+        <img :key="url" :src="url" :alt="name" decoding="async" @load="rememberSize" @error="imageError" />
       </button>
       <dialog ref="dialog" class="picture-preview" aria-label="图片预览" @close="opened = false" @click.self="dialog?.close()">
         <div class="picture-controls">
@@ -94,9 +101,9 @@ function imageError(event: Event) {
           </button>
           <button type="button" aria-label="关闭图片" @click="dialog?.close()"><X /></button>
         </div>
-        <div v-if="opened" class="picture-scroll" :class="{ original: zoom }" @click.self="dialog?.close()">
-          <img :src="url" :alt="name" @click="zoom = !zoom" @error="imageError" />
-        </div>
+        <ZoomSurface v-model:zoom="zoom" v-if="opened" class="picture-scroll" :class="{ original: zoom }" @dismiss="dialog?.close()">
+          <img :src="url" :alt="name" @error="imageError" />
+        </ZoomSurface>
       </dialog>
     </template>
   </li>

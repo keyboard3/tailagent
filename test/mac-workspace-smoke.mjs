@@ -22,6 +22,8 @@ threads.push(...unread)
 let running=true
 let toolStatus
 let commandProgress=false
+const toolTitle = '输入并核对 123 × 456 ' + '计算结果'.repeat(15)
+const edits = {limited:false,files:[{afterItemId:'p',path:'activity.ts',kind:'add',text:'export const activity = true',truncated:false}]}
 function toolSteps(status) {
   if (!status) return []
   const call = (id,title,status,appId) => ({
@@ -32,7 +34,7 @@ function toolSteps(status) {
     {id:'p'},
     ...['first','second'].map(id=>({id,type:'commandExecution',status:'failed'})),
     call('calc','核对计算器模式','completed','com.apple.calculator'),
-    call('menu','检查窗口菜单','failed'),call('input','输入并核对 123 × 456',status)
+    call('menu','检查窗口菜单','failed'),call('input',toolTitle,status)
   ]},[{id:'p'}])
 }
 let edit
@@ -124,15 +126,15 @@ try {
       }
       const row = threads.find(t=>target==='/threads/'+t.id)
       if(row?.id===id && running)return await route.fulfill({json:{
-        turns:[{id:runId,status:'inProgress',activity:{total:1,thinking:!commandProgress,groups:[{kind:'command',total:1,running:0,failed:0}]},
-          steps:[{after:'a',kind:'search',state:'done',count:2},{after:'a',kind:'command',state:'done',count:3},{after:'p',kind:'read',file:'activity.ts',state:'done',count:1},...toolSteps(toolStatus),...(commandProgress ? [{after:'p',kind:'command',state:'done',count:2}] : [])],
+        turns:[{id:runId,status:'inProgress',edits,activity:{total:1,thinking:!commandProgress,groups:[{kind:'command',total:1,running:0,failed:0}]},
+          steps:[{after:null,kind:'list',state:'done',count:1},{after:'a',kind:'search',state:'done',count:2},{after:'a',kind:'command',state:'done',count:3},{after:'p',kind:'read',file:'activity.ts',state:'done',count:1},...toolSteps(toolStatus),...(commandProgress ? [{after:'p',kind:'command',state:'done',count:2}] : [])],
           items:[{id:'q',kind:'progress',text:'',questions:[{key:'q',title:'允许显示这张图片吗？',options:['允许']}]},
             {id:'a',kind:'user',text:'允许',replies:[{key:'q',question:'允许显示这张图片吗？',answer:'允许'}]},
             {id:'p',kind:'progress',text:commandProgress?'我先核对开发约定，再接通正文增量。':'正在修正共享状态显示'},...(steeredItem ? [steeredItem] : [])]}],
         activeId:runId,requests:[],settings:{},review:{turnId:runId,state:'tracking',checks:[]}
       }})
       const json = row ? {
-        review:{turnId:runId,state:'pending',replyId:'answer',checks:[]},turns:[{id:runId,status:'completed',finalId:'answer',editItemId:'user',
+        review:{turnId:runId,state:'pending',replyId:'answer',checks:[]},turns:[{id:runId,status:'completed',finalId:'answer',editItemId:'user',edits,
           steps:[{after:'p',kind:'command',state:'done',count:2},...toolSteps('completed')],
           items:[{id:'user',kind:'user',text:edit?.text??'原始问题',clientId:edit?.clientId},{id:'p',kind:'progress',text:'正在修正共享状态显示'},{id:'answer',kind:'answer',text:row.title+'的答复'}]}],
         activeId:null,requests:[],settings:{},macVerificationSupported:true
@@ -163,9 +165,18 @@ try {
   await page.locator('[data-group="未读回复"]').waitFor({state:'detached'})
   assert.ok(unread.every(row=>!row.unreadReply && row.reviewPending))
   await page.locator('[data-thread-id="'+id+'"] .phone-thread').first().click()
-  await page.getByText('正在思考',{exact:true}).waitFor()
   assert.equal(await page.locator('.workspace-context').textContent(),'· '+host)
-  await page.getByText('已查看 activity.ts',{exact:true}).waitFor()
+  const turn = page.locator('.phone-turn')
+  const summary = turn.locator('.step-toggle')
+  const latestStep = summary.locator('.step-label')
+  const record = turn.getByRole('list',{name:'工具操作记录'})
+  await summary.getByText('已查看 activity.ts',{exact:true}).waitFor()
+  await turn.getByLabel('代码变更').waitFor()
+  const initialHeight = (await turn.boundingBox()).height
+  assert.equal(await summary.count(),1)
+  assert.equal(await summary.getAttribute('aria-expanded'),'false')
+  assert.equal(await record.count(),0)
+  assert.equal(await page.locator('.phone-activity').count(),0)
   assert.equal(await page.getByText('允许显示这张图片吗？',{exact:true}).count(),1)
   assert.equal(await page.locator('.phone-questions').count(),0)
   assert.equal(await page.locator('.question-replies').evaluate(el => getComputedStyle(el).backgroundColor),'rgb(231, 243, 255)')
@@ -173,40 +184,48 @@ try {
   assert.equal(await page.locator('.tool-activity').count(),0)
   assert.equal(await page.locator('.task-review').count(),0)
   assert.equal(await page.getByText('正在恢复实时连接').count(),0)
-  await page.getByText('已搜索文件 2 次，已运行 3 条命令',{exact:true}).waitFor()
   commandProgress=true
-  const summary=page.getByRole('button',{name:'核对开发约定',exact:true})
-  await summary.waitFor({timeout:6000})
+  await latestStep.getByText('已运行 2 条命令',{exact:true}).waitFor({timeout:6000})
   assert.equal(await summary.getAttribute('aria-expanded'),'false')
-  assert.equal(await page.getByText('正在处理',{exact:true}).count(),0)
-  assert.equal(await page.getByText('接通正文增量',{exact:true}).count(),0)
-  assert.equal(await page.getByText(/已运行 2 条命令/).count(),0)
-  await summary.click()
-  await page.getByText(/已运行 2 条命令/).waitFor()
+  await turn.getByText('我先核对开发约定，再接通正文增量。',{exact:true}).waitFor()
+  assert.equal(await turn.getByText('已运行 3 条命令',{exact:true}).count(),0)
   commandProgress=false
   toolStatus='inProgress'
-  const group=page.locator('.phone-turn button[aria-expanded]').filter({hasText:'输入并核对'})
-  await group.waitFor({timeout:4500})
-  assert.equal(await group.getAttribute('aria-expanded'),'true')
-  await page.locator('.shared-step.running').filter({hasText:'输入并核对'}).waitFor()
-  await page.locator('.shared-step.failed').filter({hasText:'检查窗口菜单'}).waitFor()
+  await summary.getByText(toolTitle,{exact:true}).waitFor({timeout:6000})
+  await summary.getByText('运行中',{exact:true}).waitFor()
+  assert.equal(await summary.getAttribute('aria-expanded'),'false')
+  assert.equal(await summary.count(),1)
+  assert.equal((await turn.boundingBox()).height,initialHeight)
   assert.equal(await page.locator('.phone-activity').count(),0)
-  await group.click()
-  assert.equal(await group.getAttribute('aria-expanded'),'false')
-  assert.match(await group.innerText(),/3 项未成功/)
-  await page.getByText('核对计算器模式',{exact:true}).waitFor({state:'hidden'})
+  const stepAnimation = () => latestStep.locator('.step-text').evaluate(el => getComputedStyle(el).animationName)
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  assert.match(await stepAnimation(),/^step-enter(?:-|$)/)
+  await page.emulateMedia({reducedMotion:'reduce'})
+  assert.equal(await stepAnimation(),'none')
+  await page.emulateMedia({reducedMotion:null})
+  await summary.click()
+  assert.equal(await summary.getAttribute('aria-expanded'),'true')
+  await record.locator('.shared-step.running').filter({hasText:toolTitle}).waitFor()
+  await record.locator('.shared-step.failed').filter({hasText:'检查窗口菜单'}).waitFor()
+  assert.deepEqual(await record.locator('.shared-step > span:first-of-type').allTextContents(),[
+    '已列出目录','已搜索文件 2 次','已运行 3 条命令','已查看 activity.ts','运行命令 2 次','核对计算器模式','检查窗口菜单',toolTitle,
+  ])
+  await summary.click()
+  await record.waitFor({state:'hidden'})
   toolStatus='completed'
-  await page.getByText('正在思考',{exact:true}).waitFor()
-  assert.equal(await group.getAttribute('aria-expanded'),'false')
-  await group.click()
-  await page.getByText('核对计算器模式',{exact:true}).waitFor()
+  await summary.getByText('已完成',{exact:true}).waitFor()
+  assert.equal(await summary.getAttribute('aria-expanded'),'false')
   const mobile = page.viewportSize()
-  for (const size of [{width:1024,height:768}, mobile]) {
+  for (const size of [{width:320,height:568},{width:1024,height:768},mobile]) {
     await page.setViewportSize(size)
     await page.locator('.shared-chat').waitFor()
     assert.ok(await page.locator('.shared-chat').evaluate(el => el.scrollWidth <= el.clientWidth))
+    const {height} = await summary.boundingBox()
+    assert.equal(height, size.width <= 700 ? 44 : 32)
     if (process.env.CHECK_LAYOUT) await page.locator('.shared-chat').screenshot({path:'.tmp/chat-'+size.width+'.png'})
   }
+  await summary.click()
+  await record.getByText('核对计算器模式',{exact:true}).waitFor()
   const draft=page.getByLabel('会话草稿',{exact:true})
   await draft.fill(steerText)
   await page.getByRole('button',{name:'追加给当前轮次'}).click()
@@ -226,6 +245,10 @@ try {
   running=false
   await page.getByText('桌面任务的答复').waitFor()
   await page.getByText('原始问题').waitFor()
+  await summary.getByText('7 项工具操作',{exact:true}).waitFor()
+  await summary.getByText('3 项未成功',{exact:true}).waitFor()
+  assert.equal(await summary.getAttribute('aria-expanded'),'false')
+  await record.waitFor({state:'hidden'})
   await page.getByRole('button',{name:'重命名会话'}).click()
   const rename=page.locator('dialog[open] input')
   assert.equal(await rename.inputValue(),'桌面任务')
@@ -237,6 +260,7 @@ try {
   assert.equal(await draft.inputValue(),'等待设置的草稿')
   await draft.fill('')
   assert.equal(await page.locator('.shared-step,.phone-message--progress,.phone-finished,.phone-activity').count(),0)
+  assert.equal(await turn.getByLabel('代码变更').count(),0)
   assert.equal(await page.getByText(/主控|接管|交还|待验收|完成后验收|将此会话交给桌面|Mac 验证模板/).count(),0)
   assert.equal(await page.locator('.task-review').count(),0)
   await page.getByRole('button',{name:'复制回答'}).click()
@@ -244,11 +268,16 @@ try {
   assert.equal(await page.evaluate(()=>window.mockCopy),'桌面任务的答复')
   await page.getByLabel('更多操作').click()
   await page.getByRole('button',{name:'查看执行过程'}).click()
-  await page.getByText('已运行 2 条命令').waitFor()
-  await page.getByText('核对计算器模式',{exact:true}).waitFor()
+  await turn.getByText('正在修正共享状态显示',{exact:true}).waitFor()
+  await turn.getByLabel('代码变更').waitFor()
+  await summary.click()
+  await record.getByText('已运行 2 条命令',{exact:true}).waitFor()
+  await record.getByText('核对计算器模式',{exact:true}).waitFor()
+  await summary.click()
   await page.getByLabel('更多操作').click()
   await page.getByRole('button',{name:'收起执行过程'}).click()
-  assert.equal(await page.locator('.shared-step').count(),0)
+  await record.waitFor({state:'hidden'})
+  await turn.getByLabel('代码变更').waitFor({state:'hidden'})
   await page.getByLabel('编辑消息',{exact:true}).click()
   const editor=page.getByLabel('编辑消息正文')
   assert.equal(await editor.inputValue(),'原始问题')

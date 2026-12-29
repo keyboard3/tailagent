@@ -87,7 +87,7 @@ markdown.renderer.rules.fence = (tokens, index, options, env, renderer) => {
   }
   const result = diagrams.get(diagramKey(index, token))
   const preview = result && 'svg' in result
-    ? `<div class="mermaid-preview" tabindex="0" role="region" aria-label="Mermaid 图">${result.svg}</div>`
+    ? `<button type="button" class="mermaid-preview" aria-haspopup="dialog" aria-label="放大查看 Mermaid 图">${result.svg}</button>`
     : result
       ? `<p class="mermaid-error" role="status">${escape(result.error)}</p>`
       : '<p class="mermaid-loading" role="status">正在绘制 Mermaid 图…</p>'

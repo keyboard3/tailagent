@@ -18,7 +18,7 @@ const body = [
   '[官网](https://example.org/path?q=1&x=2) [本地源码](/Users/sample/src/App.vue#L12)',
   '![远端图](https://outside.invalid/photo.jpg) [拒绝](javascript:alert(1))',
   fence('flowchart TD\nA["手机<br/>浏览器"] -->|"内部消息"| B[桌面]\n  style B fill:#fff3cd,stroke:#d69e00,stroke-width:2px,color:#123456,font-size:90px\nstyle A opacity:0'),
-  fence('sequenceDiagram\nAlice->>Bob: hello'),
+  fence('sequenceDiagram\niframe->>统一调度器: 申请指定任务的调度许可\n统一调度器->>执行器: 允许执行或等待\n执行器-->>iframe: 返回结果'),
   fence('flowchart TD\nA --> ['),
   fence('flowchart TD\nA --> B; style B fill:url(https://outside.invalid/image)'),
   fence('graph LR\nA --> B; style B fill:red; click B callback'),
@@ -56,6 +56,7 @@ try {
   page.on('pageerror',err=>issues.push(err.message))
   page.on('console',m=>{if(m.type()==='error') console.log(m.text().slice(0,200))})
   await page.route('**/*',route=>{
+    if(route.request().url()===origin+'/api/shared/status')return route.fulfill({json:{available:false}})
     if(route.request().url()===origin+'/api/owner/status')
       return route.fulfill({json:{mode:'desktop',host:'Mac',local:true,generation:id}})
     if(new URL(route.request().url()).origin===origin)return route.continue()
@@ -115,16 +116,56 @@ try {
   await page.locator('.markdown-local-toggle').click()
   await page.getByText('/Users/sample/src/App.vue#L12',{exact:true}).first().waitFor()
   const pictures=page.locator('.chat-thumbnail')
+  const cdp=await page.context().newCDPSession(page)
+  async function gestures(surface) {
+    const {x,y,width,height}=await surface.boundingBox()
+    const cx=Math.round(x+width/2), cy=Math.round(y+height/2)
+    const touch=(type,...offsets)=>cdp.send('Input.dispatchTouchEvent',{
+      type,touchPoints:offsets.map((dx,id)=>({id,x:cx+dx,y:cy}))
+    })
+    const content=surface.locator(':scope > :first-child')
+    const initial=(await content.boundingBox()).width
+    await touch('touchStart',-22,22)
+    await touch('touchMove',-65,65)
+    await touch('touchEnd')
+    assert.ok((await content.boundingBox()).width>initial*2)
+    const left=await surface.evaluate(el=>el.scrollLeft)
+    await touch('touchStart',50)
+    await touch('touchMove',-50)
+    await touch('touchEnd')
+    assert.ok(await surface.evaluate((el,before)=>el.scrollLeft>before,left))
+    await page.touchscreen.tap(cx,cy)
+    await page.touchscreen.tap(cx,cy)
+    assert.ok(Math.abs((await content.boundingBox()).width-initial)<2)
+  }
   assert.equal(await pictures.count(),2)
   await pictures.last().tap()
   await page.locator('.picture-preview[open] img').waitFor()
   await page.waitForFunction(()=>document.querySelector('.picture-preview[open] img')?.naturalWidth===180)
+  await gestures(page.locator('.picture-preview[open] .picture-scroll'))
   await page.getByRole('button',{name:'查看原尺寸'}).tap()
   await page.locator('.picture-scroll.original').waitFor()
   await page.getByRole('button',{name:'关闭图片'}).tap()
   for (const width of [320,390,740]) {
     await page.setViewportSize({width,height:760})
-    await page.locator('.mermaid-preview').first().scrollIntoViewIfNeeded()
+    const chart=page.locator('.mermaid-preview').nth(1)
+    await chart.scrollIntoViewIfNeeded()
+    assert.ok(await chart.evaluate(el=>{
+      const svg=el.querySelector('svg'), rect=svg.getBoundingClientRect()
+      const box=svg.viewBox.baseVal
+      return el.scrollWidth<=el.clientWidth+1 && rect.right<=innerWidth && rect.left>=0 &&
+        box.width>0 && Math.abs(rect.height-rect.width*box.height/box.width)<2
+    }))
+    await chart.tap()
+    const viewer=page.getByRole('dialog',{name:'图表预览'})
+    await viewer.waitFor()
+    assert.ok(await viewer.locator('.diagram-scroll').evaluate(el=>el.scrollWidth>el.clientWidth))
+    await viewer.getByLabel('适合屏幕').tap()
+    if(width===390) await gestures(viewer.locator('.diagram-scroll'))
+    assert.ok(await viewer.locator('.diagram-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth))
+    await viewer.getByLabel('放大图表').tap()
+    await viewer.getByLabel('关闭图表').tap()
+    await viewer.waitFor({state:'hidden'})
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth && document.querySelector('.timeline').scrollWidth<=innerWidth))
     if(width===390)await page.screenshot({path:'.tmp/media-smoke.png'})
   }

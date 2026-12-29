@@ -5,6 +5,7 @@ import AttachmentFile from './AttachmentFile.vue'
 import AttachmentDiff from './AttachmentDiff.vue'
 import AttachmentPicker from './AttachmentPicker.vue'
 import AttachmentImage from './AttachmentImage.vue'
+import AttachmentPreview from '../../../web/src/AttachmentPreview.vue'
 import { attachmentLimit } from './attachments'
 import type { OwnerAttachmentDraft } from './useOwnerAttachments'
 
@@ -75,7 +76,7 @@ function show(item: { file: File; image: boolean }) {
             <X :size="22" />
           </button>
         </div>
-        <AttachmentImage v-if="preview.image" :file="preview.file" :max-side="1600" />
+        <AttachmentPreview v-if="preview.image" :file="preview.file" />
         <AttachmentDiff v-else :file="preview.file" />
       </div>
     </dialog>

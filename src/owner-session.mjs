@@ -550,6 +550,9 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       if(params.dynamicTools)team.enable(id)
       else team.disable(id)
     }
+    return verifyWriter(id)
+  }
+  async function verifyWriter(id){
     const writer=await host.owners(id)
     requireOk(loaded.has(id)&&writer.length===1&&writer[0]===client.pid,'无法确认 Web 主控，已暂停写入。')
   }
@@ -722,16 +725,23 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     await verifyMessage()
     stage?.('desktop')
     requireOk(typeof data.text==='string'&&(data.text.trim()||data.files?.length)&&data.text.length<=100000,'消息为空或过长。')
-    const s=await snapshot(id,true)
+    // Resume needs a preflight snapshot. An existing writer checks only the state after the lock probe.
+    const before=kind==='steer'||!loaded.has(id)?await snapshot(id,true):undefined
     if(kind!=='steer'){
-      requireOk(!s.blocked,s.blocked)
-      requireOk((s.head?.id??null)===data.expectedTurnId,'会话已更新，已保留草稿。')
-      await ensureWriter(id,row,s,bridge)
+      if(before){
+        requireOk(!before.blocked,before.blocked)
+        requireOk((before.head?.id??null)===data.expectedTurnId,'会话已更新，已保留草稿。')
+        await ensureWriter(id,row,before,bridge)
+      }else await verifyWriter(id)
       requireOk(canUseFullAccess||!fullAccess.has(id),'此权限仅限直连主控页面。')
-    }else requireOk(!s.unresolved,'上次提交结果待确认。')
+    }else requireOk(!before.unresolved,'上次提交结果待确认。')
     await authorize()
     if(kind!=='steer'){
       const now=await snapshot(id,true)
+      if(!before){
+        requireOk(!now.blocked,now.blocked)
+        requireOk((now.head?.id??null)===data.expectedTurnId,'会话已更新，已保留草稿。')
+      }
       requireOk(loaded.has(id)&&!now.blocked&&!active.has(id)&&now.info.status?.type==='idle'&&(now.head?.id??null)===data.expectedTurnId,'会话状态变化，请重新核对。')
     }
     const checkTurn=()=>requireOk(loaded.has(id)&&active.get(id)===current,'执行轮次已变化，请核对后重试。')

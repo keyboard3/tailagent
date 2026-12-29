@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ZoomSurface from './ZoomSurface.vue'
 import { inject, computed, ref, watch } from 'vue'
 import { X, ZoomIn, ZoomOut } from 'lucide-vue-next'
 
@@ -40,16 +41,16 @@ watch(sources, list => {
         </button>
         <button type="button" aria-label="关闭图片" @click="dialog?.close()"><X /></button>
       </div>
-      <div v-if="current" class="picture-scroll" :class="{ original: zoom }" @click.self="dialog?.close()">
-        <img :src="current.url" :alt="current.alt" @click="zoom = !zoom" @error="dialog?.close(); failed.add(current.url)" />
-      </div>
+      <ZoomSurface v-model:zoom="zoom" v-if="current" class="picture-scroll" :class="{ original: zoom }" @dismiss="dialog?.close()">
+        <img :src="current.url" :alt="current.alt" @error="dialog?.close(); failed.add(current.url)" />
+      </ZoomSurface>
     </dialog>
   </div>
 </template>
 <style scoped>
 .chat-pictures { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; margin-top: 8px; max-width: 100%; }
 .chat-thumbnail { display: block; width: fit-content; max-width: 100%; border: 1px solid var(--line); padding: 0; border-radius: 12px; overflow: hidden; background: #f5f6f2; cursor: zoom-in; }
-.chat-thumbnail img { display: block; max-width: 100%; max-height: 54dvh; object-fit: contain; }
+.chat-thumbnail img { display: block; max-width: 100%; height: auto; }
 .image-error { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .picture-preview { width: 100%; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); color: white; background: #111715; }
 .picture-preview[open] { display: flex; flex-direction: column; }

@@ -42,7 +42,7 @@ import SentPicture from './SentPicture.vue'
 import SentDiff from './SentDiff.vue'
 import MessageBody from './MessageBody.vue'
 import CopyAnswer from './CopyAnswer.vue'
-import { projectLabel, questionReplies, questionReply, type QuestionChoice, titleOf, type Thread, type SharedStep, type ThreadSettings, type Turn, type UnreadReply } from './thread'
+import { projectLabel, questionReplies, questionReply, type QuestionChoice, titleOf, type Thread, type ThreadSettings, type Turn, type UnreadReply } from './thread'
 import { observeReply } from './observeReply'
 import './phone-workspace.css'
 
@@ -465,44 +465,23 @@ function toggleProcess(id: string, event: MouseEvent) {
     details.closest('.phone-turn')?.scrollIntoView({block:'start'})
   })
 }
-// Only label the trailing command group. A later message supersedes its context.
-const commandGroup = computed(() => {
-  const turn = renderedTurns.value.at(-1)
-  if (!shared || !turn || turn.id !== activeId.value) return
-  const item = turn.items.at(-1)
-  if (!item || item.questions?.length || item.automation) return
-  const group = turn.steps?.filter(step => step.after === item.id)
-  if (!group?.some(step => step.kind === 'command') ||
-      !group.every(step => ['command','read','search','list'].includes(step.kind) && step.state !== 'unknown')) return
-  // Use only the first explicit action from public commentary, never a later planned step.
-  const first = item.kind === 'progress' ? item.text.trim().split(/[，。；！？,;!?\n]/u, 1)[0].trim() : ''
-  const action = /^(?:我(?:会)?(?:先|正在)|我会|正在)(.{2,32})$/u.exec(first)?.[1]
-  const title = action && /^(?:核对|检查|验证|读取|查看|对比|排查|定位|运行|执行|测试|更新|修改|修复|修正|接通|整理|分析|确认|构建|部署|同步|搜索|梳理|查找|加载|补充|调整|清理|合并|安装|编译|审查|对齐).+/u.test(action)
-    && !/[<>#*\[\]`]/u.test(action) ? action : undefined
-  return { id: item.id, title }
-})
 const expandedTurns = ref(new Set<string>())
 watch(selectedId, () => expandedTurns.value.clear())
 const transcriptRows = computed(() => renderedTurns.value.map(turn => {
   const result = shared && turn.status === 'completed' && turn.id !== activeId.value
     ? turn.items.find(item => item.id === turn.finalId && item.kind === 'answer' && item.text.trim())
     : undefined
-  const hasProcess = !!result && (!!turn.steps?.length || !!turn.edits?.files.length ||
+  const hasProcess = !!result && (!!turn.edits?.files.length ||
     turn.items.some(item => item.kind === 'progress' && item.text && !item.questions?.length))
   const collapsed = hasProcess && !expandedTurns.value.has(turn.id)
   const visibleItems = collapsed ? turn.items.filter(item =>
     item.kind !== 'progress' || item.questions?.length || item.images?.length || item.assistantPreviews?.length ||
     item.files?.length || item.automation) : turn.items
-  const steps = new Map<string | null, SharedStep[]>()
-  if (shared && !collapsed) for (const step of turn.steps ?? []) {
-    if (!steps.has(step.after)) steps.set(step.after, [])
-    steps.get(step.after)!.push(step)
-  }
   const compactTools = !shared && isNarrow.value && turn.id !== activeId.value && turn.activity?.total ? turn.activity : undefined
   // Keep earlier answers' copy buttons beside their own text.
   const last = turn.items.at(-1)
   const footerAnswer = compactTools && last?.kind === 'answer' && last.text ? last : undefined
-  return { turn, visibleItems, result, hasProcess, collapsed, steps, compactTools, footerAnswer, finished: !shared && turn.id === finishedTurnId.value }
+  return { turn, visibleItems, result, hasProcess, collapsed, compactTools, footerAnswer, finished: !shared && turn.id === finishedTurnId.value }
 }))
 watch([message, activity], () => { if (followLatest.value) void scrollLatest() })
 function checkOutput() {
@@ -1894,9 +1873,8 @@ onBeforeUnmount(() => {
             <div v-else-if="detail && !detail.turns.length && !pending && !liveRequests.length" class="phone-empty">
               <MessageSquare :size="25" aria-hidden="true" /><p>这段会话还没有可见消息。</p>
             </div>
-            <section v-for="{ turn, visibleItems, result, hasProcess, collapsed, steps, compactTools, footerAnswer, finished } in transcriptRows" :key="turn.id" class="phone-turn">
+            <section v-for="{ turn, visibleItems, result, hasProcess, collapsed, compactTools, footerAnswer, finished } in transcriptRows" :key="turn.id" class="phone-turn">
               <ChangePreview v-if="!collapsed && turn.id !== pendingReviewId && editsAt(turn,null)" :edits="editsAt(turn,null)!" />
-              <SharedSteps v-if="steps.has(null)" :steps="steps.get(null)" />
               <template v-for="item in visibleItems" :key="item.id">
               <article v-if="!shared || item.text || !item.questions?.length || item.questions.some(q => !replies.get(q.key)?.has(q.title)) || item.images?.length || item.files?.length || item.missingImages" class="phone-message" :data-message="item.id"
                 :data-unread-reply="unreadTarget?.turnId === turn.id && unreadTarget?.itemId === item.id ? '' : undefined"
@@ -1950,10 +1928,9 @@ onBeforeUnmount(() => {
                   </template>
                 </ul>
               </article>
-              <SharedSteps v-if="steps.has(item.id)" :steps="steps.get(item.id)"
-                :command-group="turn.id === activeId && commandGroup?.id === item.id ? commandGroup : undefined" />
               <ChangePreview v-if="!collapsed && turn.id !== pendingReviewId && editsAt(turn,item.id)" :edits="editsAt(turn,item.id)!" />
               </template>
+              <SharedSteps v-if="shared && turn.steps?.length" :steps="turn.steps" :active="turn.id === activeId" />
               <div v-if="compactTools" class="phone-turn-tools">
                 <ToolActivity :activity="compactTools" />
                 <p v-if="finished" class="phone-finished"><Check :size="14" /> 已完成</p>
@@ -1975,7 +1952,7 @@ onBeforeUnmount(() => {
               <span class="phone-byline" role="status">{{ pendingStatus }}</span>
             </article>
             <PhoneActivity v-if="activeId" :key="activeId" :activity="desktop || shared ? latestTurn?.activity : activity?.turn === activeId ? activity : undefined" :started="observedAt" :updates="shared ? 0 : progressCount"
-              :connected="(shared ? !busy : connected) && !syncError" :polling="shared" :inline-summary="!!commandGroup" :inline-running="shared && latestTurn?.steps?.some(step => step.state === 'running')" :waiting="!!liveRequests.length" :stopping="action === 'interrupt'"
+              :connected="(shared ? !busy : connected) && !syncError" :polling="shared" :inline-summary="shared && latestTurn?.id === activeId && !!latestTurn.steps?.length" :waiting="!!liveRequests.length" :stopping="action === 'interrupt'"
               :effort="detail?.settings?.reasoningEffort" :latest="activeMessage" />
             <section v-if="!shared && detail?.collaboration && !liveRequests.some(r => r.collaboration)" class="phone-requests" aria-label="Mac 协作">
               <details class="phone-request mac-result" :key="detail.collaboration.taskId">

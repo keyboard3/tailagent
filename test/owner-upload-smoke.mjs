@@ -153,6 +153,7 @@ try {
   await button('预览 ' + image.name).tap()
   const preview = page.getByRole('dialog', { name: '附件图片预览' })
   await preview.getByRole('img', { name: image.name }).waitFor()
+  await page.waitForFunction(() => document.querySelector('.attachment-surface img')?.naturalWidth === 180)
   await button('关闭附件图片预览').tap()
   await button('创建并发送').tap()
   await draft.waitFor()

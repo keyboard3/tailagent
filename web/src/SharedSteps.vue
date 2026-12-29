@@ -1,105 +1,97 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { BookOpen, FilePenLine, Folder, Globe, Search, SquareTerminal, Asterisk, Wrench, FoldVertical, Monitor, Calculator, ChevronDown } from 'lucide-vue-next'
+import { computed, ref, useId, watch } from 'vue'
+import { BookOpen, FilePenLine, Folder, Globe, Search, SquareTerminal, Asterisk, Wrench, FoldVertical, Monitor, Calculator, ChevronDown, Check, CircleAlert } from 'lucide-vue-next'
 import type { SharedStep } from './thread'
 
-const props = defineProps<{ steps?: SharedStep[]; commandGroup?: { title?: string } }>()
+const props = defineProps<{ steps: SharedStep[]; active: boolean }>()
 const types = {
   read: [BookOpen, '查看', '文件'], search: [Search, '搜索', '文件'], list: [Folder, '列出', '目录'],
   edit: [FilePenLine, '修改', '文件'], command: [SquareTerminal, '运行', '命令'], web: [Globe, '搜索', '网页'],
   agent: [Asterisk, '执行', '协作任务'], tool: [Wrench, '调用', '工具'], compact: [FoldVertical, '压缩', '上下文'],
 } as const
 const icons = { computer: Monitor, calculator: Calculator, browser: Globe }
-const detailsOpen = ref<boolean>()
-const expanded = computed(() => detailsOpen.value ?? !props.commandGroup)
+const listId = useId()
+const expanded = ref(false)
+watch(() => props.active, active => { if (!active) expanded.value = false })
 function describe(step: SharedStep) {
   if (step.kind === 'tool' && step.title) return step.title
   const [, verb, object] = types[step.kind]
-  if (step.kind === 'agent' && (step.agent || step.state === 'started'))
+  if (step.kind === 'agent' && (step.state === 'started' || step.agent && step.state === 'done'))
     return (step.agent || '协作任务') + (step.state === 'started' ? ' 已启动' : ' 已完成')
   if (step.kind === 'compact' && step.state === 'running') return '正在压缩上下文 · 可能需要几分钟'
   const prefix = step.state === 'running' ? '正在' : step.state === 'done' ? '已' : ''
   if (step.state === 'done' && step.kind === 'command') return '已运行 ' + step.count + ' 条命令'
-  const target = step.file ? ' ' + step.file : object
-  return prefix + verb + target + (step.count > 1 ? ' ' + step.count + ' 次' : '') +
-    (step.state === 'failed' ? ' · 未成功' : '')
+  const name = step.file || step.agent
+  const target = name ? ' ' + name : object
+  return prefix + verb + target + (step.count > 1 ? ' ' + step.count + ' 次' : '')
 }
-const rows = computed(() => {
-  const result: (Pick<SharedStep, 'kind' | 'state' | 'icon' | 'title'> & {label:string})[] = []
-  let group = new Map<SharedStep['kind'],SharedStep>()
-  function flush() {
-    const steps = [...group.values()]
-    if (!steps.length) return
-    const labels = steps.map(step => step.kind === 'read' && step.count > 1
-      ? '已读取文件 ' + step.count + ' 次' : describe(step))
-    result.push({kind: steps.length > 1 ? 'read' : steps[0].kind, state:'done', label:labels.join('，')})
-    group.clear()
-  }
-  for (const step of props.steps ?? []) {
-    if (step.state === 'done' && ['read','search','list','command'].includes(step.kind)) {
-      const prev = group.get(step.kind)
-      if (prev) prev.count += step.count
-      else group.set(step.kind,{...step})
-    } else {
-      flush()
-      result.push({...step,label:describe(step)})
-    }
-  }
-  flush()
-  return result
-})
-// PhoneWorkspace mounts one instance per visible message anchor.
-const header = computed(() => {
-  const items = rows.value
-  if (!items.length) return
-  const newest = [...items].reverse()
-  const titled = newest.find(row => row.title)
-  if (!props.commandGroup && items.length < 2) return
-  const running = newest.find(row => row.state === 'running')
-  const latest = running ?? items[items.length - 1]
-  const current = props.commandGroup
-    ? { ...latest, label: props.commandGroup.title || (running ? running.label : '命令执行详情') }
-    : titled && (running ?? titled)
-  if (!current) return
-  const failures = props.steps?.reduce((sum, step) => sum + (step.state === 'failed' ? step.count : 0), 0)
-  return { current, running, failures }
-})
-function icon(row: Pick<SharedStep, 'kind' | 'icon'>) {
-  return row.icon ? icons[row.icon] : types[row.kind][0]
+function stateLabel(step: SharedStep) {
+  if (step.state === 'failed') return '未成功'
+  if (step.state === 'unknown') return '状态未知'
+  if (step.title && step.state === 'running') return '运行中'
+  if (step.title && step.state === 'done') return '已完成'
 }
+function icon(step: SharedStep) {
+  return step.icon ? icons[step.icon] : types[step.kind][0]
+}
+const summary = computed(() => {
+  const latest = props.steps.at(-1)
+  if (props.active && latest) return {
+    icon: icon(latest), label: describe(latest), state: latest.state, status: stateLabel(latest),
+  }
+  const total = props.steps.reduce((count, step) => count + step.count, 0)
+  const failed = props.steps.reduce((count, step) => count + (step.state === 'failed' ? step.count : 0), 0)
+  return {
+    icon: failed ? CircleAlert : Check, label: total + ' 项工具操作', state: failed ? 'failed' : 'done',
+    status: failed ? failed + ' 项未成功' : undefined,
+  }
+})
 </script>
 <template>
-  <button v-if="header" class="step-toggle" :class="{ active: commandGroup }" type="button" :aria-expanded="expanded" @click="detailsOpen = !expanded">
-    <component :is="icon(header.current)" :size="15" aria-hidden="true" />
-    <span dir="auto">{{ header.current.label }}</span>
-    <span v-if="header.running && (header.running.title || commandGroup?.title)" class="step-state">运行中</span>
-    <span v-if="(!expanded || commandGroup) && header.failures" class="step-state failed">{{ header.failures }} 项未成功</span>
-    <ChevronDown :size="14" class="chevron" aria-hidden="true" />
-  </button>
-  <div v-if="!header || expanded" :class="{ 'step-list': header }">
-    <div v-for="(row,index) in rows" :key="index" class="shared-step" :class="row.state">
-      <component :is="icon(row)" :class="{agent:row.kind==='agent'}" :size="15" aria-hidden="true"/>
-      <span dir="auto">{{ row.label }}</span>
-      <span v-if="row.title && row.state !== 'done'" class="step-state">{{ row.state === 'running' ? '运行中' : row.state === 'failed' ? '未成功' : '状态未知' }}</span>
-    </div>
+  <div class="shared-steps">
+    <button class="step-toggle" :class="summary.state" type="button" :aria-expanded="expanded" :aria-controls="listId" @click="expanded = !expanded">
+      <component :is="summary.icon" :size="15" aria-hidden="true" />
+      <span class="step-label" dir="auto">
+        <span :key="steps.length + ':' + summary.state + ':' + summary.label" class="step-text">{{ summary.label }}</span>
+      </span>
+      <span v-if="summary.status" class="step-state">{{ summary.status }}</span>
+      <ChevronDown :size="14" class="chevron" aria-hidden="true" />
+    </button>
+    <ul v-show="expanded" :id="listId" class="step-list" aria-label="工具操作记录">
+      <template v-if="expanded">
+        <li v-for="(step, index) in steps" :key="index" class="shared-step" :class="step.state">
+          <component :is="icon(step)" :class="{ agent: step.kind === 'agent' }" :size="15" aria-hidden="true" />
+          <span dir="auto">{{ describe(step) }}</span>
+          <span v-if="stateLabel(step)" class="step-state">{{ stateLabel(step) }}</span>
+        </li>
+      </template>
+    </ul>
   </div>
 </template>
 <style scoped>
-.shared-step,.step-toggle { display:flex; align-items:baseline; gap:9px; margin:16px 0; color:color-mix(in srgb,var(--ink) 54%,var(--base)); font-size:15px; line-height:1.55; overflow-wrap:anywhere }
-.shared-step svg,.step-toggle svg { flex:none; align-self:flex-start; margin-top:4px; stroke-width:1.65 }
-.shared-step .agent { color:#edb328; stroke-width:3 }
-.step-toggle { max-width:100%; text-align:start; background:none; padding:3px 0; border:0; cursor:pointer; margin-bottom:10px; color:color-mix(in srgb,var(--ink) 60%,var(--base)) }
-.step-toggle span:first-of-type { min-width:0 }
-@media (prefers-reduced-motion: no-preference) {
-  .step-toggle.active > svg:first-child { animation: step-pulse 1.6s ease-in-out infinite }
+.shared-steps { margin-block: 6px; }
+.shared-step, .step-toggle { display: flex; gap: 8px; color: var(--phone-muted); font-size: 14px; line-height: 1.5; }
+.shared-step svg, .step-toggle svg { flex: none; stroke-width: 1.65; }
+.shared-step .agent { color: #edb328; stroke-width: 3; }
+.step-toggle { align-items: center; max-width: 100%; min-height: 32px; text-align: start; background: none; padding: 0; border: 0; cursor: pointer; }
+.step-label { min-width: 0; overflow: hidden; }
+.step-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-toggle:hover, .running { color: var(--ink); }
+.step-toggle[aria-expanded="false"] .chevron { transform: rotate(-90deg); }
+.step-state { flex: none; font-size: .85em; white-space: nowrap; }
+.step-list { list-style: none; border-inline-start: 1px solid var(--edge); padding-inline-start: 12px; margin: 3px 0 9px 7px; }
+.shared-step { align-items: baseline; overflow-wrap: anywhere; }
+.shared-step > svg { align-self: flex-start; margin-top: 3px; }
+.shared-step + .shared-step { margin-top: 8px; }
+.failed { color: var(--phone-alert); }
+@media (width <= 700px) {
+  .step-toggle { min-height: 44px; }
+  .shared-step, .step-toggle { gap: 6px; }
 }
+@media (prefers-reduced-motion: no-preference) {
+  .step-toggle.running > svg:first-child { animation: step-pulse 1.6s ease-in-out infinite; }
+  .step-text { animation: step-enter 180ms ease-out; }
+}
+@keyframes step-enter { from { transform: translateY(75%); opacity: .3; } }
 @keyframes step-pulse { 50% { opacity:.38 } }
-.step-toggle:hover,.running { color:var(--ink) }
-.step-toggle[aria-expanded="false"] .chevron { transform:rotate(-90deg) }
-.step-state { flex:none; font-size:.85em }
-.step-list { border-left:1px solid color-mix(in srgb,var(--ink) 10%,transparent); padding-left:16px; margin:0 0 16px 7px }
-.step-list .shared-step { margin:0 }
-.step-list .shared-step + .shared-step { margin-top:11px }
-.failed { color:var(--phone-alert) }
-@media (width <= 700px) { .shared-step,.step-toggle { margin:12px 0; font-size:14px; gap:7px } .step-list { padding-left:12px } }
 </style>

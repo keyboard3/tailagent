@@ -8,7 +8,6 @@ const props = defineProps<{
   activity?: Activity
   connected: boolean
   polling?: boolean
-  inlineRunning?: boolean
   inlineSummary?: boolean
   waiting: boolean
   stopping: boolean
@@ -35,13 +34,13 @@ const label = computed(() => {
   if (props.stopping) return '正在停止'
   if (props.waiting) return '等待你处理'
   if (!props.connected) return props.polling ? '正在恢复同步' : '正在恢复实时连接'
-  if (props.polling && props.inlineRunning) return ''
+  if (props.inlineSummary) return ''
   if (props.latest && now.value - lastUpdate.value < 3000)
     return props.latest.kind === 'progress' ? '正在更新进度' : '正在回答'
   if (props.activity?.running && !props.polling) return ''
   if (props.activity?.thinking) return '正在思考'
   if (props.activity?.waiting) return '等待中'
-  return props.inlineSummary ? '' : '正在处理'
+  return '正在处理'
 })
 </script>
 

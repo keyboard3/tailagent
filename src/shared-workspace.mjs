@@ -147,9 +147,13 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     requireState(typeof clientId === 'string' && uuid.test(clientId), '无效请求标识。', 400);
     const key = digest([scope, clientId]);
     const receipt = join(records, key);
-    await mkdir(records, { recursive: true, mode: 0o700 });
+    const reserve = () => writeFile(receipt, '', { flag: 'wx', mode: 0o600, flush: true });
     try {
-      await writeFile(receipt, '', { flag: 'wx', mode: 0o600, flush: true });
+      await reserve().catch(async error => {
+        if (error.code !== 'ENOENT') throw error;
+        await mkdir(records, { recursive: true, mode: 0o700 });
+        await reserve();
+      });
     } catch (error) {
       if (error.code === 'EEXIST') return unknown;
       throw error;

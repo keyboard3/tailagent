@@ -5,6 +5,7 @@ import type { Item } from './thread'
 import type { Suggestion } from './suggestion'
 import { parseMessage, renderMessage, type DiagramResult } from './markdown'
 import { renderDiagram } from './diagram-renderer'
+import DiagramPreview from './DiagramPreview.vue'
 import { shallowRef, watchPostEffect } from 'vue'
 import DiffView from './DiffView.vue'
 
@@ -27,6 +28,7 @@ const results = shallowReactive(new Map<string, DiagramResult>())
 const pending = new Map<string, symbol>()
 const html = computed(() => renderMessage(parsed.value.tokens, results, props.actions))
 const body = shallowRef<HTMLElement>()
+const viewer = shallowRef<InstanceType<typeof DiagramPreview>>()
 const blocks = shallowRef<{ target: HTMLElement; source: string }[]>([])
 // Markdown owns the surrounding lists and quotes. Mount only into generated fence slots.
 watchPostEffect(() => {
@@ -96,6 +98,12 @@ async function copyCode(button: HTMLButtonElement) {
 
 async function handleMarkdownClick(event: MouseEvent) {
   if (!(event.target instanceof Element)) return
+  const diagram = event.target.closest('.mermaid-preview')?.querySelector('svg')
+  if (diagram) {
+    event.stopPropagation()
+    void viewer.value?.open(diagram, event)
+    return
+  }
   const reply = event.target.closest<HTMLButtonElement>('button.quick-agree[data-action]')
   if (reply) {
     event.stopPropagation()
@@ -142,6 +150,7 @@ async function handleMarkdownClick(event: MouseEvent) {
 </script>
 
 <template>
+  <DiagramPreview v-if="parsed.diagrams.length" ref="viewer" />
   <div ref="body" v-bind="$attrs" class="markdown" v-html="html" @click="handleMarkdownClick"></div>
   <Teleport v-for="(block, index) in blocks" :key="index" :to="block.target">
     <DiffView :source="block.source" />
@@ -187,6 +196,10 @@ async function handleMarkdownClick(event: MouseEvent) {
 }
 @media (pointer: coarse) { .markdown :deep(.copy-code) { min-height: 42px; } }
 .sent-files.sent-files--pictures.assistant-pictures { justify-content: flex-start; }
+.assistant-pictures :deep(.sent-picture) { flex: 0 1 100%; width: 100%; height: auto; min-height: 44px; }
+.assistant-pictures :deep(.sent-thumbnail), .assistant-pictures :deep(.sent-thumbnail img) {
+  width: 100%; height: auto;
+}
 .markdown :deep(.markdown-local-toggle),
 .markdown :deep(.markdown-local-copy) {
   padding: 0;
@@ -215,8 +228,11 @@ async function handleMarkdownClick(event: MouseEvent) {
 
 .markdown :deep(.mermaid-preview) {
   font-size: calc(1em - 2px);
-  max-width: 100%;
-  overflow: auto;
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  cursor: zoom-in;
+  font-family: inherit;
   padding: 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -225,7 +241,8 @@ async function handleMarkdownClick(event: MouseEvent) {
 
 .markdown :deep(.mermaid-preview > svg) {
   display: block;
-  max-width: none;
+  width: 100%;
+  height: auto;
 }
 
 .markdown :deep(.mermaid-preview svg),

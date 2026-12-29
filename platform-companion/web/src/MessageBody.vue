@@ -2,6 +2,7 @@
 import { computed, onScopeDispose, shallowReactive, watch } from 'vue'
 import { parseMessage, renderMessage, type DiagramResult } from './markdown'
 import { renderDiagram } from './diagram-renderer'
+import DiagramPreview from '../../../web/src/DiagramPreview.vue'
 import { shallowRef, watchPostEffect } from 'vue'
 import DiffView from '../../../web/src/DiffView.vue'
 
@@ -13,6 +14,7 @@ const results = shallowReactive(new Map<string, DiagramResult>())
 const pending = new Map<string, symbol>()
 const html = computed(() => renderMessage(parsed.value.tokens, results))
 const body = shallowRef<HTMLElement>()
+const viewer = shallowRef<InstanceType<typeof DiagramPreview>>()
 const blocks = shallowRef<{ target: HTMLElement; source: string }[]>([])
 // Markdown owns the surrounding lists and quotes. Mount only into generated fence slots.
 watchPostEffect(() => {
@@ -55,6 +57,12 @@ onScopeDispose(() => pending.clear())
 
 async function handleLocalLink(event: MouseEvent) {
   if (!(event.target instanceof Element)) return
+  const diagram = event.target.closest('.mermaid-preview')?.querySelector('svg')
+  if (diagram) {
+    event.stopPropagation()
+    void viewer.value?.open(diagram, event)
+    return
+  }
   const button = event.target.closest<HTMLButtonElement>('.markdown-local-toggle, .markdown-local-copy')
   const path = button?.closest('.markdown-local-link')?.querySelector<HTMLElement>('.markdown-local-path')
   if (!button || !path) return
@@ -80,6 +88,7 @@ async function handleLocalLink(event: MouseEvent) {
 </script>
 
 <template>
+  <DiagramPreview v-if="parsed.diagrams.length" ref="viewer" />
   <div ref="body" v-bind="$attrs" class="markdown" v-html="html" @click="handleLocalLink"></div>
   <Teleport v-for="(block, index) in blocks" :key="index" :to="block.target">
     <DiffView :source="block.source" />
@@ -114,8 +123,11 @@ async function handleLocalLink(event: MouseEvent) {
 }
 
 .markdown :deep(.mermaid-preview) {
-  max-width: 100%;
-  overflow: auto;
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  cursor: zoom-in;
+  font-family: inherit;
   padding: 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -124,7 +136,8 @@ async function handleLocalLink(event: MouseEvent) {
 
 .markdown :deep(.mermaid-preview > svg) {
   display: block;
-  max-width: none;
+  width: 100%;
+  height: auto;
 }
 
 .markdown :deep(.mermaid-source > summary) {

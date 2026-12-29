@@ -16,6 +16,7 @@ import {
 import { suggestionFor } from './suggestion'
 import AttachmentPicker from './AttachmentPicker.vue'
 import AttachmentImage from './AttachmentImage.vue'
+import AttachmentPreview from './AttachmentPreview.vue'
 import AttachmentFile from './AttachmentFile.vue'
 import AttachmentDiff from './AttachmentDiff.vue'
 import { attachmentLimit, attachmentsMaxBytes, isClipboardImage, prepareAttachment } from './attachments'
@@ -2225,7 +2226,7 @@ onBeforeUnmount(() => {
                   <span>{{ attachmentPreview.file.name }}</span>
                   <button class="icon-button" type="button" :aria-label="attachmentPreview.image ? '关闭附件图片预览' : '关闭附件差异预览'" autofocus @click="closeAttachmentPreview"><X :size="22" /></button>
                 </div>
-                <AttachmentImage v-if="attachmentPreview.image" :file="attachmentPreview.file" :max-side="1600" />
+                <AttachmentPreview v-if="attachmentPreview.image" :file="attachmentPreview.file" />
                 <AttachmentDiff v-else :file="attachmentPreview.file" />
               </div>
             </dialog>

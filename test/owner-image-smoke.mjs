@@ -207,8 +207,8 @@ async function scene(browser, entry) {
     await retry.click()
     await loadedImage(thumbnail)
     const box = await thumbnail.boundingBox()
-    assert.equal(box.width, 72)
-    assert.equal(box.height, 72)
+    assert.ok(Math.abs(box.width - (await pictures.boundingBox()).width) <= 1)
+    assert.ok(await thumbnail.evaluate(el => el.scrollWidth <= el.clientWidth))
     assert.ok(Math.abs(box.x - (await answer.locator('.markdown').boundingBox()).x) <= 1)
     for (const target of [link, thumbnail]) {
       await target.click()

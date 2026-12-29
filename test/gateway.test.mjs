@@ -118,7 +118,9 @@ async function fixture(t, options = {}) {
         return ok({ turn: { id: 'next' } });
       case 'turn/interrupt': return ok({});
       case 'turn/steer': return ok({ turnId: params.expectedTurnId });
-      case 'thread/queue/list': return ok(page(modes.queue));
+      case 'thread/queue/list':
+        modes.onQueueList?.();
+        return ok(page(modes.queue));
       case 'thread/queue/add': {
         const queuedSubmission = { id: 'submission', clientUserMessageId: params.clientUserMessageId };
         if (modes.ack === 'reject') return reject(-32600);
@@ -167,6 +169,8 @@ test('editing the last text turn verifies the retained turn before starting once
   assert.deepEqual(revert.params, { threadId: id, beforeTurnId: latest.id });
   assert.ok(calls.slice(calls.indexOf(revert) + 1, calls.indexOf(start))
     .some(call => call.method === 'thread/turns/list'));
+  assert.deepEqual(calls.filter(call => call.method === 'thread/turns/list')
+    .map(({ params }) => [params.limit, params.itemsView]), [[12, 'full'], [2, 'full'], [1, 'notLoaded']]);
   assert.equal(start.params.threadId, id);
   assert.deepEqual(start.params.input.map(item => [item.type, item.text]), [['text', 'new']]);
 });
@@ -1256,6 +1260,30 @@ test('shared Desktop resumes idle history, sends, steers and stops without queue
     ['thread/resume', undefined], ['turn/start', undefined], ['turn/steer', 'next'], ['turn/interrupt', 'next']
   ]);
   assert.deepEqual(wakes, []);
+});
+
+test('shared sends overlap readiness checks and scan recent turns for duplicate messages once', { timeout: 2000 }, async t => {
+  const guard = Promise.withResolvers();
+  const { gateway, modes, calls } = await fixture(t, { sharedGuard: () => guard.promise });
+  modes.thread = { ...seed, status: { type: 'idle' }, canAcceptDirectInput: true };
+  modes.turns = [latest, { ...older, items: [{ type: 'userMessage', clientId: 'already-sent' }] }];
+  const message = { clientId: 'fresh', text: 'hello', sharedAction: 'start', expectedTurnId: latest.id };
+  const checkedReads = Promise.withResolvers();
+  modes.onQueueList = () => checkedReads.resolve();
+
+  const sending = gateway.send(id, message);
+  await Promise.race([checkedReads.promise, sending]);
+  assert.ok(calls.some(call => call.method === 'thread/read'));
+  assert.ok(calls.some(call => call.method === 'thread/queue/list'));
+  assert.equal(calls.some(call => call.method === 'turn/start'), false);
+  await assert.rejects(gateway.send(id, message), { statusCode: 409 });
+  guard.resolve({ ok: true });
+  assert.deepEqual(await sending, { state: 'accepted' });
+  assert.equal(calls.filter(call => call.method === 'thread/turns/list').length, 1);
+
+  const before = calls.length;
+  assert.deepEqual(await gateway.send(id, { ...message, clientId: 'already-sent' }), { state: 'accepted' });
+  assert.deepEqual(calls.slice(before).map(call => call.method), ['thread/list', 'thread/turns/list']);
 });
 
 test('shared actions fail closed on scope, queue, permission and connection changes', async t => {

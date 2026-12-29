@@ -900,21 +900,25 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
 
   async function checkShared(id, action, turnId, clientId) {
     await readScope(id, false);
-    const { data } = await turnPage(id);
+    const { data } = clientId ? await turnPage(id) : await turnPage(id, null, 1, historyTransport, 'notLoaded');
     if (clientId && hasSubmission(data, clientId)) return null;
-    const state = await sharedState(id, data[0]);
-    if (!state || state.turnId !== turnId || state.active !== (action !== 'start')) {
-      throw failure(409, '共享连接或当前轮次已变化，请刷新会话后重试。');
-    }
+    const conflict = () => failure(409, '共享连接或当前轮次已变化，请刷新会话后重试。');
+    const latest = data[0];
+    if (!sharedGuard || !latest?.id || latest.id !== turnId) throw conflict();
+    const [guardResult, thread, queue] = await Promise.allSettled([sharedGuard(id), readThread(id), queuePage(id)]);
+    if (guardResult.status === 'rejected') throw guardResult.reason;
+    if (!guardResult.value.ok) throw conflict();
+    if (thread.status === 'rejected') throw thread.reason;
+    const state = directInputState(thread.value, latest);
+    if (!state) throw conflict();
+    if (queue.status === 'rejected') throw queue.reason;
+    if (queue.value.data.length || queue.value.nextCursor !== null || state.active !== (action !== 'start')) throw conflict();
     return state;
   }
 
-  async function replaceLatest(id, turnId, itemId, params, verify) {
+  async function replaceLatest(id, turnId, itemId, params, state, verify) {
     const conflict = () => failure(409, '只能编辑空闲会话的最后一轮纯文本消息，请刷新核对。');
-    if (!verify || !itemId) throw conflict();
-    const current = await checkShared(id, 'start', turnId, params.clientUserMessageId);
-    if (!current || current.unloaded) throw conflict();
-    await verify();
+    if (state.unloaded) throw conflict();
     // Re-read the tip immediately before revert. Other Desktop clients do not share our write lock.
     const before = await turnPage(id, null, 2);
     const user = editableMessage(before.data[0]);
@@ -936,7 +940,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       const queue = await queuePage(id);
       if (queue.data.length || queue.nextCursor !== null) return removed;
       await verify();
-      const after = await turnPage(id, null, 1);
+      const after = await turnPage(id, null, 1, historyTransport, 'notLoaded');
       if (after.data[0]?.id !== previous || (!previous && after.nextCursor)) return removed;
     } catch (error) {
       if (reverted) return removed;
@@ -1466,7 +1470,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
           const params = { threadId: id, clientUserMessageId: clientId, input };
           if (editing) {
             retainUpload = false;
-            return await replaceLatest(id, expectedTurnId, editItemId, params, verify);
+            return await replaceLatest(id, expectedTurnId, editItemId, params, state, verify);
           }
           if (state.active) params.expectedTurnId = state.turnId;
           try {

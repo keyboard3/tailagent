@@ -2,7 +2,7 @@ import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import { createSharedEvents } from '../src/shared-events.mjs';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -58,6 +58,7 @@ test('Windows submissions keep only uncertain delivery pending and never resend 
 
 test('Windows creation persists the receipt before clearing the pending marker', async t => {
   const { records, shared, call, id } = await fixture(t, 'win32');
+  await rmdir(records);
   const body = { clientId: randomUUID(), text: 'hello' };
   shared.create = async () => {
     assert.equal(await hasPendingShared(records), true);
