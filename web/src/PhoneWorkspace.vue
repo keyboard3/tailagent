@@ -277,7 +277,9 @@ let modelsInFlight = false
 let timer: number | undefined
 let pollCount = 0
 
-const selected = computed(() => threads.value.find(thread => thread.id === selectedId.value))
+const linkedThread = ref<Thread>()
+const selected = computed(() => threads.value.find(thread => thread.id === selectedId.value)
+  ?? (linkedThread.value?.id === selectedId.value ? linkedThread.value : undefined))
 const projects = computed(() => {
   const grouped = new Map<string, { key: string; name: string; rows: Thread[] }>()
   for (const row of threads.value) {
@@ -386,7 +388,15 @@ const canSend = computed(() => {
   return desktopSupported.value && desktop.value.phase === 'desktop' && desktop.value.canSend === true &&
     !activeId.value && !!latestTurn.value?.id && !desktopTooLong.value && !attachments.value.state.items.length
 })
-const currentModel = computed(() => models.value.find(model => model.id === detail.value?.settings?.model))
+const nextModels = ref(new Map<string, { model: string; effort: string }>())
+watch(() => [props.scope, props.generation], () => nextModels.value.clear(), { flush: 'sync' })
+const nextModel = computed(() => nextModels.value.get(selectedId.value))
+const pickedModel = computed(() => nextModel.value?.model ?? detail.value?.settings?.model ?? '')
+const pickedEffort = computed(() => nextModel.value?.effort ?? detail.value?.settings?.reasoningEffort ?? '')
+const currentModel = computed(() => models.value.find(model => model.id === pickedModel.value))
+const modelAllowed = computed(() => shared
+  ? writeAllowed.value && !liveRequests.value.length && (!!activeId.value || !!detail.value?.settings?.version)
+  : settingsAllowed.value)
 const composerHint = computed(() => desktop.value
   ? (desktop.value.canSend && !activeId.value ? '给桌面 Codex 发文字消息…' : '暂时无法发送，可先写草稿…')
   : activeId.value ? '追加给当前轮次…' : '给 Codex 发消息…')
@@ -901,6 +911,53 @@ function created(id: string) {
   select(id)
   void readList(true)
 }
+const linkPanel = ref<HTMLDialogElement>()
+let linkRead = 0
+const linkUrl = ref('')
+const linkNotice = ref('')
+async function openConversationLink(event: MouseEvent) {
+  if (!shared || !(event.target instanceof Element)) return
+  const anchor = event.target.closest<HTMLAnchorElement>('a[href]')
+  if (!anchor) return
+  const url = new URL(anchor.href)
+  const chat = ['https://chatgpt.com','https://chat.openai.com'].includes(url.origin)
+  const local = url.origin === location.origin && url.pathname === '/'
+  if ((!chat && !local) || url.username || url.password) return
+  const path = chat ? url.pathname : url.hash
+  const id = path.match(/^(?:\/(?:g\/[^/]+\/)?c\/|#reply=)([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\/?$/i)?.[1]?.toLowerCase()
+  if (!id) return
+  event.preventDefault()
+  if (action.value || checking.value || props.busy) {
+    actionError.value = '请等待当前操作完成后再切换会话。'
+    return
+  }
+  if (threads.value.some(t => t.id === id)) return select(id)
+  linkUrl.value = chat ? url.href : ''
+  linkNotice.value = '正在查找当前设备上的会话…'
+  const read = ++linkRead
+  const source = selectedId.value
+  const panel = linkPanel.value!
+  panel.showModal()
+  try {
+    const {thread} = await props.api(threadPath(id) + '/summary') as {thread:Thread|null}
+    if (destroyed || read !== linkRead || !panel.open || selectedId.value !== source) return
+    if (!thread || thread.id !== id) {
+      linkNotice.value = '当前设备的 Codex 工作区中没有找到这段会话。'
+      return
+    }
+    linkedThread.value = thread
+    panel.close()
+    select(id)
+  } catch {
+    if (read === linkRead) linkNotice.value = '暂时无法核对目标会话，请稍后重试。'
+  }
+}
+async function copyConversationLink() {
+  try {
+    await navigator.clipboard.writeText(linkUrl.value)
+    linkNotice.value = '链接已复制。'
+  } catch { linkNotice.value = '复制失败，请长按网页版链接复制。' }
+}
 function select(id: string, target?:RequestTarget) {
   if (!id || action.value || checking.value) return
   if (id !== selectedId.value && !drawerOpen.value) saveReading()
@@ -1246,8 +1303,47 @@ function resend(turn: Turn, itemId: string, text: string) {
   const submission = { clientId: requestClientId(), draft: text }
   void perform('edit', { text, clientId: submission.clientId, editItemId: itemId, confirmReplace: true }, submission)
 }
-function send() {
+async function applyNextModel(choice: { model: string; effort: string }) {
+  const id = selectedId.value
+  const { scope, generation } = props
+  const expectedTurnId = latestTurn.value?.id
+  const version = detail.value?.settings.version
+  const text = draft.value
+  const files = attachments.value.state.items.map(item => item.file)
+  const sameSession = () => !destroyed && props.scope === scope && props.generation === generation &&
+    selectedId.value === id && latestTurn.value?.id === expectedTurnId && !activeId.value &&
+    !props.busy && !liveRequests.value.length && nextModel.value === choice
+  action.value = 'settings'
+  actionError.value = ''
+  ++detailRead
+  try {
+    if (!version || !expectedTurnId) throw Error('请先刷新会话设置。')
+    const result = await props.api(threadPath(id), { action: 'settings', ...choice, version, expectedTurnId })
+    if (!sameSession() || !result?.version || result.model !== choice.model || result.effort !== choice.effort)
+      throw Error('无法确认下轮设置。')
+    ++detailRead
+    const fresh = await readDetail()
+    const settings = detail.value?.settings
+    if (!fresh || !sameSession() || !settings || settings.version !== result.version ||
+        settings.model !== choice.model || settings.reasoningEffort !== choice.effort ||
+        text !== draft.value || files.length !== attachments.value.state.items.length ||
+        files.some((file, i) => file !== attachments.value.state.items[i].file))
+      throw Error('会话、设置或草稿已变化。')
+    nextModels.value.delete(id)
+    return true
+  } catch (error) {
+    if (!destroyed && selectedId.value === id)
+      actionError.value = readableError(error, '无法应用下轮设置。') + ' 草稿已保留，请核对后重新发送。'
+    return false
+  } finally {
+    action.value = undefined
+  }
+}
+async function send() {
   if (!canSend.value) return
+  if (nextModel.value && !activeId.value) {
+    if (!await applyNextModel(nextModel.value) || !canSend.value || activeId.value) return
+  }
   const files = attachments.value.state.items.map(item => item.file)
   const submission = { clientId: requestClientId(), draft: draft.value, cleared: true,
     ...(files.length ? { attachmentNames: files.map(file => file.name) } : {}) }
@@ -1260,15 +1356,22 @@ function send() {
 }
 function changeModel(value: string) {
   const model = models.value.find(item => item.id === value)
-  const previous = detail.value?.settings?.reasoningEffort
-  if (!settingsAllowed.value || !model) return
+  const previous = pickedEffort.value
+  if (!modelAllowed.value || !model) return
   const effort = previous && model.efforts.includes(previous)
     ? previous : model.efforts.includes('medium') ? 'medium' : model.efforts[0]
-  if (effort) void perform('settings', { model: model.id, effort })
+  if (effort) chooseModel(model.id, effort)
 }
 function changeEffort(effort: string) {
   const model = currentModel.value
-  if (settingsAllowed.value && model?.efforts.includes(effort)) void perform('settings', { model: model.id, effort })
+  if (modelAllowed.value && model?.efforts.includes(effort)) chooseModel(model.id, effort)
+}
+function chooseModel(model: string, effort: string) {
+  if (shared && (activeId.value || nextModel.value)) {
+    nextModels.value.set(selectedId.value, { model, effort })
+  } else {
+    void perform('settings', { model, effort })
+  }
 }
 function answerKey(request: PhoneRequest, question: Question) { return JSON.stringify([request.id, question.id]) }
 function hasAnswers(request: PhoneRequest) {
@@ -1480,6 +1583,14 @@ onBeforeUnmount(() => {
     :class="{ 'phone-mobile-thread': mobileThread, 'phone-reading': immersive, 'phone-submitting': desktopSending || pending?.accepted }"
     @pointerdown.capture="chrome.onPointerDown" @focusin="chrome.onFocus" @focusout="chrome.onBlur"
     @compositionstart="chrome.onCompositionStart" @compositionend="chrome.onCompositionEnd" @keydown="onKey">
+    <dialog v-if="shared" ref="linkPanel" class="mode-panel" aria-label="会话链接">
+      <p role="status">{{ linkNotice }}</p>
+      <template v-if="linkUrl">
+        <a :href="linkUrl" rel="noopener noreferrer" target="_blank">打开 ChatGPT 网页版</a>
+        <button class="mode-alt" type="button" @click="copyConversationLink">复制链接</button>
+      </template>
+      <button class="mode-alt" type="button" @click="linkPanel?.close()">留在当前会话</button>
+    </dialog>
     <dialog v-if="shared" ref="permissionDialog" class="mode-panel" aria-label="执行权限与审批">
       <form @submit.prevent="savePermissions">
         <h2>执行权限与审批</h2>
@@ -1638,7 +1749,7 @@ onBeforeUnmount(() => {
         <button v-if="!drawerOpen" class="phone-secondary phone-menu" type="button" @click="toggleDrawer">打开最近会话</button>
       </div>
       <template v-else>
-        <div ref="timeline" class="phone-timeline" tabindex="0" aria-label="会话消息" @scroll.passive="updateFollow"
+        <div ref="timeline" class="phone-timeline" tabindex="0" aria-label="会话消息" @click.capture="openConversationLink" @scroll.passive="updateFollow"
           @touchstart.passive="chrome.onTouchStart" @touchmove.passive="chrome.onTouchMove"
           @touchend.passive="chrome.onTouchEnd" @touchcancel.passive="chrome.onTouchCancel"
           @wheel.passive="chrome.onWheel" @click="chrome.onTimelineClick">
@@ -1849,13 +1960,17 @@ onBeforeUnmount(() => {
                   v-on="sendKeys" @input="rememberDraft(($event.target as HTMLTextAreaElement).value)"></textarea>
               </OwnerAttachments>
               <small v-if="shared && detail && !detail.settings?.version && !activeId" class="phone-note">暂未获取会话设置，可继续编辑草稿。请刷新会话后再调整设置。</small>
+              <small v-if="nextModel" class="phone-note">
+                下轮生效，本轮追加沿用当前设置。
+                <button type="button" :disabled="!!action" @click="nextModels.delete(selectedId)">取消预选</button>
+              </small>
               <div class="phone-tools">
                 <QuickSwitch v-if="isNarrow && !drawerOpen" :items="threads" :current="selectedId" :previous="previousId"
                   :storage="storageKey('quick')" :ready="!!detail" :disabled="busy || !!action || checking || !!listError"
                   :open-request="openRequest" :open-review="openReview" @select="select" />
                 <div class="phone-model-options">
-                  <PhonePicker :models="models" :model="detail?.settings?.model ?? ''"
-                    :effort="detail?.settings?.reasoningEffort ?? ''" :disabled="!settingsAllowed || (shared && !detail?.settings?.version)"
+                  <PhonePicker :models="models" :model="pickedModel"
+                    :effort="pickedEffort" :disabled="!modelAllowed"
                     :has-model-action="canHandoff || shared" @model="changeModel" @effort="changeEffort">
                     <template #model-action="{ close }">
                       <button v-if="shared" type="button" class="phone-handoff" :disabled="!settingsAllowed||!detail?.settings.version"
