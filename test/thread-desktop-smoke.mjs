@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium, devices } from 'playwright'
 import { createWebAssets } from '../src/web-assets.mjs'
 
-const dist = process.env.MOBIDESK_SMOKE_DIST || fileURLToPath(new URL('../dist/', import.meta.url))
+const dist = process.env.TAILAGENT_SMOKE_DIST || fileURLToPath(new URL('../dist/', import.meta.url))
 const asset = createWebAssets({ dist, windows: true })
 const origin = 'https://relay.example.ts.net:10443'
 const browser = await chromium.launch({ channel: 'chrome' })
@@ -32,7 +32,7 @@ async function scene(mode) {
   const other = { ...thread, id: randomUUID(), title: '其他会话' }
   if(mode==='project-plus'){
     thread.projectKey='project-id'
-    const prefix='mobidesk:phone:Windows:'+status.scope+':'
+    const prefix='tailagent:phone:Windows:'+status.scope+':'
     await page.addInitScript(({prefix,token})=>{
       localStorage.setItem(prefix+'new-pending:',token)
       localStorage.setItem(prefix+'new-text:','待核对旧消息')
@@ -161,7 +161,7 @@ async function scene(mode) {
       await page.reload()
       await page.locator('.new-project').filter({hasText:thread.project}).waitFor()
       assert.equal(await draft.inputValue(),'新的项目消息')
-      const prefix='mobidesk:phone:Windows:'+status.scope+':'
+      const prefix='tailagent:phone:Windows:'+status.scope+':'
       assert.deepEqual(await page.evaluate(p=>[localStorage.getItem(p+'new-pending:'),localStorage.getItem(p+'new-text:')],prefix),[thread.id,'待核对旧消息'])
       assert.deepEqual(posts,[])
       return

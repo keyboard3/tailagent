@@ -8,7 +8,7 @@ export {defaultRoots}
 
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('base64url')
 const insist=(ok,message)=>{if(!ok)throw Object.assign(Error(message),{statusCode:409,publicMessage:message})}
-export function projectManager({client,authorize,alone,canCreate=alone,account,roots,registry,scratchBase=join(homedir(),'MobiDesk Chats')}){
+export function projectManager({client,authorize,alone,canCreate=alone,account,roots,registry,scratchBase=join(homedir(),'TailAgent Chats')}){
   const scope=hash([account.userId,account.accountId,account.sessionId])
   const scratch=join(scratchBase,scope)
   const temporary={key:hash(['temporary',scope]),name:'临时会话',parent:'',source:'',cwd:scratch,projectId:null,temporary:true}

@@ -43,11 +43,11 @@ test('empty Desktop projects keep their order, legacy roots bind only when uniqu
 test('shared picker binds an empty Desktop project to its own creation key without a source thread', async t => {
   const cwd = join(process.cwd(), 'test')
   const id = randomUUID()
-  const old = process.env.MOBIDESK_PROJECT_ROOTS
-  process.env.MOBIDESK_PROJECT_ROOTS = process.cwd()
+  const old = process.env.TAILAGENT_PROJECT_ROOTS
+  process.env.TAILAGENT_PROJECT_ROOTS = process.cwd()
   t.after(() => {
-    if (old === undefined) delete process.env.MOBIDESK_PROJECT_ROOTS
-    else process.env.MOBIDESK_PROJECT_ROOTS = old
+    if (old === undefined) delete process.env.TAILAGENT_PROJECT_ROOTS
+    else process.env.TAILAGENT_PROJECT_ROOTS = old
   })
   const controls = sharedControls({
     identity: async () => ({ userId:'user',accountId:'account',sessionId:'session' }),

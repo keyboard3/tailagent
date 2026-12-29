@@ -12,7 +12,8 @@ function runningRoot() {
     $ErrorActionPreference = 'Stop'
     [Console]::OutputEncoding = [Text.Encoding]::UTF8
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $task = Get-ScheduledTask -TaskName ("MobiDesk Relay - " + $sid)
+    $task = Get-ScheduledTask -TaskName ("TailAgent - " + $sid) -ErrorAction SilentlyContinue
+    if (!$task) { $task = Get-ScheduledTask -TaskName ("MobiDesk Relay - " + $sid) }
     if ($task.State -eq 'Running') { $task.Actions.WorkingDirectory }
   `
   try {

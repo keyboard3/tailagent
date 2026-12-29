@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowUp, Check, ChevronDown, Folder, LoaderCircle, RefreshCw, Search, X } from 'lucide-vue-next'
+import { ArrowUp, Check, ChevronDown, Folder, LoaderCircle, RefreshCw, Search, ShieldCheck, ListChecks, X } from 'lucide-vue-next'
 import PhonePicker from './PhonePicker.vue'
 import { composerKeys } from './composer'
 import OwnerAttachments from './OwnerAttachments.vue'
@@ -24,13 +24,13 @@ const props = defineProps<{
   modelsLoading: boolean
   attachments: OwnerAttachmentDraft
 }>()
-const emit = defineEmits<{ open: [thread: string] }>()
+const emit = defineEmits<{ open: [thread: string, message: string] }>()
 const text = ref(props.restore('new-text'))
 const pending = ref(props.restore('new-pending'))
 const useDefaultPermissions = ref(false)
-const access=ref('')
+const access = ref(props.shared ? 'danger-full-access' : '')
 const approval=ref('')
-const confirmFull=ref(false)
+const confirmFull = ref(!!props.shared)
 const fullAccess = computed(() => props.direct && props.canChooseAccess && !!current.value && !useDefaultPermissions.value)
 const reviewSupported = ref(false)
 const needsReview = ref(false)
@@ -86,6 +86,7 @@ async function register() {
   } catch(e) { projectError.value = e instanceof Error ? e.message : '未能添加项目，请刷新列表' }
   finally { working.value = false }
 }
+const options=ref<HTMLDialogElement>()
 const sheet = ref<HTMLDialogElement>()
 const search = ref('')
 const loading = ref(false)
@@ -152,12 +153,13 @@ async function load() {
 function handle(result: any) {
   if (gone) return
   if (result?.state === 'accepted' && result.threadId) {
+    const message = preview.value
     text.value = ''
     props.attachments.clear()
     props.store('new-pending-files', '')
     props.store('new-pending', '')
     pending.value = ''
-    emit('open', result.threadId)
+    emit('open', result.threadId, message)
   } else if (result?.state === 'rejected') {
     props.store('new-pending-files', '')
     props.store('new-pending', '')
@@ -235,25 +237,7 @@ defineExpose({canReload:()=>!useDefaultPermissions.value&&!working.value&&!loadi
       <p v-if="current?.temporary">不关联项目，聊天记录仍会保留。</p>
       <p v-else-if="!loading && !choices.length && !manage">当前执行端尚无可用项目，请在电脑上添加项目或更新执行端。</p>
       <p v-else-if="current">{{ current.parent }} / {{ current.name }}</p>
-      <p v-else>先选择一个工作目录</p>
-      <div class="session-settings">
-        <PhonePicker settings-rows :models="models" :model="model" :effort="effort" :disabled="locked"
-          :show-access="direct && canChooseAccess && !!current" :full-access="fullAccess"
-          @model="chooseModel" @effort="effort = $event" @access="useDefaultPermissions = !$event" />
-      </div>
-      <div v-if="shared" class="session-settings">
-        <label>执行权限<select v-model="access" :disabled="locked" @change="confirmFull=false">
-          <option value="">桌面默认</option><option value="read-only">只读</option>
-          <option value="workspace-write">工作区写入</option><option value="danger-full-access">完全访问</option>
-        </select></label>
-        <label>审批策略<select v-model="approval" :disabled="locked">
-          <option value="">桌面默认</option><option value="on-request">按需审批</option>
-          <option value="untrusted">非受信命令需审批</option><option value="never">不请求审批</option>
-        </select></label>
-        <label v-if="access==='danger-full-access'"><input v-model="confirmFull" type="checkbox">我确认允许该会话完全访问电脑文件和网络。</label>
-      </div>
-      <p v-if="modelsLoading"  role="status">正在读取可用模型…</p>
-      <p v-if="fullAccess" class="access-risk" role="status">本次会话可访问电脑上的文件和网络，执行命令无需逐次确认。仅对可信任务开启。</p>
+      <p v-else-if="!loading">请选择工作目录</p>
       <button v-if="!loading && !choices.length" class="phone-secondary" type="button" @click="load"><RefreshCw :size="15" />刷新项目</button>
     </div>
     <div class="phone-composer-region">
@@ -273,6 +257,11 @@ defineExpose({canReload:()=>!useDefaultPermissions.value&&!working.value&&!loadi
               :placeholder="current ? '给 Codex 发消息…' : '先写下想法，再选择项目…'"></textarea>
           </OwnerAttachments>
           <div class="phone-tools">
+            <button type="button" class="new-options" :disabled="locked" aria-label="会话设置" @click="options?.showModal()">
+              <span>{{ model || '默认模型' }}{{ effort ? ' · '+effort : '' }}</span>
+              <span v-if="shared">{{ access==='danger-full-access'?'完全访问':access==='read-only'?'只读':access?'工作区写入':'默认权限' }}</span>
+              <ChevronDown :size="15"/>
+            </button>
             <button class="phone-send" type="submit" aria-label="创建并发送"
               :disabled="(access==='danger-full-access'&&!confirmFull) || locked || modelsLoading || !current || !hasContent || attachments.state.preparing">
               <LoaderCircle v-if="saving" class="phone-spin" :size="20" /><ArrowUp v-else :size="20" />
@@ -281,6 +270,30 @@ defineExpose({canReload:()=>!useDefaultPermissions.value&&!working.value&&!loadi
         </form>
       </div>
     </div>
+    <dialog ref="options" class="project-sheet options" aria-label="会话设置" @click.self="options?.close()">
+      <div>
+        <header><strong>会话设置</strong><button type="button" class="phone-icon" aria-label="关闭会话设置" @click="options?.close()"><X :size="19"/></button></header>
+        <div class="session-settings">
+          <PhonePicker settings-rows :models="models" :model="model" :effort="effort" :disabled="locked"
+            :show-access="direct && canChooseAccess && !!current" :full-access="fullAccess"
+            @model="chooseModel" @effort="effort = $event" @access="useDefaultPermissions = !$event" />
+          <template v-if="shared">
+            <label class="setting-row"><ShieldCheck :size="16" />执行权限<select aria-label="执行权限" v-model="access" :disabled="locked" @change="confirmFull=false">
+              <option value="">桌面默认</option><option value="read-only">只读</option>
+              <option value="workspace-write">工作区写入</option><option value="danger-full-access">完全访问</option>
+            </select><ChevronDown :size="13" /></label>
+            <label class="setting-row"><ListChecks :size="16" />审批策略<select aria-label="审批策略" v-model="approval" :disabled="locked">
+              <option value="">桌面默认</option><option value="on-request">按需审批</option>
+              <option value="untrusted">非受信命令需审批</option><option value="never">不请求审批</option>
+            </select><ChevronDown :size="13" /></label>
+            <label v-if="access==='danger-full-access'" class="access-confirm"><input v-model="confirmFull" :disabled="locked" type="checkbox">允许此会话完全访问电脑文件和网络</label>
+          </template>
+        </div>
+        <p v-if="modelsLoading" role="status">正在读取可用模型…</p>
+        <p v-if="fullAccess" class="access-risk" role="status">本次会话可访问电脑上的文件和网络，执行命令无需逐次确认。仅对可信任务开启。</p>
+        <button type="button" class="confirm" @click="options?.close()">完成</button>
+      </div>
+    </dialog>
     <dialog ref="sheet" class="project-sheet" aria-label="选择工作项目" @cancel="working && $event.preventDefault()" @click.self="!working && sheet?.close()">
       <div>
         <header>
@@ -298,7 +311,7 @@ defineExpose({canReload:()=>!useDefaultPermissions.value&&!working.value&&!loadi
           </form>
           <div class="project-list">
             <button v-for="dir in folders" :key="dir.key" :disabled="working" @click="browse(mode,[...trail,dir])"><Folder :size="18"/><span>{{dir.name}}</span><ChevronRight :size="16"/></button>
-            <p v-if="!folders.length">{{ here?'没有更多子目录':'没有可浏览的开发目录，请在电脑上配置 MOBIDESK_PROJECT_ROOTS。' }}</p>
+            <p v-if="!folders.length">{{ here?'没有更多子目录':'没有可浏览的开发目录，请在电脑上配置 TAILAGENT_PROJECT_ROOTS。' }}</p>
             <p v-if="limited">只显示前 500 个目录。</p>
           </div>
         </template>
@@ -328,9 +341,23 @@ defineExpose({canReload:()=>!useDefaultPermissions.value&&!working.value&&!loadi
 .new-sending { flex: 1; overflow: auto; }
 .new-intro { flex: 1; min-height: 0; padding: 20px; overflow: auto; display: flex; align-items: center; justify-content: safe center; flex-direction: column; }
 .session-settings { flex: none; width: min(100%, 328px); margin-top: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
-.new-work .phone-tools { justify-content: flex-end; }
-.new-intro p.access-risk { max-width:340px; color:var(--danger,#b54e20); line-height:1.55; }
-.new-intro h2 { font-size: 23px; margin: 17px 0 22px; letter-spacing: -.6px; }
+.new-work .phone-tools { justify-content: space-between; }
+.new-options { display:flex; align-items:center; gap:6px; min-width:0; min-height:40px; background:none; border:0; color:var(--muted); font-size:13px; padding:0 4px; }
+.new-options span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.new-options span+span,.new-options svg { flex:none; }
+.options>div { overflow:auto; }
+.options .session-settings { width:100%; box-sizing:border-box; }
+.options .confirm { flex:none; }
+.options p.access-risk { max-width:340px; color:var(--danger,#b54e20); line-height:1.55; }
+.new-intro h2 { font-size: 21px; margin: 10px 0 16px; letter-spacing: -.4px; }
+.new-intro > p { margin: 6px 0 10px; }
+.setting-row, .access-confirm { display: flex; align-items: center; gap: 8px; min-height: 46px; padding: 0 14px; font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); }
+.setting-row { position: relative; white-space: nowrap; }
+.setting-row select { appearance: none; flex: 1; min-width: 0; min-height: 44px; padding: 0 21px 0 0; border: 0; background: transparent; color: var(--green); font: inherit; font-weight: 550; text-align: right; text-align-last: right; text-overflow: ellipsis; }
+.setting-row select option { color: var(--ink); background: var(--base); }
+.setting-row svg:last-child { position: absolute; right: 14px; pointer-events: none; }
+.access-confirm { font-size: 12px; line-height: 1.5; color: var(--ink); }
+.access-confirm input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--green); }
 .new-intro p,.project-list p { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; text-align: center; }
 .new-project { display: flex; gap: 9px; align-items: center; background: var(--surface); border: 1px solid var(--line); color: var(--green); padding: 12px 15px; border-radius: 16px; max-width: 100%; font-size: 14px; }
 .new-project span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

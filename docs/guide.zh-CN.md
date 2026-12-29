@@ -32,7 +32,7 @@ Windows 和 Mac 的桌面应用与 Relay 使用同一 App Server。Windows 沿�
 
 在共享工作区打开「新建会话 → 选择项目」，可以使用最近项目、注册已有文件夹、创建空项目，或开启不关联项目的临时会话。注册项目时保留草稿。临时会话共用账号专属的工作目录，保留聊天记录。
 
-默认可选目录包括已存在的 `~/Developer`、`~/dev`、`~/work`、`~/projects`，以及安装目录的上一级（仅当名称为 dev、Developer 或 projects 时）。可用 `MOBIDESK_PROJECT_ROOTS` 指定可信的绝对路径，Windows 用分号分隔，macOS 用冒号分隔。这个范围只控制新增项目，已有会话沿用原工作目录。
+默认可选目录包括已存在的 `~/Developer`、`~/dev`、`~/work`、`~/projects`，以及安装目录的上一级（仅当名称为 dev、Developer 或 projects 时）。可用 `TAILAGENT_PROJECT_ROOTS` 指定可信的绝对路径，Windows 用分号分隔，macOS 用冒号分隔。这个范围只控制新增项目，已有会话沿用原工作目录。
 
 展开「代码变更」可按次查看 Codex 为当前账号记录的已完成编辑。超长内容会标记截断，终端命令直接写盘的改动可能缺失。项目管理和代码预览需要同步更新网页和执行端。
 

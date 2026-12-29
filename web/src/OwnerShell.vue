@@ -19,7 +19,7 @@ const resume=ref(takeWorkspaceResume(device?.id||''))
 const justUpdated=ref(!!resume.value)
 let updatedTimer=0
 const reconnect=ref(false)
-const reconnectKey='mobidesk:workspace-reconnect'
+const reconnectKey='tailagent:workspace-reconnect'
 function rememberDisconnect(value:boolean){
   reconnect.value=value
   try{
@@ -102,7 +102,7 @@ function choose(name: Platform, alias = '') {
   }
   platform.value = name
   if(name==='codex'&&shared.value)void refresh(true)
-  if (platformScope.value) localSet('mobidesk:active:' + platformScope.value, name)
+  if (platformScope.value) localSet('tailagent:active:' + platformScope.value, name)
 }
 async function scan() {
   const id = ++scanId
@@ -135,7 +135,7 @@ async function scan() {
     const destination=saved?.view==='codex'||saved?.view==='read'?'codex':
       saved?.scope===platformScope.value?saved.view:undefined
     if (!restored && (destination || props.initialPlatform || !location.hash) && !desktopReturn.value && !dialogOpen.value) {
-      const last = (destination || props.initialPlatform || localGet('mobidesk:active:' + platformScope.value)) as External
+      const last = (destination || props.initialPlatform || localGet('tailagent:active:' + platformScope.value)) as External
       if (installed.value.includes(last)) platform.value = last
     }
     restored = true
@@ -408,7 +408,7 @@ async function refresh(force=false){
     const beganWaiting=!automaticWaiting.value&&fresh.mode==='waiting'&&fresh.automatic
     disconnected.value=false
     // Preserve a confirmed takeover destination through a reload of the waiting page.
-    const intentKey='mobidesk:owner:handoff'+(device?':'+device.id:'')
+    const intentKey='tailagent:owner:handoff'+(device?':'+device.id:'')
     try{
       if(fresh.mode==='waiting'&&(fresh.paired||fresh.delegated&&fresh.role==='control')){
         if(!state.value){

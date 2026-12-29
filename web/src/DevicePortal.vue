@@ -69,7 +69,7 @@ const expanded=reactive(new Set<string>())
 const previewKeys=reactive(new Set<string>())
 const scrollOffsets=new Map<string,number>()
 const all=ref(false)
-const filterKey='mobidesk:sidebar-filter'
+const filterKey='tailagent:sidebar-filter'
 let restoredFilters=false
 watch([all,filter],()=>{
   if(autoShared.value&&restoredFilters)localSet(filterKey,JSON.stringify({all:all.value,agent:filter.value}))
@@ -81,7 +81,7 @@ const selected=ref<string>()
 const readThread=ref('')
 const handoffThread=ref('')
 const directConnect=ref<boolean>()
-const remembered='mobidesk:current-device'
+const remembered='tailagent:current-device'
 let savedPeer:Device|undefined
 if(deviceEntry){
   try{

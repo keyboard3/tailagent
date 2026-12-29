@@ -100,7 +100,7 @@ async function scene(browser,companion,mobile){
     await panelButton('关闭账号与用量').click()
     await panel.waitFor({state:'detached'})
   }
-  await page.addInitScript(({scope,name})=>localStorage.setItem('mobidesk:active:'+scope,name),{scope,name})
+  await page.addInitScript(({scope,name})=>localStorage.setItem('tailagent:active:'+scope,name),{scope,name})
   await page.route('**/*',async route=>{
     try{
       const req=route.request()

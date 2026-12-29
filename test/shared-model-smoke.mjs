@@ -1,0 +1,108 @@
+// Run after building. All requests are handled in this browser context.
+import assert from 'node:assert/strict'
+import {randomUUID} from 'node:crypto'
+import {resolve} from 'node:path'
+import {chromium, devices} from 'playwright'
+import {createWebAssets} from '../src/web-assets.mjs'
+
+const browser = await chromium.launch({channel:'chrome'})
+const windows = process.argv.includes('--windows')
+const assets = createWebAssets({dist:resolve('dist'),windows})
+const origin = 'https://relay.invalid'
+const session = {host:windows?'Windows':'Mac',available:true,scope:'a'.repeat(43),generation:'b'.repeat(43)}
+const id = randomUUID(), turnId = randomUUID()
+const thread = '/threads/'+id
+const other = randomUUID(), missing = randomUUID()
+const models = ['first','second'].map(id=>({id,displayName:id,efforts:['low','high']}))
+const errors = [], writes = []
+let running = true
+let settings = {version:'v1',model:'first',reasoningEffort:'low'}
+try {
+  const page = await browser.newPage({...devices['iPhone 13'],serviceWorkers:'block'})
+  page.setDefaultTimeout(15000)
+  page.on('pageerror',error=>errors.push(error))
+  await page.route('**/*',async route=>{
+    try {
+      const req = route.request()
+      const url = new URL(req.url())
+      assert.equal(url.origin,origin)
+      const path = url.pathname
+      if(!path.startsWith('/api/'))return await route.fulfill(await assets(path))
+      if(path==='/api/owner/status')return await route.fulfill({json:{
+        mode:'desktop',trusted:true,sharedWorkspace:true,host:windows?'Windows':'Mac',generation:randomUUID()
+      }})
+      if(path==='/api/shared/status')return await route.fulfill({json:{available:true}})
+      const prefix = '/api/shared/workspace'
+      assert.ok(path.startsWith(prefix),path)
+      const target = path.slice(prefix.length)
+      if(target==='/status')return await route.fulfill({json:session})
+      assert.equal(req.headers()['x-owner-generation'],session.generation)
+      if(req.method()==='POST'){
+        assert.equal(target,thread)
+        const body = req.postDataJSON()
+        writes.push(body)
+        assert.equal(running,false)
+        if(body.action==='settings'){
+          if(writes.length===1)return await route.fulfill({status:400,json:{message:'模拟设置失败'}})
+          settings = {version:'v2',model:body.model,reasoningEffort:body.effort}
+          return await route.fulfill({json:{version:settings.version,model:body.model,effort:body.effort}})
+        }
+        assert.equal(body.action,'send')
+        return await route.fulfill({json:{state:'accepted'}})
+      }
+      if(target==='/threads/'+missing+'/summary')return route.fulfill({json:{thread:null}})
+      if(target==='/threads/'+other+'/summary')return route.fulfill({json:{thread:{id:other,title:'目标会话'}}})
+      if(target==='/threads/'+other)return route.fulfill({json:{activeId:null,requests:[],settings,
+        turns:[{id:randomUUID(),status:'completed',items:[{id:'back',kind:'answer',text:'[回到任务](https://chatgpt.com/c/'+id+')'}]}]}})
+      const json = target===thread ? {
+        activeId:running?turnId:null,requests:[],settings:running?{...settings,version:undefined}:settings,
+        turns:[{id:turnId,status:running?'inProgress':'completed',finalId:'answer',
+          items:[{id:'question',kind:'user',text:'当前任务'},{id:'links',kind:'answer',text:'[站内会话](https://chatgpt.com/c/'+other+') [网页会话](https://chatgpt.com/c/'+missing+')'},...(!running?[{id:'answer',kind:'answer',text:'本轮结束'}]:[])]}]
+      } : {'/threads':{threads:[{id,title:'模型测试',updatedAt:Date.now()/1000}]},
+        '/models':{models},'/account':{limits:[]},'/projects':{projects:[]}}[target]
+      assert.ok(json,target)
+      await route.fulfill({json})
+    } catch(error) {
+      errors.push(error)
+      await route.abort()
+    }
+  })
+  await page.goto(origin)
+  await page.locator('[data-thread-id="'+id+'"] .phone-thread').first().click()
+  const draft = page.getByLabel('会话草稿',{exact:true})
+  await draft.fill('下一轮草稿')
+  await page.getByRole('link',{name:'网页会话'}).click()
+  await page.getByText(/没有找到这段会话/).waitFor()
+  await page.getByText('留在当前会话').click()
+  await page.getByRole('link',{name:'站内会话'}).click()
+  await page.getByRole('link',{name:'回到任务'}).click()
+  await page.getByText('当前任务',{exact:true}).waitFor()
+  assert.equal(await draft.inputValue(),'下一轮草稿')
+  assert.equal(page.context().pages().length,1)
+  await page.locator('.model-trigger').click()
+  await page.getByRole('button',{name:'second',exact:true}).click()
+  await page.locator('.effort-trigger').click()
+  await page.locator('.picker-option').last().click()
+  await page.getByText('取消预选').waitFor()
+  assert.deepEqual(writes,[])
+  running = false
+  await page.getByText('本轮结束',{exact:true}).waitFor()
+  assert.deepEqual(writes,[])
+  const send = page.locator('.phone-send')
+  await send.click()
+  await page.getByText(/草稿已保留/).waitFor()
+  assert.equal(await draft.inputValue(),'下一轮草稿')
+  const expected = {action:'settings',model:'second',effort:'high',version:'v1',expectedTurnId:turnId}
+  assert.deepEqual(writes,[expected])
+  const sent = page.waitForResponse(response=>response.request().method()==='POST' &&
+    response.request().postDataJSON().action==='send')
+  await send.click()
+  await sent
+  assert.deepEqual(writes.map(body=>body.action),['settings','settings','send'])
+  assert.deepEqual(writes[1],expected)
+  assert.equal(writes[2].text,'下一轮草稿')
+  console.log('Shared model smoke passed')
+} finally {
+  await browser.close()
+  if(errors.length)throw errors[0]
+}

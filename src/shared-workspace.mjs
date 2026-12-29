@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile, access, readdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fillSharedTitles } from './shared-titles.mjs';
 import { validateFiles } from './uploads.mjs';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -34,6 +35,8 @@ function requestView({ key, questions, title, detail, canAccept, desktopOnly, ca
 
 export function createSharedWorkspace({ gateway, records, platform = process.platform }) {
   const shared = gateway.shared;
+  const accounts = new WeakMap();
+  const lists = new Map();
   let writes = 0;
   async function status() {
     const unavailable = { host: platform === 'win32' ? 'Windows' : 'Mac', available: false, canChooseAccess: false };
@@ -41,17 +44,19 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       if (!await shared.available()) return unavailable;
       const account = await shared.identity();
       const scope = digest([account.userId, account.accountId]);
-      return {
+      const session = {
         ...unavailable, available: true, scope,
         generation: digest([scope, account.sessionId, shared.epoch])
       };
+      accounts.set(session, account);
+      return session;
     } catch {
       return unavailable;
     }
   }
 
   async function detail(id, cursor, generation, verify) {
-    const page = await gateway.history(id, cursor, { currentOnly: true, verify });
+    const page = await gateway.history(id, cursor, { currentOnly: true, verify, loadSettings: !cursor });
     const { shared: state, turns, nextCursor, settings, approvals } = page;
     const requests = approvals
       ? (await shared.action(id, { action: 'pending', turnId: approvals.turnId })).requests.map(requestView)
@@ -207,10 +212,20 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
           manage: true };
       }
       if (path === '/threads') {
-        const page = await gateway.list(cursor, { chatsOnly: true });
-        const threads = page.threads.filter(t => !t.sharedPin);
-        await markUnread(scope, threads.filter(t => page.unreadIds?.has(t.id)));
-        return { threads, nextCursor: page.nextCursor, ...(page.projects && { projects: page.projects }) };
+        const key = JSON.stringify([generation, cursor]);
+        if (!lists.has(key)) {
+          const reading = gateway.list(cursor, { chatsOnly: true }).then(async page => {
+            const threads = page.threads.filter(t => !t.sharedPin).map(t => ({ ...t }));
+            await fillSharedTitles(threads, accounts.get(session));
+            return { ...page, threads };
+          }).finally(() => lists.delete(key));
+          lists.set(key, reading);
+        }
+        const { unreadIds, threads, ...page } = await lists.get(key);
+        if (query.get('fast') === '1') return { ...page, threads };
+        const rows = threads.map(t => ({ ...t }));
+        await markUnread(scope, rows.filter(t => unreadIds?.has(t.id)));
+        return { ...page, threads: rows };
       }
       const creation = path.match(/^\/creations\/([\w-]+)$/);
       if (creation && uuid.test(creation[1])) {
@@ -225,8 +240,13 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     }
     if (method === 'POST' && path === '/projects') return shared.manageProject(body, verify);
     if (method === 'POST' && path === '/threads') return submit(null, body, scope, verify);
-    const extra = path.match(/^\/threads\/([\w-]+)\/(transcript|read|browser-tools)$/);
+    const extra = path.match(/^\/threads\/([\w-]+)\/(transcript|read|browser-tools|summary)$/);
     if (extra && uuid.test(extra[1])) {
+      if (method === 'GET' && extra[2] === 'summary') {
+        const thread = await shared.resolveThread(extra[1]);
+        if (thread) await fillSharedTitles([thread], accounts.get(session));
+        return { thread };
+      }
       if (method === 'GET' && extra[2] === 'browser-tools') return shared.browserTools(extra[1], verify);
       if (method === 'GET' && extra[2] === 'transcript') return transcript(extra[1], verify);
       if (method === 'POST' && extra[2] === 'read') return markRead(scope, extra[1], body, verify);
@@ -254,7 +274,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     requireState(typeof turnId === 'string' && uuid.test(turnId), '当前轮次已变化，请刷新会话。');
     if (action === 'send' || action === 'steer' || action === 'edit') return submit(id, body, scope, verify);
     if (action === 'interrupt') return gateway.interrupt(id, turnId, verify);
-    if (action === 'settings') requireState(body.version, '会话尚未加载设置，请在桌面打开后刷新。');
+    if (action === 'settings') requireState(body.version, '会话设置尚未同步，请刷新后重试。');
     if (action === 'settings') return shared.action(id, { ...body, action: 'update', turnId }, verify);
     if (action === 'answer') {
       requireState(body.turnId === turnId && !body.forSession, '请在桌面核对请求。');

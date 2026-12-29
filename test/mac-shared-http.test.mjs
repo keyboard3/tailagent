@@ -44,7 +44,7 @@ test(`${windows?'Windows':'Mac'} shared workspace validates origin, direct brows
   const {get,post,calls}=await setup(t,windows);
   const path=root+'/threads';
   assert.equal((await get(path,{})).status,403);
-  assert.equal((await get(path,{...mobile,'x-mobidesk-link':'1'})).status,403);
+  assert.equal((await get(path,{...mobile,'x-tailagent-link':'1'})).status,403);
   assert.equal((await post(path,{},{origin:'https://example.org'})).status,403);
   assert.equal((await post(path,{files:[]})).status,400);
   assert.equal(calls.length,0);

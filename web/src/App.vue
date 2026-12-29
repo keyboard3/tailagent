@@ -2219,7 +2219,7 @@ onBeforeUnmount(() => {
             </dialog>
             <div class="composer-caption">
               <QuickSwitch v-if="narrowLayout" :items="quickThreads" :current="selected.id"
-                :storage="scope ? 'mobidesk:desktop:quick:' + scope : ''" :ready="confirmedThread === selected.id && !selected.sharedPin"
+                :storage="scope ? 'tailagent:desktop:quick:' + scope : ''" :ready="confirmedThread === selected.id && !selected.sharedPin"
                 :disabled="controlling || preparing || handoffLoading" @select="quickOpen" />
               <DesktopControls v-if="scope" :key="selected.id" ref="controlPanel" :thread-id="selected.id"
                 :change="settingsChange" @reservation="settingsChange = $event"

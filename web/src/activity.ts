@@ -178,47 +178,50 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
                 publish()
               }
             }
-            const data=await (platform==='codex'&&desktop?desktopList(s.generation):
-              get((workspace?'':base)+(platform==='codex'?'/threads':'/platforms/'+platform),workspace?.generation||s.generation,workspace?root:undefined))
-            if(n!==version)return
-            const scope=platform==='codex'&&!desktop?(workspace?.scope||s.scope||s.generation):data.scope
-            const list:SourceRow[]=platform==='codex'?data.threads:data.rows
-            if(!scope||!Array.isArray(list)||peer&&!shared&&Number(peer.until)<=Date.now())throw Error('expired')
-            if(data.attentionUnavailable===true||list.some(r=>!r.sharedPin&&r.attentionUnknown))
-              notes.add(host+' 部分待办状态未知')
-            const previous=new Map(sources.get(key)?.map(r=>[rowKey(r),r]))
-            const canReview=!shared&&s.mode==='phone'&&platform==='codex'&&s.role!=='read'&&(!peer||s.role==='control')
-            const next=list.filter(r=>r.id&&!r.sharedPin).map(r=>{
-              const {attentionTarget,attentionAccess,reviewPending,...summary}=r
-              const row:ActivityRow={...summary,platform,device,host,scope:device?device+':'+scope:scope,
-                ...(canReview&&reviewPending===true&&{reviewPending:true}),
-                attention:attentionFor(platform,r.attention),request:undefined,access:undefined}
-              if(row.attention){
-                if(peer?.role==='read')row.access='仅查看'
-                else if(desktop||platform==='hermes')row.access='需在电脑处理'
-                else if(attentionAccess&&attentionAccess!=='origin')row.access='仅查看'
-                else if(typeof attentionTarget==='string'&&/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(attentionTarget)){
-                  row.request={id:r.id,requestId:attentionTarget,scope:row.scope,generation:workspace?.generation||s.generation}
-                  row.access=attentionAccess==='origin'?'仅发起浏览器可批准':'手机可处理'
-                }else row.access='打开会话核对'
-              }
-              const old=previous.get(rowKey(row))
-              if(!row.running&&!row.attention&&!row.attentionUnknown&&!data.attentionUnavailable){
-                if(!row.unreadReply&&old?.running)row.ended=Date.now()
-                else if(old?.ended&&Date.now()-old.ended<600000)row.ended=old.ended
-              }
-              return row
-            })
-            if(platform==='codex'&&shared){
-              const old=byDevice.get(device)
-              const pages=old && old.generation===workspace.generation && sameHead(old.pages[0],data)
-                ? [data,...old.pages.slice(1)] : [data]
-              byDevice.set(device,{
-                device,host,scope:device?device+':'+scope:scope,generation:workspace.generation,
-                projects:data.projects??[],pages,more:!!pages.at(-1)?.nextCursor
+            for(const fast of workspace && !sources.has(key)?[true,false]:[false]){
+              const data=await (platform==='codex'&&desktop?desktopList(s.generation):
+                get((workspace?'':base)+(platform==='codex'?(fast?'/threads?fast=1':'/threads'):'/platforms/'+platform),workspace?.generation||s.generation,workspace?root:undefined))
+              if(n!==version)return
+              const scope=platform==='codex'&&!desktop?(workspace?.scope||s.scope||s.generation):data.scope
+              const list:SourceRow[]=platform==='codex'?data.threads:data.rows
+              if(!scope||!Array.isArray(list)||peer&&!shared&&Number(peer.until)<=Date.now())throw Error('expired')
+              if(data.attentionUnavailable===true||list.some(r=>!r.sharedPin&&r.attentionUnknown))
+                notes.add(host+' 部分待办状态未知')
+              const previous=new Map(sources.get(key)?.map(r=>[rowKey(r),r]))
+              const canReview=!shared&&s.mode==='phone'&&platform==='codex'&&s.role!=='read'&&(!peer||s.role==='control')
+              const next=list.filter(r=>r.id&&!r.sharedPin).map(r=>{
+                const {attentionTarget,attentionAccess,reviewPending,...summary}=r
+                const row:ActivityRow={...summary,platform,device,host,scope:device?device+':'+scope:scope,
+                  ...(canReview&&reviewPending===true&&{reviewPending:true}),
+                  attention:attentionFor(platform,r.attention),request:undefined,access:undefined}
+                if(row.attention){
+                  if(peer?.role==='read')row.access='仅查看'
+                  else if(desktop||platform==='hermes')row.access='需在电脑处理'
+                  else if(attentionAccess&&attentionAccess!=='origin')row.access='仅查看'
+                  else if(typeof attentionTarget==='string'&&/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(attentionTarget)){
+                    row.request={id:r.id,requestId:attentionTarget,scope:row.scope,generation:workspace?.generation||s.generation}
+                    row.access=attentionAccess==='origin'?'仅发起浏览器可批准':'手机可处理'
+                  }else row.access='打开会话核对'
+                }
+                const old=previous.get(rowKey(row))
+                if(!row.running&&!row.attention&&!row.attentionUnknown&&!data.attentionUnavailable){
+                  if(!row.unreadReply&&old?.running)row.ended=Date.now()
+                  else if(old?.ended&&Date.now()-old.ended<600000)row.ended=old.ended
+                }
+                return row
               })
+              if(platform==='codex'&&shared){
+                const old=byDevice.get(device)
+                const pages=old && old.generation===workspace.generation && sameHead(old.pages[0],data)
+                  ? [data,...old.pages.slice(1)] : [data]
+                byDevice.set(device,{
+                  device,host,scope:device?device+':'+scope:scope,generation:workspace.generation,
+                  projects:data.projects??[],pages,more:!!pages.at(-1)?.nextCursor
+                })
+              }
+              sources.set(key,next)
+              if(fast)publish()
             }
-            sources.set(key,next)
           }catch(error){
             if(n!==version)return
             if(error instanceof TemporaryFailure && shared && (platform==='codex'?byDevice.has(device):sources.has(key))){

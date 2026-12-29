@@ -9,8 +9,9 @@ const insist=(ok,message,statusCode=409)=>{
   if(!ok)throw Object.assign(Error(message),{statusCode,publicMessage:message})
 }
 export function defaultRoots(delegated=false){
-  if(process.env.MOBIDESK_PROJECT_ROOTS!==undefined)
-    return process.env.MOBIDESK_PROJECT_ROOTS.split(delimiter).filter(isAbsolute)
+  const configured=process.env.TAILAGENT_PROJECT_ROOTS ?? process.env.MOBIDESK_PROJECT_ROOTS
+  if(configured!==undefined)
+    return configured.split(delimiter).filter(isAbsolute)
   const parent=dirname(installRoot)
   const names=delegated?['Developer','dev']:['Developer','dev','work','projects']
   return names.map(name=>join(homedir(),name))

@@ -52,7 +52,7 @@ async function fixture(t, options = {}) {
     'dist/index.html': rootHtml,
     '.local/user-state': 'untouched'
   })
-  const releases = join(root, '.mobidesk-releases')
+  const releases = join(root, '.tailagent-releases')
   const target = join(releases, sha)
   const base = {...checkout, 'package-lock.json': `${checkout['package-lock.json']}\n`, ...options.source}
   const calls = []
@@ -80,7 +80,7 @@ async function fixture(t, options = {}) {
       if (action === 'checkout') await populate(settings.cwd, base)
       if (action === 'build') await populate(settings.cwd, {...bundles, ...options.bundles})
       if (action === 'test') {
-        await assert.rejects(readFile(join(target, '.mobidesk-revision')), {code: 'ENOENT'})
+        await assert.rejects(readFile(join(target, '.tailagent-revision')), {code: 'ENOENT'})
         assert.equal(await readFile(join(root, 'dist/index.html'), 'utf8'), rootHtml)
       }
       return {stdout: ''}
@@ -91,7 +91,7 @@ async function fixture(t, options = {}) {
 
 test('checks only the fixed main ref with isolated Git and an explicit loopback proxy', async t => {
   const {source, calls, root} = await fixture(t, {env: {
-    MOBIDESK_GIT_PROXY: 'http://127.0.0.1:7897', HTTPS_PROXY: 'http://external:3128',
+    TAILAGENT_GIT_PROXY: 'http://127.0.0.1:7897', HTTPS_PROXY: 'http://external:3128',
     GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.sslVerify', GIT_CONFIG_VALUE_0: 'false',
     GIT_SSL_NO_VERIFY: '1', GIT_CONFIG_GLOBAL: 'C:/injected', GIT_DIR: 'C:/elsewhere',
     NODE_OPTIONS: '--require injected'
@@ -120,7 +120,7 @@ test('uses the configured Git proxy ahead of the environment fallback and honors
     ['http://[::1]:2080/', 'http://[::1]:2080'],
     ['', '']
   ]) {
-    const {source, calls} = await fixture(t, {gitProxy, env: {MOBIDESK_GIT_PROXY: 'http://127.0.0.1:7897'}})
+    const {source, calls} = await fixture(t, {gitProxy, env: {TAILAGENT_GIT_PROXY: 'http://127.0.0.1:7897'}})
     await source.check()
     assert.ok(calls[1].args.includes(`http.proxy=${expected}`))
   }
@@ -129,7 +129,7 @@ test('uses the configured Git proxy ahead of the environment fallback and honors
 test('rejects off-host proxies, ambiguous references and outputs containing extra lines', async t => {
   for (const value of ['https://127.0.0.1:7897', 'http://example.com:7897', 'http://127.0.0.1:7897/foo',
     'http://user@127.0.0.1:7897', 'http://127.0.0.1:7897\n']) {
-    const {source, calls} = await fixture(t, {env: {MOBIDESK_GIT_PROXY: value}})
+    const {source, calls} = await fixture(t, {env: {TAILAGENT_GIT_PROXY: value}})
     await assert.rejects(source.check(), publicError('更新代理设置无效，请使用本机 HTTP 代理地址。'))
     assert.deepEqual(calls.map(call => call.action), ['config'])
   }
@@ -144,7 +144,7 @@ test('stages a validated release without changing the running files or shared st
   const {source, calls, root, releases, target, rootHtml} = await fixture(t)
   await source.prepare(sha)
   assert.deepEqual(await readdir(releases), [sha])
-  assert.equal(await readFile(join(target, '.mobidesk-revision'), 'utf8'), `${sha}\n`)
+  assert.equal(await readFile(join(target, '.tailagent-revision'), 'utf8'), `${sha}\n`)
   assert.match(await readFile(join(target, 'dist/index.html'), 'utf8'), /^<html data-companion lang="zh-CN">/)
   assert.equal(await readFile(join(root, 'dist/index.html'), 'utf8'), rootHtml)
   assert.equal(await readFile(join(root, '.local/user-state'), 'utf8'), 'untouched')

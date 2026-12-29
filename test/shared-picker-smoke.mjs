@@ -86,11 +86,16 @@ async function exercise(touch) {
   await select('思考强度，中思考', '高思考')
   assert.deepEqual(writes, [])
   turn.status = 'completed'
-  await button('取消预选').waitFor({ state: 'detached' })
+  await button('发送消息').waitFor()
+  await button('模型，B').waitFor()
+  assert.deepEqual(writes, [])
+  await button('取消预选').click()
+  await select('模型，A', 'B')
+  await select('思考强度，中思考', '高思考')
   await select('思考强度，高思考', '中思考')
   await select('模型，B', 'A')
   await button('模型，A').waitFor()
-  assert.deepEqual(writes.map(([, body]) => body), [['b','high'],['b','medium'],['a','medium']].map(([model, effort], i) =>
+  assert.deepEqual(writes.map(([, body]) => body), [['b','medium'],['b','high'],['b','medium'],['a','medium']].map(([model, effort], i) =>
     ({ action: 'settings', expectedTurnId: turn.id, model, effort, version: 'v' + (i + 1) })))
   assert.deepEqual(errors, [])
 }

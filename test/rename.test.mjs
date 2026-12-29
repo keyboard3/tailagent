@@ -85,3 +85,20 @@ test('Windows requires current account membership and an unowned thread',async()
   assert.equal((await api.rename(id,'After')).state,'confirmed')
   assert.equal(state.writes,1)
 })
+
+test('shared rename verifies idle native threads and rejects running or unguarded writes',async t=>{
+  const {client,id,state,row}=fixture()
+  let ok=false
+  const gateway=createGateway({transport:client,sharedGuard:async()=>({ok})})
+  t.after(()=>gateway.close())
+  const verify=async()=>{}
+  row.status={type:'idle'}
+  await assert.rejects(gateway.rename(id,'After',verify),{statusCode:409})
+  ok=true
+  row.status={type:'active'}
+  await assert.rejects(gateway.rename(id,'After',verify),{statusCode:409})
+  assert.equal(state.writes,0)
+  row.status={type:'idle'}
+  assert.deepEqual(await gateway.rename(id,'After',verify),{state:'confirmed',name:'After'})
+  assert.equal(state.writes,1)
+})

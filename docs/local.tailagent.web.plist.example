@@ -3,14 +3,14 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>local.mobidesk-relay</string>
+  <string>local.tailagent.web</string>
   <key>ProgramArguments</key>
   <array>
     <string>/absolute/path/to/node</string>
     <string>src/main.mjs</string>
   </array>
   <key>WorkingDirectory</key>
-  <string>/absolute/path/to/mobidesk-relay</string>
+  <string>/absolute/path/to/tailagent</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>

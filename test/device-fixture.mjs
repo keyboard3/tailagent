@@ -117,7 +117,7 @@ export async function fixture({sessionFor,targetOS,sourceOS='Mac'}={}){
     const result=await win.call('/devices/connect',{id:mac.id,role},extra)
     if(result.code===200){
       assert.match(result.cookie,/Secure; HttpOnly; SameSite=Strict/)
-      const ticket=win.cookie?.split('; ').find(v=>v.startsWith('__Secure-mobidesk-owner='))
+      const ticket=win.cookie?.split('; ').find(v=>v.startsWith('__Secure-tailagent-owner='))
       win.cookie=[ticket,result.cookie.split(';')[0]].filter(Boolean).join('; ')
     }
     return result
