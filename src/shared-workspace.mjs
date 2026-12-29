@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile, access, readdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fillSharedTitles } from './shared-titles.mjs';
@@ -37,6 +37,18 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
   const shared = gateway.shared;
   const accounts = new WeakMap();
   const lists = new Map();
+  // Only server-selected candidates, never client-supplied thread IDs or titles.
+  const tickets = new Map();
+  function deferUnread(generation, rows) {
+    const now = performance.now();
+    for (const [key, value] of tickets) if (value.until <= now) tickets.delete(key);
+    if (!rows.length) return {};
+    const ticket = randomUUID();
+    const candidates = rows.map(({ id, updatedAt, running }) => ({ id, updatedAt, running }));
+    if (tickets.size >= 128) tickets.delete(tickets.keys().next().value);
+    tickets.set(ticket, { generation, candidates, until: now + 60000 });
+    return { unreadTicket: ticket, unreadPending: candidates.map(row => row.id) };
+  }
   let writes = 0;
   async function status() {
     const unavailable = { host: platform === 'win32' ? 'Windows' : 'Mac', available: false, canChooseAccess: false };
@@ -122,9 +134,9 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     }
   }
 
-  async function markUnread(scope, threads) {
+  async function markUnread(scope, threads, indexed = false) {
     if (!threads.length) return;
-    const replies = await shared.pageReplies(threads);
+    const replies = await shared.pageReplies(threads, { indexed });
     const latest = new Map(replies.map(reply => [reply.thread.id, reply]));
     await Promise.all(threads.map(async thread => {
       const reply = latest.get(thread.id);
@@ -227,23 +239,43 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
         return { projects: projects.filter(p => !p.temporary), temporary: projects.find(p => p.temporary),
           manage: true };
       }
+      if (path === '/unread') {
+        const entry = tickets.get(query.get('ticket'));
+        requireState(entry && entry.generation === generation && entry.until > performance.now(), '请刷新会话列表。', 404);
+        if (!entry.reading) {
+          const rows = entry.candidates.map(row => ({ ...row }));
+          entry.reading = markUnread(scope, rows, true)
+            .then(() => ({ threads: rows.map(({ id, unreadReply }) => ({ id, unreadReply })) }))
+            .finally(() => { entry.reading = undefined; });
+        }
+        return entry.reading;
+      }
       if (path === '/threads') {
-        const key = JSON.stringify([generation, cursor]);
+        const fast = query.get('fast') === '1';
+        const preview = fast && !cursor && !!shared.previewList;
+        const key = JSON.stringify([generation, cursor, preview]);
         if (!lists.has(key)) {
-          const reading = gateway.list(cursor, { chatsOnly: true }).then(async page => {
+          const reading = (async () => {
+            const indexed = preview ? await shared.previewList(accounts.get(session)).catch(() => null) : null;
+            // A failed preview may have rejected the state-only pinned section.
+            const page = indexed ?? await gateway.list(cursor, { chatsOnly: true, ...(preview && { skipPins: true }) });
             const threads = page.threads.filter(t => !t.sharedPin).map(t => ({ ...t }));
             await fillSharedTitles(threads, accounts.get(session));
-            return { ...page, threads };
-          }).finally(() => lists.delete(key));
+            return { ...page, threads, ...(preview && { nextCursor: null }) };
+          })().finally(() => lists.delete(key));
           lists.set(key, { reading });
         }
         const pending = lists.get(key);
         const { unreadIds, threads, ...page } = await pending.reading;
-        if (query.get('fast') === '1') return { ...page, threads };
+        if (fast) return { ...page, threads };
+        if (shared.previewList && query.get('deferUnread') === '1') {
+          const candidates = threads.filter(t => unreadIds?.has(t.id));
+          return { ...page, threads, ...deferUnread(generation, candidates) };
+        }
         // Only callers sharing this exact in-flight page can reuse its unread lookup.
         if (!pending.full) {
           const rows = threads.map(t => ({ ...t }));
-          pending.full = markUnread(scope, rows.filter(t => unreadIds?.has(t.id))).then(() => rows);
+          pending.full = markUnread(scope, rows.filter(t => unreadIds?.has(t.id)), true).then(() => rows);
         }
         return { ...page, threads: (await pending.full).map(t => ({ ...t })) };
       }

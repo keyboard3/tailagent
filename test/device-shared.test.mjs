@@ -48,6 +48,9 @@ test('both directions discover shared capability and preserve query, generation,
     const changes = '/threads/01234567-89ab-7000-8000-000000000001/changes?file=' + 'x'.repeat(43) + '&full=1'
     assert.deepEqual(await d.via('workspace'+changes),{path:changes})
     assert.deepEqual(await d.via('workspace/threads?cursor=a%2Fb'),{path:'/threads?cursor=a%2Fb'})
+    for(const path of ['/threads?cursor=a%2Fb&deferUnread=1','/unread?ticket=123']){
+      assert.deepEqual(await d.via('workspace'+path),{path})
+    }
   }))
   b.workspace=async(path,body,ctx)=>{
     assert.equal(ctx.generation,'session')

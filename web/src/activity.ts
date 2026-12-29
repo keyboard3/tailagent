@@ -2,8 +2,9 @@ import { onBeforeUnmount, onMounted, provide, reactive, shallowRef, type Injecti
 import type { Device } from './devices'
 import { names, type Platform } from './platform'
 import type { SidebarProject } from './sidebarProjects'
-import type { Thread } from './thread'
+import type { Thread, UnreadReply } from './thread'
 import { forgetDevice, type RequestTarget } from './recent'
+import { fetchSharedList, resolveUnread, type UnreadPage } from './sharedList'
 
 type SourceRow = Thread & {
   phase?:string; tools?:number; attention?:unknown; attentionUnknown?:boolean
@@ -19,7 +20,7 @@ export type ActivityRow = SourceRow & {
   request?:RequestTarget
   access?:'手机可处理'|'需在电脑处理'|'仅查看'|'仅发起浏览器可批准'|'打开会话核对'
 }
-export type ThreadPage = {threads:Thread[]; activityRevision?:number; nextCursor?:string; projects?:SidebarProject[]}
+export type ThreadPage = UnreadPage & {activityRevision?:number; nextCursor?:string; projects?:SidebarProject[]}
 export type DeviceCatalog = {
   device:string; host:string; scope:string; generation:string; projects:SidebarProject[]
   pages:ThreadPage[]; more:boolean
@@ -31,6 +32,7 @@ export function sameHead(a:ThreadPage, b:ThreadPage) {
 class TemporaryFailure extends Error {}
 const workspaceRoot=(id:string)=>id?'/api/owner/via/'+id+'/shared/workspace':'/api/shared/workspace'
 type Feed = {
+  acknowledge:(scope:string,generation:string,id:string,reply:UnreadReply)=>void
   loadMore:(catalog:DeviceCatalog)=>Promise<void>
   paging:Map<string,string>
   catalogs:ShallowRef<DeviceCatalog[]>
@@ -51,6 +53,19 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
   const pendingPages=new Map<string,DeviceCatalog>()
   const paging=reactive(new Map<string,string>())
   const byDevice=new Map<string,DeviceCatalog>()
+  const receipts=new Set<string>()
+  const receiptKey=(scope:string,generation:string,id:string,r:UnreadReply)=>
+    JSON.stringify([scope,generation,id,r.turnId,r.itemId])
+  function filter(scope:string,generation:string,row:Thread){
+    if(row.unreadReply && receipts.has(receiptKey(scope,generation,row.id,row.unreadReply)))delete row.unreadReply
+  }
+  function acknowledge(scope:string,generation:string,id:string,reply:UnreadReply){
+    receipts.add(receiptKey(scope,generation,id,reply))
+    for(const c of byDevice.values())if(c.scope===scope&&c.generation===generation){
+      for(const row of [...c.pages.flatMap(p=>p.threads),...sources.get(c.device+'/codex')??[]])filter(scope,generation,row)
+    }
+    publish()
+  }
   const publish=()=>{
     rows.value=Array.from(sources.values()).flat()
     catalogs.value=[...byDevice.values()]
@@ -76,10 +91,13 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
     if(id)forgetDevice(id)
     publish()
   }
-  async function get(path:string,generation?:string,root='/api/owner'){
+  async function get(path:string,generation?:string,root='/api/owner',scope?:string){
     const headers:Record<string,string>={'X-Mobile-Request':'1'}
     if(generation)headers['X-Owner-Generation']=generation
-    const res=await fetch(root+path,{headers,cache:'no-store',redirect:'error',signal:AbortSignal.timeout(25000)})
+    const signal=AbortSignal.timeout(25000)
+    const res=await (scope && generation && (path==='/threads'||path==='/threads?fast=1'||path.startsWith('/threads?cursor=')||path.startsWith('/unread?ticket='))
+      ? fetchSharedList(root,scope,generation,path,signal)
+      : fetch(root+path,{headers,cache:'no-store',redirect:'error',signal}))
       .catch(()=>{throw new TemporaryFailure()})
     if(res.status>=500||res.status===408||res.status===429)throw new TemporaryFailure()
     if(!res.ok)throw Error('unavailable')
@@ -100,7 +118,7 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
     pendingPages.set(c.scope,c)
     paging.set(c.scope,'loading')
     try{
-      const page:ThreadPage=await get('/threads?cursor='+encodeURIComponent(cursor),c.generation,workspaceRoot(c.device))
+      const page:ThreadPage=await get('/threads?cursor='+encodeURIComponent(cursor),c.generation,workspaceRoot(c.device),c.scope)
       if(pendingPages.get(c.scope)!==c)return
       const live=valid()
       if(!live)return
@@ -109,6 +127,8 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
         return
       }
       rememberPages(c.scope,c.generation,[...live.pages,page])
+      void resolveUnread(page,[],path=>get(path,c.generation,workspaceRoot(c.device),c.scope),
+        ()=>!stopped&&!!byDevice.get(c.device)?.pages.includes(page),publish,row=>filter(c.scope,c.generation,row))
     }catch(error){
       if(pendingPages.get(c.scope)!==c||!valid())return
       if(error instanceof TemporaryFailure)paging.set(c.scope,'加载失败，点击重试')
@@ -180,7 +200,8 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
             }
             for(const fast of workspace && !sources.has(key)?[true,false]:[false]){
               const data=await (platform==='codex'&&desktop?desktopList(s.generation):
-                get((workspace?'':base)+(platform==='codex'?(fast?'/threads?fast=1':'/threads'):'/platforms/'+platform),workspace?.generation||s.generation,workspace?root:undefined))
+                get((workspace?'':base)+(platform==='codex'?(fast?'/threads?fast=1':'/threads'):'/platforms/'+platform),
+                  workspace?.generation||s.generation,workspace?root:undefined,workspace&&((device?device+':':'')+workspace.scope)))
               if(n!==version)return
               const scope=platform==='codex'&&!desktop?(workspace?.scope||s.scope||s.generation):data.scope
               const list:SourceRow[]=platform==='codex'?data.threads:data.rows
@@ -188,6 +209,16 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
               if(data.attentionUnavailable===true||list.some(r=>!r.sharedPin&&r.attentionUnknown))
                 notes.add(host+' 部分待办状态未知')
               const previous=new Map(sources.get(key)?.map(r=>[rowKey(r),r]))
+              const listScope=device?device+':'+scope:scope
+              if(workspace&&!fast){
+                void resolveUnread(data,sources.get(key)??[],path=>get(path,workspace.generation,root,listScope),
+                  ()=>!stopped && sources.get(key)===next,
+                  ()=>{
+                    const badges=new Map(list.map(r=>[r.id,r.unreadReply]))
+                    for(const row of next)row.unreadReply=badges.get(row.id)
+                    publish()
+                  },row=>filter(listScope,workspace.generation,row))
+              }
               const canReview=!shared&&s.mode==='phone'&&platform==='codex'&&s.role!=='read'&&(!peer||s.role==='control')
               const next=list.filter(r=>r.id&&!r.sharedPin).map(r=>{
                 const {attentionTarget,attentionAccess,reviewPending,...summary}=r
@@ -293,7 +324,7 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
   function seen(row:ActivityRow){
     if(row.ended){delete row.ended;publish()}
   }
-  provide(activityKey,{loadMore,paging,rows,catalogs,rememberPages,loading,note,focus,select,seen,refresh:visible})
+  provide(activityKey,{loadMore,paging,rows,catalogs,rememberPages,acknowledge,loading,note,focus,select,seen,refresh:visible})
   function recheck(){
     // Do not show cached titles or permissions in a notification landing view.
     sources.clear()
