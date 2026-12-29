@@ -41,6 +41,14 @@ test('verify both entry points for a private release and log failures without pr
   assert.equal(rows[1].tailscale,false)
 })
 
+test('Windows checks the same staged routes locally and through Serve',async()=>{
+  const calls=[]
+  const check=checkedRelease({remote:true,log(){},origin:async()=>'private',
+    async probe(dir,options){calls.push(options);return true}})
+  assert.equal(await check('release',{token:'candidate'}),true)
+  assert.deepEqual(calls,[{token:'candidate'},{token:'candidate',origin:'private'}])
+})
+
 test('wait for VPN startup without spawning a worker or resetting routes',async()=>{
   let attempts=0
   const options={log(){},cancel:()=>false,pause:async()=>{},attempts:3,

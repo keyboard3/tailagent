@@ -65,13 +65,13 @@ export async function awaitTailnet({log,cancel,prepare=prepareWindowsTailnet,pau
 }
 
 export function checkedRelease({remote,log,probe=probeRelease,origin=tailnetOrigin,current=()=>null}){
-  return async dir=>{
+  return async (dir,options)=>{
     const route=current()
     let local=false,privateOK=false
     try{
-      local=await probe(dir)
+      local=await probe(dir,options)
       if(local&&remote&&(!route||await route.ready())&&current()===route){
-        privateOK=await probe(dir,{origin:await origin()})
+        privateOK=await probe(dir,{...options,origin:await origin()})
       }
     }catch{}
     if(current()!==route)return false

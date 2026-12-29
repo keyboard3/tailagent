@@ -7,7 +7,8 @@ import {join} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {supervise} from '../src/supervisor.mjs'
 import {managementClient,managementRequest} from '../src/maintenance.mjs'
-import {createReleaseManager,releaseStore} from '../src/release-manager.mjs'
+import {createReleaseManager,releaseStore,probeRelease} from '../src/release-manager.mjs'
+import {createWebProcess} from '../src/web-process.mjs'
 import {installationRoot} from '../src/install-root.mjs'
 import {mobileServer} from '../src/http.mjs'
 import {once} from 'node:events'
@@ -195,6 +196,111 @@ test('failed build cannot drain and UI-only update keeps owner alive',async t=>{
   await until(()=>good.manager.state().version===next)
   assert.equal(good.children.length,1)
   assert.equal(good.first.sent[0].type,'replace-web')
+})
+
+test('only HTTP modules are hot eligible and an older worker still drains',async t=>{
+  const f=fixture(t,{webOnly:true})
+  for(const dir of [f.root,f.other]){
+    mkdirSync(join(dir,'src','http-routes'))
+    writeFileSync(join(dir,'src','http-routes','read.mjs'),dir)
+  }
+  const store=releaseStore(f.root)
+  assert.equal(store.hotMode(base,next),'routes')
+  writeFileSync(join(f.other,'src','main.mjs'),'new execution code')
+  assert.equal(store.hotMode(base,next),undefined)
+  writeFileSync(join(f.other,'src','main.mjs'),'shared')
+  await f.update()
+  await until(()=>f.first.sent.some(packet=>packet.type==='drain'))
+  assert.equal(f.manager.state().version,base)
+})
+
+test('hot release probes a private candidate and keeps the busy worker through update and rollback',async t=>{
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'hot-manager-')))
+  const other=join(root,'.mobidesk-releases',next)
+  mkdirSync(join(root,'.local','supervisor'),{recursive:true})
+  for(const dir of [root,other]){
+    const version=dir===root?base:next
+    mkdirSync(join(dir,'dist','assets'),{recursive:true})
+    mkdirSync(join(dir,'src'))
+    for(const name of ['package.json','package-lock.json'])writeFileSync(join(dir,name),'{}')
+    writeFileSync(join(dir,'.mobidesk-revision'),version)
+    writeFileSync(join(dir,'dist','index.html'),'<html><script src="/assets/index-abcdefgh.js"></script></html>')
+    writeFileSync(join(dir,'dist','assets','index-abcdefgh.js'),version)
+    writeFileSync(join(dir,'src','http-routes.mjs'),`
+      import {createRoutes as original} from '${new URL('../src/http-routes.mjs',import.meta.url).href}'
+      export function createRoutes(runtime){
+        const handle=original(runtime)
+        return (req,res)=>{res.setHeader('X-Release','${version}');return handle(req,res)}
+      }
+    `)
+  }
+  const store=releaseStore(root)
+  assert.equal(store.hotMode(base,next),'routes')
+  writeFileSync(join(other,'src','owner-client.mjs'),'changed')
+  assert.equal(store.hotMode(base,next),undefined)
+  rmSync(join(other,'src','owner-client.mjs'))
+  const web=createWebProcess({dist:join(root,'dist'),windows:true})
+  const child=new EventEmitter(),channel=new EventEmitter()
+  const send=peer=>(data,cb)=>setImmediate(()=>{peer.emit('message',data);cb?.()})
+  Object.assign(child,{connected:true,send:send(channel)})
+  Object.assign(channel,{connected:true,send:send(child)})
+  const client=managementClient(channel,web,{root,listener:()=>server})
+  const owner={request:async()=>({generation:'unchanged',mode:'phone',activeCount:1})}
+  const server=mobileServer({},{maintenance:client,owner,web,windows:true})
+  t.after(async()=>{
+    channel.emit('disconnect')
+    server.closeAllConnections()
+    server.close()
+    await web.close()
+    rmSync(root,{recursive:true,force:true,maxRetries:4})
+  })
+  assert.ok(await web.restart())
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  const origin='http://127.0.0.1:'+server.address().port
+  const current=async()=>(await fetch(origin+'/')).headers.get('x-release')
+  let allowed=true,failProbe=true,revoke=false,drains=0
+  const manager=createReleaseManager({store,source:{check:async()=>next,prepare:async()=>{}},
+    control:()=>({state:()=>({phase:'listening'}),request(){drains++;return false}}),
+    probe:async(dir,{token})=>{
+      if(failProbe)return false
+      const ok=await probeRelease(dir,{origin,token,attempts:1})
+      if(revoke)allowed=false
+      return ok
+    }})
+  manager.bind(child)
+  child.emit('message',{type:'listening',hotRoutes:true})
+  await client.call('check')
+  await until(()=>manager.state().latest===next)
+  async function change(action,target){
+    await client.call(action,target,async()=>allowed)
+    await until(()=>['failed','idle'].includes(manager.state().phase))
+    await wait(5)
+  }
+  await change('update',next)
+  assert.equal(manager.state().phase,'failed')
+  assert.equal(await current(),null)
+  failProbe=false;revoke=true
+  await change('update',next)
+  assert.equal(manager.state().phase,'failed')
+  assert.equal(allowed,false)
+  assert.equal(await current(),null)
+  assert.equal(releaseStore(root).current.version,base)
+  allowed=true;revoke=false
+  const save=store.save
+  store.save=()=>{throw Error('pointer write failed')}
+  await change('update',next)
+  assert.equal(manager.state().phase,'failed')
+  assert.equal(await current(),null)
+  assert.equal(releaseStore(root).current.version,base)
+  store.save=save
+  await change('update',next)
+  assert.equal(await current(),next)
+  assert.equal(releaseStore(root).current.version,next)
+  await change('rollback',base)
+  assert.equal(await current(),base)
+  assert.equal(releaseStore(root).current.version,base)
+  assert.equal(drains,0)
 })
 
 test('real HTTP and IPC queue a restart across workers without a connected browser',async t=>{

@@ -122,19 +122,20 @@ try {
   assert.deepEqual(reads, [])
   await open()
   await message('等待检查更新')
-  assert.equal(await action('更新并重启').isDisabled(), true)
+  assert.equal(await action('安装更新').isDisabled(), true)
   await action('检查更新').tap()
   await message('发现新版本')
   assert.deepEqual(writes.map(item => item.operation), [{ action: 'check' }])
 
-  await action('更新并重启').tap()
+  await action('安装更新').tap()
+  await sheet.getByText(/支持热切换的接口和网页/).waitFor()
   await sheet.getByText(/重启会重置主控状态和设备授权/).waitFor()
   assert.equal(writes.length, 1)
   status.latest = newLatest
   await message('状态已变化，请返回后重新选择操作。')
   assert.equal(await action('确认更新').isDisabled(), true)
   await action('返回').tap()
-  await action('更新并重启').tap()
+  await action('安装更新').tap()
   const originalSheet = await sheet.elementHandle()
   nextPreflightGeneration = 'new-generation'
   await action('确认更新').tap()
@@ -187,7 +188,7 @@ try {
   await open()
   await message('当前连接没有维护权限。请从本机或已授权的主控设备打开系统更新。')
   assert.equal(await sheet.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(20, 23, 25)')
-  assert.equal(await action('更新并重启').count(), 0)
+  assert.equal(await action('安装更新').count(), 0)
   access = 404
   await action('重新读取').tap()
   await message('当前 Relay 版本未提供系统更新接口。请到本机检查 Relay 安装。')
