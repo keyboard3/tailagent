@@ -1,3 +1,4 @@
+import { worktreeInfo } from './worktree.mjs';
 import { hashProjectKey, sharedTitle, temporaryDirectory } from './shared-display.mjs';
 import { sharedSteps } from './shared-steps.mjs';
 import { desktopActivity } from './owner-activity.mjs';
@@ -1016,6 +1017,10 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       turns.unshift(view);
     }
     const page = { turns, nextCursor, writable: !reason, reason, settings };
+    if (currentOnly && !cursor && scope === 'current') {
+      const worktree = await worktreeInfo(thread?.cwd);
+      if (worktree) page.worktree = worktree;
+    }
     if (shared) page.shared = { turnId: shared.turnId, active: shared.active };
     if (controls && !cursor && scope === 'current' && data[0]) {
       const latest = data[0];

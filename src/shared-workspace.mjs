@@ -65,6 +65,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     }
     return {
       turns, nextCursor, requests,
+      ...(page.worktree ? { worktree: page.worktree } : {}),
       activeId: state?.active ? state.turnId : approvals?.turnId ?? null,
       blocked: state ? '' : page.reason || '暂时无法确认共享会话可写。',
       fullAccess: state?.access === 'danger-full-access',

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { GitBranch } from 'lucide-vue-next'
 import { editsAt, showPinAction } from './thread'
 import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import PlatformMenu from './PlatformMenu.vue'
@@ -84,6 +85,7 @@ const macVerificationTemplate = [
 ].join('\n')
 
 type Detail = {
+  worktree?: { name: string; branch: string }
   reviewSupported?: boolean
   review?: Review
   pendingControl?: boolean
@@ -222,7 +224,7 @@ const checking = ref(false)
 const syncing = ref<string>()
 const newNotice = ref('')
 const followLatest = ref(true)
-const viewportHeight = ref<number>()
+const viewportStyle = ref<Record<string, string>>()
 const timeline = ref<HTMLElement>()
 const requestList = ref<HTMLElement>()
 const requestNotice = ref(incoming&&!jump.value?'原请求已失效，请核对设备和账号。':'')
@@ -363,7 +365,25 @@ const canSend = computed(() => {
   return desktopSupported.value && desktop.value.phase === 'desktop' && desktop.value.canSend === true &&
     !activeId.value && !!latestTurn.value?.id && !desktopTooLong.value && !attachments.value.state.items.length
 })
-const currentModel = computed(() => models.value.find(model => model.id === detail.value?.settings?.model))
+const nextSettings = ref<{ model: string; effort: string; turnId: string; version: string }>()
+const pickerModel = computed(() => nextSettings.value?.model ?? detail.value?.settings?.model ?? '')
+const pickerEffort = computed(() => nextSettings.value?.effort ?? detail.value?.settings?.reasoningEffort ?? '')
+const pickerAllowed = computed(() => shared
+  ? writeAllowed.value && !liveRequests.value.length && !!detail.value?.settings?.version
+  : settingsAllowed.value)
+watch(selectedId, () => { nextSettings.value = undefined }, { flush: 'sync' })
+watch([detail, settingsAllowed], () => {
+  const choice = nextSettings.value
+  if (!choice || !detail.value) return
+  if (latestTurn.value?.id !== choice.turnId || detail.value.settings?.version !== choice.version) {
+    nextSettings.value = undefined
+    actionError.value = '轮次或会话设置已变化，预选已取消。'
+    return
+  }
+  if (!settingsAllowed.value || !['completed', 'failed', 'interrupted'].includes(latestTurn.value.status)) return
+  nextSettings.value = undefined
+  void perform('settings', { model: choice.model, effort: choice.effort })
+})
 const composerHint = computed(() => desktop.value
   ? (desktop.value.canSend && !activeId.value ? '给桌面 Codex 发文字消息…' : '暂时无法发送，可先写草稿…')
   : activeId.value ? '追加给当前轮次…' : '给 Codex 发消息…')
@@ -1233,17 +1253,26 @@ function send() {
     ...(files.length ? { files } : {}),
   }, submission)
 }
+function chooseSettings(model: string, effort: string) {
+  if (!pickerAllowed.value) return
+  const turnId = activeId.value
+  const settings = detail.value?.settings
+  if (!turnId) return void perform('settings', { model, effort })
+  if (!shared || !settings?.version) return
+  nextSettings.value = model === settings.model && effort === settings.reasoningEffort
+    ? undefined : { model, effort, turnId, version: settings.version }
+}
 function changeModel(value: string) {
   const model = models.value.find(item => item.id === value)
-  const previous = detail.value?.settings?.reasoningEffort
-  if (!settingsAllowed.value || !model) return
+  const previous = pickerEffort.value
+  if (!model) return
   const effort = previous && model.efforts.includes(previous)
     ? previous : model.efforts.includes('medium') ? 'medium' : model.efforts[0]
-  if (effort) void perform('settings', { model: model.id, effort })
+  if (effort) chooseSettings(model.id, effort)
 }
 function changeEffort(effort: string) {
-  const model = currentModel.value
-  if (settingsAllowed.value && model?.efforts.includes(effort)) void perform('settings', { model: model.id, effort })
+  const model = models.value.find(item => item.id === pickerModel.value)
+  if (model?.efforts.includes(effort)) chooseSettings(model.id, effort)
 }
 function answerKey(request: PhoneRequest, question: Question) { return JSON.stringify([request.id, question.id]) }
 function hasAnswers(request: PhoneRequest) {
@@ -1283,7 +1312,14 @@ function respond(request: PhoneRequest, accept: boolean, forSession = false) {
 function online() { void checkSync() }
 function offline() { syncError.value = '网络已断开。重新连接后会自动同步。' }
 function setViewport() {
-  viewportHeight.value = window.visualViewport?.height
+  const view = window.visualViewport
+  // iOS may pan the visual viewport independently of the keyboard resize.
+  // Leave pinch zoom and transient zero-height frames to the browser.
+  if (!view || view.height <= 0 || Math.abs(view.scale - 1) > 0.01) return
+  viewportStyle.value = {
+    '--phone-height': view.height + 'px',
+    '--phone-top': Math.max(0, view.offsetTop) + 'px',
+  }
 }
 function updateNarrow(event: MediaQueryListEvent) { isNarrow.value = event.matches }
 function refreshActivity() {
@@ -1422,6 +1458,8 @@ onMounted(() => {
   setViewport()
   narrow.addEventListener('change', updateNarrow)
   window.visualViewport?.addEventListener('resize', setViewport)
+  window.visualViewport?.addEventListener('scroll', setViewport)
+  window.addEventListener('pageshow', setViewport)
   window.addEventListener('pagehide', saveReading)
   window.addEventListener('online', online)
   window.addEventListener('offline', offline)
@@ -1444,6 +1482,8 @@ onBeforeUnmount(() => {
   window.clearInterval(timer)
   narrow.removeEventListener('change', updateNarrow)
   window.visualViewport?.removeEventListener('resize', setViewport)
+  window.visualViewport?.removeEventListener('scroll', setViewport)
+  window.removeEventListener('pageshow', setViewport)
   window.removeEventListener('online', online)
   window.removeEventListener('offline', offline)
   document.removeEventListener('visibilitychange', visibilityChanged)
@@ -1451,7 +1491,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="phone-workspace" :style="viewportHeight ? { '--phone-height': viewportHeight + 'px' } : undefined"
+  <div class="phone-workspace" :style="viewportStyle"
     :class="{ 'phone-mobile-thread': mobileThread, 'phone-reading': immersive, 'phone-submitting': desktopSending || pending?.accepted }"
     @pointerdown.capture="chrome.onPointerDown" @focusin="chrome.onFocus" @focusout="chrome.onBlur"
     @compositionstart="chrome.onCompositionStart" @compositionend="chrome.onCompositionEnd" @keydown="onKey">
@@ -1492,6 +1532,16 @@ onBeforeUnmount(() => {
           <button v-else-if="!followLatest" class="phone-latest" type="button" aria-label="最新消息" @click="follow">
             <ArrowDown :size="16" aria-hidden="true" /><span>最新消息</span>
           </button>
+          <template v-if="detail?.worktree">
+            <button type="button" class="tree-trigger" popovertarget="thread-worktree"
+              :aria-label="'工作树 ' + detail.worktree.name + '，分支 ' + detail.worktree.branch">
+              <GitBranch :size="15" /><span>{{ detail.worktree.name }} · {{ detail.worktree.branch }}</span>
+            </button>
+            <div id="thread-worktree" :key="selectedId" popover="auto">
+              <small>工作树</small>{{ detail.worktree.name }}
+              <small>分支</small>{{ detail.worktree.branch }}
+            </div>
+          </template>
           <RenameThread v-if="selected && !selected.sharedPin" :key="selected.id" :thread="selected" :local="localRename" :save="renameThread" />
           <CopyConversation v-if="selected && detail" :key="'copy-'+selected.id" :thread="selected" :turns="detail.turns" :api="api" :direct="direct" />
           <button class="phone-sync" type="button" :disabled="checking || !!action"
@@ -1842,14 +1892,17 @@ onBeforeUnmount(() => {
                 <textarea :value="draft" :placeholder="composerHint" aria-label="会话草稿" rows="2"
                   v-on="sendKeys" @input="rememberDraft(($event.target as HTMLTextAreaElement).value)"></textarea>
               </OwnerAttachments>
-              <small v-if="shared && detail && !detail.settings?.version && !activeId" class="phone-note">会话设置尚未加载，请在电脑上打开此会话后刷新。</small>
+              <small v-if="nextSettings" class="phone-note" role="status">
+                本轮结束后应用，追加消息仍用原设置。<button type="button" @click="nextSettings = undefined">取消预选</button>
+              </small>
+              <small v-if="shared && detail && !detail.settings?.version" class="phone-note">会话设置尚未加载，请在电脑上打开此会话后刷新。</small>
               <div class="phone-tools">
                 <QuickSwitch v-if="isNarrow && !drawerOpen" :items="threads" :current="selectedId" :previous="previousId"
                   :storage="storageKey('quick')" :ready="!!detail" :disabled="busy || !!action || checking || !!listError"
                   :open-request="openRequest" :open-review="openReview" @select="select" />
                 <div class="phone-model-options">
-                  <PhonePicker :models="models" :model="detail?.settings?.model ?? ''"
-                    :effort="detail?.settings?.reasoningEffort ?? ''" :disabled="!settingsAllowed || (shared && !detail?.settings?.version)"
+                  <PhonePicker :models="models" :model="pickerModel"
+                    :effort="pickerEffort" :disabled="!pickerAllowed"
                     :has-model-action="canHandoff || shared" @model="changeModel" @effort="changeEffort">
                     <template #model-action="{ close }">
                       <button v-if="shared" type="button" class="phone-handoff" :disabled="!settingsAllowed||!detail?.settings.version"
