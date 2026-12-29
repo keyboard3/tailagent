@@ -7,6 +7,7 @@ const maximumAssetSize=16*1024**2;
 
 export function isWebAsset(path) {
   return ['/', '/sw.js', '/mark.svg', '/manifest.webmanifest'].includes(path) ||
+    /^\/assets\/(?:codex|deepseek)-[\w-]{8}\.png$/.test(path) ||
     /^\/icon-(180|192|512)\.png$/.test(path) || /^\/assets\/[\w.-]+\.(js|css|svg)$/.test(path);
 }
 

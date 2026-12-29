@@ -4,7 +4,8 @@ import { editsAt, showPinAction } from './thread'
 import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import PlatformMenu from './PlatformMenu.vue'
 import WorkspaceHeading from './WorkspaceHeading.vue'
-import { groupDeviceThreads, groupProjects, type SidebarProject } from './sidebarProjects'
+import CombinedThreads from './CombinedThreads.vue'
+import { deviceLabels, groupProjects, type SidebarProject } from './sidebarProjects'
 import { useProjectPreview } from './projectPreview'
 import { composerKeys, useSlowSend } from './composer'
 import DeviceList from "./DeviceList.vue"
@@ -29,7 +30,7 @@ import QuickSwitch from './QuickSwitch.vue'
 import ChangePreview from './ChangePreview.vue'
 import TaskReview, { type Review } from './TaskReview.vue'
 import { activate, incomingRequest, type RequestTarget } from './recent'
-import { activityKey } from './activity'
+import { activityKey, sameHead, type ThreadPage } from './activity'
 import PinButton from './PinButton.vue'
 import PinnedThreadRow from './PinnedThreadRow.vue'
 import RenameThread from './RenameThread.vue'
@@ -117,6 +118,7 @@ const props = defineProps<{
   hostAlias?: string
   scope: string
   api: (path: string, body?: Record<string, unknown>) => Promise<any>
+  startProject?: string
   initialId?: string
   initialNew?: boolean
   resume?: WorkspaceResume
@@ -183,8 +185,9 @@ const shared = !!props.base?.endsWith('/shared/workspace')
 const remoteShared = shared && props.base !== '/api/shared/workspace'
 if (shared) provide('sharedWorkspaceBase',props.base!)
 const devices = inject(deviceKey)
-const allDevices = computed(() => shared && devices?.all.value)
-const allGroups = computed(() => groupDeviceThreads(feed?.rows.value ?? []))
+const combinedList = computed(() => shared && devices?.autoShared.value && (devices.all.value || devices.filter.value==='all'))
+const labels = computed(() => deviceLabels(feed?.rows.value ?? []))
+const executionHost = computed(() => labels.value.get(devices?.current.value?.id ?? '') || props.hostAlias || props.host)
 const reviewTarget = ref(!shared && quickTarget && !jump.value && feed?.rows.value.some(row =>
   row.platform === 'codex' && row.scope === props.scope && row.id === quickTarget && row.reviewPending) ? quickTarget : '')
 watch(selectedId, () => { needsReview.value = false; reviewTarget.value = '' }, {flush:'sync'})
@@ -602,9 +605,28 @@ async function togglePin(thread: Thread) {
     pinning.value = ''
   }
 }
-type ThreadPage = { threads: Thread[]; activityRevision?: number; nextCursor?: string; projects?: SidebarProject[] }
-let loadedPages: ThreadPage[] = []
+function restorePreferences(rows: Thread[]) {
+  for (const row of rows) {
+    const raw = restore('display',row.id)
+    if (!raw) { preferences.value.delete(row.id); continue }
+    try {
+      const pref = JSON.parse(raw)
+      preferences.value.set(row.id,{pin:typeof pref.pin==='boolean'?pref.pin:undefined,
+        alias:typeof pref.alias==='string'?pref.alias:undefined})
+    } catch { preferences.value.delete(row.id) }
+  }
+}
+// Restore only verified list metadata. A new workspace still fetches live detail and permissions.
 const listCursor = ref<string>()
+const savedCatalog=shared && combinedList.value ? feed?.catalogs.value.find(c=>
+  c.scope===props.scope && c.generation===props.generation) : undefined
+let loadedPages: ThreadPage[] = savedCatalog?.pages ?? []
+if(savedCatalog){
+  desktopProjects.value=savedCatalog.projects
+  listCursor.value=loadedPages.at(-1)?.nextCursor
+  sourceThreads.value=[...new Map(loadedPages.flatMap(p=>p.threads).map(t=>[t.id,{...t}])).values()]
+  restorePreferences(sourceThreads.value)
+}
 const loadingListPage = ref(false)
 async function loadNextPage() {
   if (!listCursor.value || loadingListPage.value) return
@@ -627,9 +649,7 @@ async function readList(force = false, refresh = false, extend = false) {
     if (shared) {
       const previous = loadedPages[0]
       // Some servers keep the same cursor even when a chat moves across the boundary.
-      const unchanged = previous && previous.nextCursor === head.nextCursor &&
-        previous.threads.length === head.threads.length &&
-        head.threads.every((row, i) => row.id === previous.threads[i].id)
+      const unchanged = previous && sameHead(previous, head)
       const pages = [head]
       if (unchanged && (!force || extend)) pages.push(...loadedPages.slice(1))
       // Rebuild from the new cursor chain. Allow one more page for a displaced tail
@@ -651,20 +671,13 @@ async function readList(force = false, refresh = false, extend = false) {
       }
       result.threads = [...rows.values()]
       loadedPages = pages
+      feed?.rememberPages(props.scope, props.generation, pages)
       listCursor.value = pages.at(-1)?.nextCursor
       if (head.projects) desktopProjects.value = head.projects
     }
     for (const thread of result.threads) filterReceipt(thread.id, thread)
     listActivityRevision.value = result.activityRevision ?? 0
-    for (const row of result.threads) {
-      const raw = restore('display',row.id)
-      if (!raw) { preferences.value.delete(row.id); continue }
-      try {
-        const pref = JSON.parse(raw)
-        preferences.value.set(row.id,{pin:typeof pref.pin==='boolean'?pref.pin:undefined,
-          alias:typeof pref.alias==='string'?pref.alias:undefined})
-      } catch { preferences.value.delete(row.id) }
-    }
+    restorePreferences(result.threads)
     sourceThreads.value = result.threads
     for (const id of recentTurns.keys()) {
       if (!result.threads.some(row => row.id === id)) recentTurns.delete(id)
@@ -895,6 +908,7 @@ function composeNew(key = '', rows: Thread[] = []) {
 function created(id: string) {
   action.value = undefined
   select(id)
+  if(combinedList.value)feed?.refresh()
   void readList(true)
 }
 function select(id: string, target?:RequestTarget) {
@@ -1322,6 +1336,10 @@ function setViewport() {
   }
 }
 function updateNarrow(event: MediaQueryListEvent) { isNarrow.value = event.matches }
+function refreshSidebar() {
+  if(combinedList.value)feed?.refresh()
+  void checkSync()
+}
 function refreshActivity() {
   void readList(false, true)
   void readDetail(true)
@@ -1449,6 +1467,7 @@ function onKey(event: KeyboardEvent) {
 watch(() => props.initialId, id => { if (id) select(id) })
 
 onMounted(() => {
+  if(props.startProject!==undefined)composeNew(props.startProject)
   if (creating.value) store('writing', 'new')
   if (selectedId.value) { store('selected', selectedId.value); store('writing', '') }
   emit('selected', selectedId.value)
@@ -1523,7 +1542,7 @@ onBeforeUnmount(() => {
           aria-controls="phone-navigation" :aria-expanded="drawerOpen" @click="toggleDrawer">
           <X v-if="drawerOpen" :size="21" /><Menu v-else :size="21" />
         </button>
-        <WorkspaceHeading web :shared="shared" :full-access="detail?.fullAccess" :context="hostAlias || host"
+        <WorkspaceHeading web :shared="shared" :full-access="detail?.fullAccess" :context="shared && devices?.autoShared.value && selectedId ? undefined : hostAlias || host"
           :title="selected ? titleOf(selected) : !selectedId ? (creating ? '新建会话' : '会话工作区') : undefined" />
         <template v-if="selectedId && (!isNarrow || !drawerOpen)">
           <button v-if="liveRequests.length" class="phone-request-link" type="button" @click="showRequests">
@@ -1542,6 +1561,9 @@ onBeforeUnmount(() => {
               <small>分支</small>{{ detail.worktree.branch }}
             </div>
           </template>
+          <span v-if="shared && devices?.autoShared.value" class="execution-host" :title="'执行设备 · ' + executionHost">
+            <Monitor :size="13" aria-hidden="true" /><span>{{ executionHost }}</span>
+          </span>
           <RenameThread v-if="selected && !selected.sharedPin" :key="selected.id" :thread="selected" :local="localRename" :save="renameThread" />
           <CopyConversation v-if="selected && detail" :key="'copy-'+selected.id" :thread="selected" :turns="detail.turns" :api="api" :direct="direct" />
           <button class="phone-sync" type="button" :disabled="checking || !!action"
@@ -1562,35 +1584,28 @@ onBeforeUnmount(() => {
         <div class="phone-navigation-title workspace-nav-title">
           <h2 ref="navigationTitle" tabindex="-1">会话</h2>
           <button class="phone-icon" type="button" aria-label="刷新会话" title="刷新会话"
-            :disabled="checking || !!action" @click="allDevices ? feed?.refresh() : checkSync()"><RefreshCw :size="17" /></button>
+            :disabled="checking || !!action" @click="refreshSidebar()"><RefreshCw :size="17" /></button>
           <button v-if="shared && devices?.autoShared.value" class="phone-icon" type="button" aria-label="设备管理"
             title="设备管理" @click="devices.open()"><Settings2 :size="18" /></button>
         </div>
         <div v-if="shared && devices?.autoShared.value" class="phone-switches">
           <DeviceList :disabled="busy || !!action" />
-          <PlatformMenu v-if="!allDevices" compact :disabled="busy || !!action" />
+          <PlatformMenu compact :disabled="busy || !!action" />
         </div>
         <PlatformMenu v-else :disabled="busy || !!action" />
-        <button v-if="!allDevices" type="button" class="phone-new-action" :disabled="busy || !!action" @click="composeNew()">
+        <button v-if="!combinedList" type="button" class="phone-new-action" :disabled="busy || !!action" @click="composeNew()">
           <SquarePen :size="17" />{{ busy ? '正在连接…' : action ? '正在提交…' : '新建会话' }}
         </button>
-        <button v-if="!allDevices && previousId && previousId !== selectedId" class="phone-previous" type="button"
+        <button v-if="!combinedList && previousId && previousId !== selectedId" class="phone-previous" type="button"
           :title="threadTitle(previousId)" :disabled="!!action || checking" @click="select(previousId)">
           <History :size="17" aria-hidden="true" />
           <span>回到上次会话<small>{{ threadTitle(previousId) }}</small></span>
         </button>
       </div>
-      <nav v-if="allDevices" class="phone-thread-list" aria-label="全部设备会话">
-        <p v-if="feed?.note.value" class="phone-list-note">{{ feed.note.value }}</p>
-        <p v-if="!allGroups.groups.length" class="phone-list-note">{{feed?.loading.value?'正在同步设备…':'暂无可用会话'}}</p>
-        <section v-for="{key,label,rows} in allGroups.groups" :key="key" class="phone-group">
-          <h3>{{ label }}</h3>
-          <button v-for="row in rows" :key="row.device+row.id" class="phone-folder-thread device-thread" type="button"
-            :disabled="busy || !!action" @click="feed?.select(row)">
-            <span>{{ titleOf(row) }}</span><time :title="allGroups.labels.get(row.device)">{{ allGroups.labels.get(row.device) }}</time>
-          </button>
-        </section>
-      </nav>
+      <CombinedThreads v-if="combinedList" :selected="selectedId" :scope="scope" :disabled="busy || !!action || checking"
+        :list-error="listError" :loading-more="loadingListPage"
+        :local-rows="(listLoading || listError) && !loadedPages.length ? undefined : threads" :projects="(listLoading || listError) && !loadedPages.length ? undefined : desktopProjects" :pinning="pinning" :pin-error="pinError" :more="!!listCursor"
+        @open="row=>row.request?openRequest(row.request):select(row.id)" @unpin="togglePin" @create="composeNew" @more="loadNextPage" />
       <nav v-else class="phone-thread-list" aria-label="会话">
         <p v-if="batchNotice" class="phone-list-note" role="status">{{ batchNotice }}</p>
         <p v-if="listError" class="phone-list-note" role="status">{{ listError }}</p>

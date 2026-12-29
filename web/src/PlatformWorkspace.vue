@@ -1,7 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Menu, ArrowUp, ArrowDown, Square, SquarePen, RefreshCw, ChevronLeft, ChevronDown, X, LoaderCircle, Unplug, Folder, CircleUserRound, Box } from 'lucide-vue-next'
 import PlatformMenu from './PlatformMenu.vue'
+import DeviceList from './DeviceList.vue'
+import CombinedThreads from './CombinedThreads.vue'
+import { deviceKey } from './devices'
+const devices=inject(deviceKey)
+const combined=computed(()=>devices?.autoShared.value&&(devices.all.value||devices.filter.value==='all'))
+const emit=defineEmits<{'agent-started':[]}>()
 import OwnerAttachments from './OwnerAttachments.vue'
 import { useOwnerAttachments } from './useOwnerAttachments'
 import { composerKeys } from './composer'
@@ -21,9 +27,10 @@ type Page = {id:string; messages:Message[]; partial:boolean; historyCursor?:stri
 type Detail = Row & Page & {revision:number; info?:SessionInfo
   tools:number; phase:string; notice:string; stop?:string; runId?:string; desktop?:boolean; attachments?:boolean
   activity?: {name:string;state:string}[] }
-const props = defineProps<{name:External;scope:string;remote?:boolean;resume?:WorkspaceResume;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
+const props = defineProps<{startNew?:boolean;name:External;scope:string;remote?:boolean;resume?:WorkspaceResume;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
 const base = '/platforms/' + props.name
 const resumed=props.resume?.scope===props.scope&&props.resume.view===props.name?props.resume:undefined
+let startNew=props.startNew===true
 let requested = activate(props.name, props.scope)||resumed?.id||''
 const openingInitial = ref(!!requested)
 const prefix = 'mobidesk:external:' + props.scope + ':' + props.name + ':'
@@ -546,7 +553,10 @@ async function connect(next=false,quiet=false,initial=false){
     connecting.value=false
     if(n===serial)schedule()
   }
-  if(restoreId&&!gone)await enter(restoreId,keepDrawer)
+  if(startNew&&!gone&&epoch.value&&!unavailable.value){
+    startNew=false
+    await enter()
+  }else if(restoreId&&!gone)await enter(restoreId,keepDrawer)
 }
 async function act(action:'send'|'cancel'){
   const view=current.value
@@ -622,13 +632,14 @@ function visibleAgain(){
   else resume()
 }
 onMounted(()=>{
+  if(startNew)emit('agent-started')
   fitViewport()
   window.visualViewport?.addEventListener('resize',fitViewport)
   narrow.addEventListener('change',resize)
   window.addEventListener('pagehide',remember)
   document.addEventListener('visibilitychange',visibleAgain)
   void connect(false,false,true).then(()=>{if(!gone&&resumed?.drawer&&small.value)drawer.value=true})
-    .finally(()=>{openingInitial.value=false})
+    .finally(()=>{startNew=false;openingInitial.value=false})
   window.addEventListener('online',resume)
 })
 onBeforeUnmount(()=>{
@@ -646,9 +657,17 @@ onBeforeUnmount(()=>{
     @focusin="chrome.onFocus" @focusout="chrome.onBlur" @compositionstart="chrome.onCompositionStart"
     @compositionend="chrome.onCompositionEnd">
     <aside v-show="!small || (drawer && !openingInitial)" :inert="openingInitial" class="external-side">
-      <div class="external-bar"><PlatformMenu :disabled="acting" />
+      <div v-if="devices?.autoShared.value" class="external-bar">
+        <strong>会话</strong><button v-if="small && current" type="button" aria-label="返回会话" @click="back"><X :size="19"/></button>
+      </div>
+      <div v-if="devices?.autoShared.value" class="phone-switches">
+        <DeviceList :disabled="acting"/><PlatformMenu compact :disabled="acting"/>
+      </div>
+      <div v-else class="external-bar"><PlatformMenu :disabled="acting" />
         <button v-if="small && current" type="button" aria-label="返回会话" @click="back"><X :size="19"/></button>
       </div>
+      <CombinedThreads v-if="combined" :scope="scope" :selected="current?.id" :disabled="acting||connecting" @open="r=>enter(r.id)" />
+      <template v-else>
       <div class="ext-actions">
         <button class="ext-new" :disabled="unavailable" @click="enter()"><SquarePen :size="17"/>新建会话</button>
         <button v-if="canChooseProject" class="ext-new" :disabled="unavailable" aria-haspopup="dialog"
@@ -690,6 +709,7 @@ onBeforeUnmount(()=>{
         </section>
         <button v-if="more && epoch" :disabled="unavailable" @click="connect(true)">更多会话</button>
       </nav>
+      </template>
       <div class="external-bar">
         <QuickSwitch v-if="!small || drawer" :items="orderedRows" :current="current?.id||''" :storage="prefix+'quick'"
           :ready="!!epoch" :disabled="acting" @select="enter" />
@@ -793,6 +813,7 @@ onBeforeUnmount(()=>{
 <style scoped>
 .external { height: 100dvh; display: grid; grid-template-columns: clamp(260px,26vw,330px) minmax(0,1fr); color: var(--ink); background: var(--base); }
 .external-side, .external-main { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.external-side .phone-switches { flex:none; }
 .external-side { padding: max(10px,env(safe-area-inset-top)) 12px max(12px,env(safe-area-inset-bottom)); background: var(--surface); border-right: 1px solid var(--line); }
 .external-bar { display: flex; align-items: center; gap: 8px; min-height: 48px; font-size: 14px; }
 .external-bar strong,.external-bar :deep(.platform-menu) { flex: 1; min-width: 0; margin-inline: 0; }

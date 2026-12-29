@@ -1,5 +1,5 @@
 import type { InjectionKey, Ref } from 'vue'
-import type { Platform } from './platform'
+import type { AgentFilter, Platform, External } from './platform'
 
 export type DeviceRole = 'read' | 'control'
 export type Device = { id:string; name:string; alias?:string; os:'Windows'|'Mac'; online:boolean; role?:DeviceRole; until?:number; inboundRole?:DeviceRole; inboundUntil?:number; shared?:boolean; disabled?:boolean; version?:string }
@@ -12,6 +12,13 @@ export type DeviceHub = {
   localAlias: Ref<string>
   peers: Ref<Device[]>
   all: Ref<boolean>
+  filter: Ref<AgentFilter>
+  installed: Ref<External[]>
+  expanded: Set<string>
+  previewKeys: Set<string>
+  scrollOffsets: Map<string,number>
+  startExternal: (name:External) => void
+  start: (device:string, scope:string, project:string) => void
   select: (peer?:Device) => void
   showAll: () => void
   restricted: Ref<boolean>

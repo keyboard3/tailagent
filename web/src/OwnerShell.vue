@@ -11,8 +11,9 @@ import PhoneWorkspace from './PhoneWorkspace.vue'
 import RemoteLibrary from './RemoteLibrary.vue'
 import type { Device } from './devices'
 import { takeWorkspaceResume, useWorkspaceUpdates } from './updates'
-const props=defineProps<{ localAlias?:string; device?:Device;initialPlatform?:Platform;handoffThread?:string}>()
-const emit=defineEmits<{devices:[];home:[];restricted:[value:boolean];selection:[id:string];control:[]}>()
+import type { SharedArrival } from './sharedNavigation'
+const props=defineProps<{ newAgent?:External; arrival?: SharedArrival; localAlias?:string; device?:Device;initialPlatform?:Platform;handoffThread?:string}>()
+const emit=defineEmits<{'agent-started':[];devices:[];home:[];restricted:[value:boolean];selection:[id:string];control:[]}>()
 const device=props.device
 const resume=ref(takeWorkspaceResume(device?.id||''))
 const justUpdated=ref(!!resume.value)
@@ -32,10 +33,10 @@ const namespace=(scope:string)=>device?device.id+':'+scope:scope
 const sharedRoot=device?.shared?base+'/shared':'/api/shared'
 const sharedBase=sharedRoot+'/workspace'
 const shared=computed(()=>device?.shared===true||!device&&state.value?.sharedWorkspace===true)
-const workspace=ref<{scope:string;generation:string;available:boolean;host?:string}>()
+const workspace=ref<{scope:string;generation:string;available:boolean;host?:string}|undefined>(props.arrival?.workspace)
 const startup=ref('')
 const startupBlockers=ref<Blocker[]>([])
-const sharedReady=ref(false)
+const sharedReady=ref(!!props.arrival)
 type Status = {
   sharedWorkspace?:boolean
   delegated?:boolean; role?:'read'|'control';platformOverview?:boolean
@@ -53,7 +54,8 @@ type Blocker = {
 type Action = 'take'|'cancel'|'release'|'recheck'
 type ActionResult = {message?:string; ready?:boolean; sameAccount?:boolean; desktopScope?:string}
 const windows = !device&&document.documentElement.hasAttribute('data-windows')
-const state=ref<Status>()
+const state=ref<Status|undefined>(props.arrival?.owner)
+let firstRead=props.arrival
 if(!device)watch(state,s=>emit('restricted',!s||(!s.paired&&s.mode!=='desktop'&&!(s.workspace&&s.trusted))),{immediate:true})
 function canEnterWorkspace(status?:Status){
   if(shared.value||!device&&status?.sharedWorkspace)return !!workspace.value
@@ -281,6 +283,12 @@ async function workspaceApi(path:string,body?:Record<string,unknown>){
     if(path==='/threads'&&body)return {state:'rejected',message:'正在重新连接，尚未发送。'}
     throw Error('正在重新连接，请稍后再试。')
   }
+  if(!body && firstRead && firstRead.path===path && firstRead.workspace.scope===current.scope &&
+    firstRead.workspace.generation===current.generation){
+    const detail=firstRead.detail
+    firstRead=undefined
+    return detail
+  }
   return api(path,body,current.generation)
 }
 async function api(path:string,body?:Record<string,unknown>,generation?:string):Promise<any>{
@@ -471,9 +479,12 @@ async function change(action:Action){
 function visibility(){if(!document.hidden)void refresh()}
 onMounted(async()=>{
   if(justUpdated.value)updatedTimer=window.setTimeout(()=>{justUpdated.value=false},2800)
+  const prepared=!!props.arrival
+  firstRead=undefined
   if(!device)await receive()
   if(destroyed)return
-  void refresh()
+  if(!prepared)void refresh()
+  else if(!device)void scan()
   let ticks=0
   interval=window.setInterval(()=>{
     ticks++
@@ -501,11 +512,11 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
     <p>正在核对账号和会话归属，桌面任务会继续运行。</p>
   </main>
   <PlatformWorkspace v-else-if="platform !== 'codex' && platformScope && state?.platforms" :key="platform + platformScope"
-    :name="platform" :scope="platformScope" :api="api" :resume="resume" :remote="!!device" />
+    :start-new="newAgent===platform" @agent-started="emit('agent-started')" :name="platform" :scope="platformScope" :api="api" :resume="resume" :remote="!!device" />
   <PhoneWorkspace v-else-if="shared && workspace" :key="workspace.generation+':'+workspace.scope"
     :host="device?.name || workspace.host || label" :host-alias="device ? props.device?.alias : props.localAlias"
     :scope="workspace.scope" :generation="workspace.generation" :base="sharedBase"
-    :api="workspaceApi" :resume="resume" :busy="!sharedReady||disconnected" :initial-id="initialId"
+    :api="workspaceApi" :start-project="arrival?.project" :resume="resume" :busy="!sharedReady||disconnected" :initial-id="initialId"
     @refresh="refresh()" @selected="id=>phoneSelected=id||undefined" />
   <main v-else-if="shared || (!device&&!state)" class="control-landing launch-screen" role="status">
     <img src="/mark.svg?v=2" class="launch-mark" alt="" width="72" height="72" />

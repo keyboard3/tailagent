@@ -53,6 +53,9 @@ export function takeExact(platform:Platform,scope:string){
   return row.scope===scope?row.id:''
 }
 let imported = false
+export function recentThread(platform: Platform, scope: string, alias: string) {
+  return read('mobidesk:visits:' + platform + ':' + scope).find(row => row.alias === alias)?.id
+}
 export function activate(platform: Platform, scope: string, consume = true) {
   if (!scope) return ''
   const key = 'mobidesk:visits:' + platform + ':' + scope

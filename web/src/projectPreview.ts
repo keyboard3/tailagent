@@ -1,17 +1,16 @@
-import { ref } from 'vue'
+import { reactive } from 'vue'
 import type { Thread } from './thread'
 
-export function useProjectPreview() {
-  const expanded = ref(new Set<string>())
+export function useProjectPreview(expanded = reactive(new Set<string>())) {
 
   function toggle(key: string) {
-    if (!expanded.value.delete(key)) expanded.value.add(key)
+    if (!expanded.delete(key)) expanded.add(key)
   }
 
-  function preview(key: string, rows: Thread[], selectedId: string | undefined) {
+  function preview<T extends Thread>(key: string, rows: T[], selectedId: string | undefined) {
     const first = rows.filter((row, index) => index < 5 || row.id === selectedId)
     const hidden = rows.length - first.length
-    const open = expanded.value.has(key)
+    const open = expanded.has(key)
     return { visible: open || !hidden ? rows : first, hidden, open }
   }
 

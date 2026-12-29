@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import AgentIcon from './AgentIcon.vue'
 import { platformKey, type Platform } from './platform'
 import { acrossDevices, visit, type RequestTarget } from './recent'
 import { deviceKey } from './devices'
@@ -231,6 +232,7 @@ onBeforeUnmount(close)
       <button v-for="(row,index) in choices" :key="keyOf(row)" type="button"
         class="quick-row" :data-first="index===0" :class="{ previous: row.last, waiting: row.live && needsAction(row.live) }" @click="pick(row)">
         <CornerUpLeft v-if="row.last" :size="13" aria-label="上次" />
+        <AgentIcon v-if="all" :name="row.platform" />
         <span class="quick-name">{{ row.title || '未命名会话' }}
           <small v-if="row.live && (progress(row.live)||all)">
             <b v-if="progress(row.live)" :class="{running:row.running&&!needsAction(row.live)}">{{ status(row.live) }}</b>

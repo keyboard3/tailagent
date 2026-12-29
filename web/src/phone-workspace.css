@@ -569,3 +569,11 @@
 #thread-worktree small { display: block; opacity: .65; margin-bottom: 4px; }
 #thread-worktree small + small { margin-top: 14px; }
 @media (max-width: 760px) { .tree-trigger span { display: none; } }
+.execution-host { display: flex; align-items: center; gap: 4px; max-width: min(16vw, 180px); color: var(--phone-muted); font-size: 12px; }
+.execution-host svg { flex: none; }
+.execution-host span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.device-thread[aria-current="page"] { background: var(--control); }
+@media (max-width: 700px) {
+  .execution-host { max-width: 20vw; font-size: 11px; }
+  .execution-host svg { display: none; }
+}

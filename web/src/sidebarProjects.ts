@@ -1,17 +1,17 @@
-import type { ActivityRow } from './activity'
+import type { ActivityRow, DeviceCatalog } from './activity'
 import type { Thread } from './thread'
 
 export type SidebarProject = { key: string; name: string; aliases?: string[] }
-type Group = { key: string; name: string; rows: Thread[] }
+type Group<T> = { key: string; name: string; rows: T[] }
 
-export function groupProjects(catalog: SidebarProject[], threads: Thread[], label: (name: string) => string) {
-  const registered = new Map<string, Group>()
+export function groupProjects<T extends Thread>(catalog: SidebarProject[], threads: T[], label: (name: string) => string) {
+  const registered = new Map<string, Group<T>>()
   const aliases = new Map<string, string>()
   for (const { key, name, aliases: roots } of catalog) {
     registered.set(key, { key, name: label(name), rows: [] })
     for (const root of roots ?? []) aliases.set(root, key)
   }
-  const other = new Map<string, Group>()
+  const other = new Map<string, Group<T>>()
   const latest = new Map<string, number>()
   for (const row of threads) {
     if (!row.projectKey) continue
@@ -27,9 +27,7 @@ export function groupProjects(catalog: SidebarProject[], threads: Thread[], labe
   return [...registered.values(), ...[...other.values()].sort((a,b) => latest.get(b.key)! - latest.get(a.key)!)]
 }
 
-export function groupDeviceThreads(feed: ActivityRow[]) {
-  const recent = (row: ActivityRow) => row.recencyAt ?? row.updatedAt
-  const rows = feed.filter(row => row.platform === 'codex').sort((a,b) => recent(b) - recent(a))
+export function deviceLabels(rows: {device:string;host:string}[]) {
   const hosts = new Map<string, Set<string>>()
   for (const { host, device } of rows) {
     if (!hosts.has(host)) hosts.set(host, new Set())
@@ -43,17 +41,14 @@ export function groupDeviceThreads(feed: ActivityRow[]) {
       labels.set(id, ids.size === 1 ? host : host + '（' + suffix + '）')
     }
   }
-  const groups = new Map<string, { key: string; label: string; priority: number; rows: ActivityRow[] }>()
-  for (const row of rows) {
-    // Status sections intentionally span devices. Project sections use stable identities.
-    const status = row.running ? '处理中' : row.unreadReply ? '未读回复' : row.pinned ? '已置顶' : ''
-    const key = status || JSON.stringify([row.device, row.projectKey ?? null, row.projectKey ? null : row.project])
-    if (!groups.has(key)) {
-      const label = status || labels.get(row.device) + ' · ' + (row.project || '其他会话')
-      const priority = ['处理中','未读回复','已置顶'].indexOf(status) + 1 || 4
-      groups.set(key, { key, label, priority, rows: [] })
-    }
-    groups.get(key)!.rows.push(row)
-  }
-  return { labels, groups: [...groups.values()].sort((a,b) => a.priority - b.priority) }
+  return labels
+}
+
+export function deviceProjects(catalogs: DeviceCatalog[], rows: ActivityRow[], label: (name:string)=>string) {
+  return catalogs.flatMap(source => {
+    const local = rows.filter(r => r.device === source.device && r.scope === source.scope && r.platform === 'codex')
+    return groupProjects(source.projects, local, label).map(group => ({
+      ...group, source, identity: JSON.stringify([source.device, source.scope, group.key])
+    }))
+  })
 }

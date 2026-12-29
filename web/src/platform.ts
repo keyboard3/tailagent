@@ -2,6 +2,8 @@ import { type InjectionKey, type Ref } from 'vue'
 
 export const names = { codex: 'Codex', hermes: 'Hermes', deepseek: 'DeepSeek Harness' } as const
 export type Platform = keyof typeof names
+export type AgentFilter = Platform | 'all'
+export const agentLabels = { all: '全部智能体', codex: 'Codex', hermes: 'Hermes Agent', deepseek: 'DeepSeek' }
 export type External = Exclude<Platform, 'codex'>
 export type Hub = {
   current: Ref<Platform>
