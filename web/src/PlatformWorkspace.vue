@@ -786,7 +786,7 @@ onBeforeUnmount(()=>{
         <p v-if="missingFiles" role="alert">未发送的附件已丢失，请重新选择。<button type="button" :disabled="acting" @click="clearMissingFiles">仅保留正文</button></p>
         <p v-if="current?.running&&!current.runId&&!pendingStop&&current.phase!=='正在停止'" role="status">仅跟踪，请在原端停止</p>
         <p v-if="current?.channel" role="status">{{ current.channel }} 会话仅供查看，请在原渠道回复。</p>
-        <form v-else-if="current" :class="small?'phone-composer':'composer'" @submit.prevent="act('send')">
+        <form v-else-if="current" :class="small?'phone-composer':'composer workspace-composer'" @submit.prevent="act('send')">
           <OwnerAttachments :key="epoch+':'+current.id" :draft="attached" :thread-id="current.id" :direct="canAttach" :disabled="acting">
             <textarea ref="textarea" :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
               :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="1" maxlength="60000"></textarea>
