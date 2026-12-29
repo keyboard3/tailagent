@@ -23,7 +23,7 @@ const waitFor=async predicate=>{
 };
 
 test('replacing and crashing the Web process preserves owner, pending write and active stream', {timeout:15000}, async t=>{
-  const dist=await mkdtemp(join(tmpdir(),'mobidesk-test-web-'));
+  const dist=await mkdtemp(join(tmpdir(),'tailagent-test-web-'));
   await mkdir(join(dist,'assets'));
   const entry='/assets/index-wxyz1234.js';
   await writeFile(join(dist,'index.html'),'<html lang="zh"><script src="'+entry+'"></script></html>');
@@ -102,6 +102,33 @@ test('replacing and crashing the Web process preserves owner, pending write and 
   assert.match(Buffer.from((await reader.read()).value).toString(),/"type":"ready"/);
   const write=api('/threads/'+thread,{action:'fixture'},before.generation);
   await started;
+  // Keep a real stream and an unfinished write across a route swap and its rollback.
+  await mkdir(join(dist,'src'));
+  await mkdir(join(dist,'dist'));
+  await writeFile(join(dist,'src','http-routes.mjs'),`
+    import {createRoutes as original} from '${new URL('../src/http-routes.mjs',import.meta.url).href}';
+    export function createRoutes(runtime){
+      const handle=original(runtime);
+      return (req,res)=>{res.setHeader('X-Release','candidate');return handle(req,res)};
+    }
+  `);
+  await server.stageRelease('trial',dist);
+  const statusUrl=origin+'/api/owner/status';
+  const version=async headers=>(await fetch(statusUrl,{headers:{...control,...headers}})).headers.get('X-Release');
+  assert.equal(await version(),null);
+  assert.equal(await version({'X-TailAgent-Probe':'trial'}),'candidate');
+  assert.equal(server.activateRelease('trial'),true);
+  assert.equal(await version(),'candidate');
+  assert.deepEqual(await readStatus(),before);
+  live.refresh(thread);
+  assert.match(Buffer.from((await reader.read()).value).toString(),/"type":"sync"/);
+  assert.equal(writes,1);
+  server.finishRelease('trial',false);
+  assert.equal(await version(),null);
+  await mkdir(join(dist,'broken','src'),{recursive:true});
+  await writeFile(join(dist,'broken','src','http-routes.mjs'),'invalid syntax!');
+  await assert.rejects(server.stageRelease('broken',join(dist,'broken')),SyntaxError);
+  assert.deepEqual(await readStatus(),before);
   await writeFile(join(dist,'index.html'),'<html lang="zh">new build</html>');
   assert.equal((await restart()).status,200);
   assert.notEqual(web.pid,originalPid);

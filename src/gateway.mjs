@@ -1,3 +1,5 @@
+import { worktreeChanges } from './worktree-changes.mjs';
+import { worktreeInfo } from './worktree.mjs';
 import { hashProjectKey, sharedTitle, temporaryDirectory } from './shared-display.mjs';
 import { sharedSteps } from './shared-steps.mjs';
 import { desktopActivity } from './owner-activity.mjs';
@@ -516,7 +518,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     // thread/read can load metadata for archived threads. Use the discovery filters for access.
     const match = page => {
       const thread = page.data.find(t => isOrdinary(t) && t.id === id);
-      if (thread) return { scope: 'current', unread: hasUnread(thread, page.readStates) };
+      if (thread) return { thread, scope: 'current', unread: hasUnread(thread, page.readStates) };
     };
     const direct = match(await threadPage({ limit: 1, includedThreadIds: [id] }));
     if (direct) return direct;
@@ -712,10 +714,10 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     if (pageCache?.key !== key) pageCache = { key, entries: new Map() };
     const { entries } = pageCache;
     const pending = threads.map(thread => {
-      const cached = entries.get(thread.id);
-      // Detail and receipt requests have no list snapshot. Recheck Desktop even
-      // if its read state changed without a new message or timestamp.
-      if (thread.updatedAt != null && cached && cached.updatedAt === thread.updatedAt && cached.until > Date.now()) return cached.result;
+      // Without a list timestamp, recheck Desktop read state on every request.
+      const cacheable = thread.updatedAt > 0 && !thread.running;
+      const cached = cacheable && entries.get(thread.id);
+      if (cached && cached.updatedAt === thread.updatedAt && cached.until > Date.now()) return cached.result;
       const entry = { updatedAt: thread.updatedAt, until: Infinity };
       const slot = lane++ % pageReads.length;
       entry.result = pageReads[slot].then(async () => {
@@ -725,13 +727,14 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
           return;
         }
         const reply = await readReply(thread.id, 0, undefined, true);
-        entry.until = Date.now() + 2000;
+        entry.until = Date.now() + 15000;
         return reply && { thread, ...reply };
       }).catch(() => {
         entry.until = 0;
       });
       pageReads[slot] = entry.result;
-      entries.set(thread.id, entry);
+      if (cacheable) entries.set(thread.id, entry);
+      else entries.delete(thread.id);
       if (entries.size > 512) entries.delete(entries.keys().next().value);
       return entry.result;
     });
@@ -957,7 +960,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
     }
   }
 
-  async function loadHistory(id, cursor, currentOnly = false, verify) {
+  async function loadHistory(id, cursor, currentOnly = false, verify, loadSettings) {
     const { scope, pin } = await readScope(id);
     if (currentOnly && scope !== 'current') throw failure(404, '该会话不属于当前账号。');
     const { data, nextCursor } = await turnPage(id, cursor);
@@ -1016,14 +1019,28 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       turns.unshift(view);
     }
     const page = { turns, nextCursor, writable: !reason, reason, settings };
+    if (currentOnly && !cursor && scope === 'current') {
+      const worktree = await worktreeInfo(thread?.cwd);
+      if (worktree) page.worktree = worktree;
+    }
     if (shared) page.shared = { turnId: shared.turnId, active: shared.active };
     if (controls && !cursor && scope === 'current' && data[0]) {
       const latest = data[0];
       const waiting = latest.status === 'inProgress' && thread?.status?.type === 'active' &&
         !thread.attachedToThreadId && (shared || (await sharedGuard(id)).ok);
-      if (waiting || (shared && !shared.unloaded)) {
+      const opening = !!(loadSettings && currentOnly && verify && shared?.unloaded && !reason);
+      if (waiting || opening || (shared && !shared.unloaded)) {
         await verify?.();
-        const current = await controls.subscribe(id).catch(() => null);
+        const current = await controls.subscribe(id, opening).catch(() => null);
+        if (opening && current) {
+          await verify();
+          const resumed = await sharedState(id, latest).catch(() => null);
+          if (!resumed || resumed.unloaded || sending.has(id)) {
+            delete page.shared;
+            page.writable = false;
+            page.reason = '会话状态已变化，请刷新后重试。';
+          }
+        }
         if (current && page.shared) {
           page.settings = { model: current.model, reasoningEffort: current.effort };
           page.shared.access = current.access;
@@ -1107,6 +1124,11 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
           threadId: id, detail: 'toolsAndAuthOnly', limit: 16
         });
         return browserInventory(page);
+      },
+      async resolveThread(id) {
+        const current = await currentScope(threadId(id));
+        const thread = current?.thread;
+        return thread && thread.attachedToThreadId == null ? sharedSummary(thread) : null;
       },
       replies: sharedReplies,
       // 只采用当前账号已有的会话名称，不从首条消息或工作目录生成推送标题。
@@ -1206,6 +1228,10 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       try {
         const pins = await pinnedThreads(true);
         const current = new Map(pins.threads.map(thread => [thread.id, desktopSummary(thread)]));
+        for (const row of result.threads) {
+          const pin = current.get(row.id);
+          if (pin && pin.title === '未命名会话') pin.title = row.title;
+        }
         const recent = result.threads.filter(t => !current.has(t.id));
         result.threads = [...current.values(), ...recent];
         if (pins.nextCursor) result.pinNotice = '当前仅展示前 100 条置顶。';
@@ -1247,7 +1273,8 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
         if (restriction) throw failure(409, restriction);
         const thread = await currentThread();
         if (thread.name === name) return { state: 'confirmed', name };
-        if (thread.status?.type !== 'notLoaded') throw failure(409, '该会话正在使用，请稍后再修改名称。');
+        const idleShared = verify && thread.status?.type === 'idle' && !sending.has(id);
+        if (!idleShared && thread.status?.type !== 'notLoaded') throw failure(409, '该会话正在使用，请稍后再修改名称。');
         await verify?.();
         return await setThreadName(name,
           () => (verify ? sharedTransport : transport).request('thread/name/set', { threadId: id, name }),
@@ -1284,7 +1311,16 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
         movingSections.delete(id);
       }
     },
-    async history(value, cursor, { currentOnly = false, verify } = {}) {
+    async changes(value, key, countOnly, verify, full) {
+      const id = threadId(value);
+      const { scope } = await readScope(id, false);
+      if (scope !== 'current') throw failure(404, '该会话不属于当前账号。');
+      const thread = await readThread(id);
+      await verify();
+      return worktreeChanges(thread?.cwd, key, countOnly, full)
+        .catch(() => { throw failure(503, '无法读取工作树变更，请稍后重试。'); });
+    },
+    async history(value, cursor, { currentOnly = false, verify, loadSettings = false } = {}) {
       const id = threadId(value);
       const page = inputCursor(cursor);
       // Every request must recheck cross-account access, even while a previous read is pending.
@@ -1292,7 +1328,7 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
       const pending = historyReads.get(key);
       if (pending) return pending;
       if (historyReads.size >= 32) throw failure(503, unavailable);
-      const reading = loadHistory(id, page, currentOnly, verify);
+      const reading = loadHistory(id, page, currentOnly, verify, loadSettings);
       historyReads.set(key, reading);
       try {
         return await reading;

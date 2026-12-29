@@ -20,7 +20,7 @@ let request: AbortController | undefined
 let timer: ReturnType<typeof setInterval>
 let handoffTimer: ReturnType<typeof setInterval>
 let lastChange = 0
-const hintKey = 'mobidesk:windows:scope-hint'
+const hintKey = 'tailagent:windows:scope-hint'
 let lastScope = ''
 try { lastScope = sessionStorage.getItem(hintKey) || '' } catch { /* Memory only. */ }
 const returning = ref(previews.hasDirectory(lastScope))

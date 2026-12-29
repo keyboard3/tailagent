@@ -53,13 +53,16 @@ export function takeExact(platform:Platform,scope:string){
   return row.scope===scope?row.id:''
 }
 let imported = false
+export function recentThread(platform: Platform, scope: string, alias: string) {
+  return read('tailagent:visits:' + platform + ':' + scope).find(row => row.alias === alias)?.id
+}
 export function activate(platform: Platform, scope: string, consume = true) {
   if (!scope) return ''
-  const key = 'mobidesk:visits:' + platform + ':' + scope
+  const key = 'tailagent:visits:' + platform + ':' + scope
   const old = sources.get(platform)
   if (old && old !== key) { remote = []; target = '' }
   sources.set(platform, key)
-  const cache = 'mobidesk:across:' + scope
+  const cache = 'tailagent:across:' + scope
   if (imported) { save(cache, remote); imported = false }
   else if (!remote.length) remote = read(cache)
   if(consume && exact?.platform===platform)return takeExact(platform,scope)

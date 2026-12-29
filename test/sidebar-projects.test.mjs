@@ -11,7 +11,7 @@ import { hashProjectKey } from '../src/shared-display.mjs'
 
 const source = await readFile(new URL('../web/src/sidebarProjects.ts', import.meta.url), 'utf8')
 const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-const { groupProjects, groupDeviceThreads } = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'))
+const { groupProjects, deviceLabels, deviceProjects } = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'))
 
 test('empty Desktop projects keep their order, legacy roots bind only when unique, and later pages fill the same group', async t => {
   const root = join(homedir(), 'develop', 'sample')
@@ -43,11 +43,11 @@ test('empty Desktop projects keep their order, legacy roots bind only when uniqu
 test('shared picker binds an empty Desktop project to its own creation key without a source thread', async t => {
   const cwd = join(process.cwd(), 'test')
   const id = randomUUID()
-  const old = process.env.MOBIDESK_PROJECT_ROOTS
-  process.env.MOBIDESK_PROJECT_ROOTS = process.cwd()
+  const old = process.env.TAILAGENT_PROJECT_ROOTS
+  process.env.TAILAGENT_PROJECT_ROOTS = process.cwd()
   t.after(() => {
-    if (old === undefined) delete process.env.MOBIDESK_PROJECT_ROOTS
-    else process.env.MOBIDESK_PROJECT_ROOTS = old
+    if (old === undefined) delete process.env.TAILAGENT_PROJECT_ROOTS
+    else process.env.TAILAGENT_PROJECT_ROOTS = old
   })
   const controls = sharedControls({
     identity: async () => ({ userId:'user',accountId:'account',sessionId:'session' }),
@@ -67,17 +67,16 @@ test('shared picker binds an empty Desktop project to its own creation key witho
   assert.ok(!JSON.stringify(rows).includes(cwd))
 })
 
-test('all devices use device and project identities, while status groups remain combined', () => {
-  const row = { platform:'codex', host:'Mac', device:'', project:'demo', projectKey:'one', updatedAt:1 }
-  const other = { ...row, device:'remote' }
-  const feed = [row, other, { ...row, projectKey:'two' }, { ...row, running:true }, { ...other, running:true }]
-  const { groups, labels } = groupDeviceThreads(feed)
-  assert.equal(groups.length, 4)
-  assert.equal(groups[0].label, '处理中')
-  assert.equal(groups[0].rows.length, 2)
+test('all devices keep separate project folders, aliases and empty projects across renames', () => {
+  const row = { platform:'codex', host:'Mac', device:'', scope:'me', project:'demo', projectKey:'one', updatedAt:1 }
+  const other = { ...row, device:'remote', scope:'remote:me' }
+  const feed = [row,other,{...row,projectKey:'root',running:true},{...other,scope:'old'},{...row,platform:'hermes'}]
+  const catalogs = [row,other].map(r=>({...r,projects:[{key:'one',name:'demo',aliases:['root']},{key:'two',name:'empty'}]}))
+  const labels=deviceLabels(catalogs)
   assert.notEqual(labels.get(''), labels.get('remote'))
-  assert.deepEqual(groups.slice(1).map(g => g.rows.length), [1,1,1])
-  assert.equal(new Set(groups.map(g => g.key)).size, 4)
-  const renamed = groupDeviceThreads(feed.map(r => r.device ? { ...r, host:'工作电脑' } : r))
-  assert.deepEqual(renamed.groups.map(g => g.key), groups.map(g => g.key))
+  const folders=deviceProjects(catalogs,feed,String)
+  assert.deepEqual(folders.map(g=>g.rows.length),[2,0,1,0])
+  assert.equal(new Set(folders.map(g=>g.identity)).size,4)
+  const renamed=deviceProjects(catalogs.map(r=>({...r,host:'工作电脑'})),feed,String)
+  assert.deepEqual(renamed.map(g=>g.identity),folders.map(g=>g.identity))
 })

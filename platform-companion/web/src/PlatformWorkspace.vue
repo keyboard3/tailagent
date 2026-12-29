@@ -13,7 +13,7 @@ import HermesReport, { hermesNotice } from '../../../web/src/HermesReport.vue'
 import { useImmersiveConversation } from './immersive'
 import PlatformPanels, { type Capabilities, type SessionInfo, type ProjectRequest } from '../../../web/src/PlatformPanels.vue'
 
-type Row = {id:string; title:string; project:string; projectKey?:string; updatedAt?:number; running:boolean; pinned?:boolean; unreadReply?:string}
+type Row = {channel?:string; id:string; title:string; project:string; projectKey?:string; updatedAt?:number; running:boolean; pinned?:boolean; unreadReply?:string}
 type Message = {role:'user'|'answer'|'tool';text:string}
 type Page = {id:string; messages:Message[]; partial:boolean; historyCursor?:string}
 type Detail = Row & Page & {revision:number; info?:SessionInfo
@@ -23,7 +23,7 @@ const props = defineProps<{name:External;scope:string;remote?:boolean;api:(path:
 const emit = defineEmits<{ home: [] }>()
 const base = '/platforms/' + props.name
 let requested = activate(props.name, props.scope)
-const prefix = 'mobidesk:external:' + props.scope + ':' + props.name + ':'
+const prefix = 'tailagent:external:' + props.scope + ':' + props.name + ':'
 const drawer = ref(true)
 const list = ref<Row[]>([])
 const more = ref(false)
@@ -225,6 +225,7 @@ async function restore(){
   follow()
 }
 function accept(view:Detail){
+  const updatingDeepSeek=props.name==='deepseek'&&current.value?.id===view.id
   if(current.value?.id!==view.id || current.value.historyCursor!==view.historyCursor){
     const reset = current.value?.id===view.id && (history.value.visited.size>0 || history.value.loading || history.value.reset)
     history.value=newHistory(view.historyCursor)
@@ -238,8 +239,9 @@ function accept(view:Detail){
   const row = {id,title,project,running,pinned,
     unreadReply:unreadReply ?? list.value[i]?.unreadReply,
     projectKey:projectKey ?? list.value[i]?.projectKey,updatedAt:updatedAt ?? list.value[i]?.updatedAt}
-  if(i<0)list.value.unshift(row)
-  else list.value[i]=row
+  // A detail update must not reinsert a row archived during a paged session.
+  if(i>=0)list.value[i]=row
+  else if(!updatingDeepSeek)list.value.unshift(row)
 }
 async function loadOlder(){
   const page = history.value
@@ -531,7 +533,7 @@ async function connect(next=false,quiet=false,initial=false){
 }
 async function act(action:'send'|'cancel'){
   const view=current.value
-  if(!view||unavailable.value||error.value||syncing.value||pendingCheck.value)return
+  if(!view||view.channel||unavailable.value||error.value||syncing.value||pendingCheck.value)return
   if(action==='send'&&(!canSend.value||view.running||view.stop==='unknown'))return
   if(action==='cancel'&&(!view.running||!view.runId||pendingStop.value))return
   acting.value=true
@@ -591,7 +593,7 @@ async function disconnect(){
     clearCurrent()
     capabilities.value=undefined
     list.value=[];epoch.value='';error.value='';syncing.value='';stopped.value=true
-    localSet('mobidesk:active:'+props.scope,'codex')
+    localSet('tailagent:active:'+props.scope,'codex')
   }catch(e){if(!gone)showError(e)}
   finally{acting.value=false;schedule()}
 }
@@ -741,7 +743,8 @@ onBeforeUnmount(()=>{
         <p v-else-if="syncing" role="status">{{ syncing }} 正在重新核对…</p>
         <p v-if="missingFiles" role="alert">未发送的附件已丢失，请重新选择。<button type="button" :disabled="acting" @click="clearMissingFiles">仅保留正文</button></p>
         <p v-if="current?.running&&!current.runId&&!pendingStop&&current.phase!=='正在停止'" role="status">仅跟踪，请在原端停止</p>
-        <form v-if="current" :class="small?'phone-composer':'composer'" @submit.prevent="act('send')">
+        <p v-if="current?.channel" role="status">{{ current.channel }} 会话仅供查看，请在原渠道回复。</p>
+        <form v-else-if="current" :class="small?'phone-composer':'composer'" @submit.prevent="act('send')">
           <OwnerAttachments :key="epoch+':'+current.id" :draft="attached" :thread-id="current.id" :direct="canAttach" :disabled="acting">
             <textarea ref="textarea" :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
               :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="1" maxlength="60000"></textarea>

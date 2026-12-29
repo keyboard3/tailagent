@@ -38,6 +38,7 @@ test('use the actual request without sender, delegation, attachment or IDE metad
 test('recognize scratch roots without masking real projects with similar names', () => {
   const hash = 'a_B-'.repeat(10) + '123';
   assert.ok(temporaryDirectory(join(homedir(), 'MobiDesk Chats', hash)));
+  assert.ok(temporaryDirectory(join(homedir(), 'TailAgent Chats', hash)));
   for (const dir of ['/tmp', '/private/tmp']) assert.ok(temporaryDirectory(dir));
   for (const dir of [join(homedir(), 'work', hash), '/private/tmp/project', '/code/tmp', undefined]) {
     assert.equal(temporaryDirectory(dir), false);

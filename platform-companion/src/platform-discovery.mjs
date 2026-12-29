@@ -40,5 +40,16 @@ export async function discoverPlatforms({platform=process.platform,home=homedir(
       }
     }
   }
+  if(platform==='darwin'){
+    const payload='/Applications/Hermes Agent.app/Contents/Resources/agent-payload'
+    const executable=join(payload,'bin','hermes')
+    const python=join(payload,'venv','bin','python')
+    if(!found.hermes&&await available(executable))found.hermes={executable,acpArgs:['acp'],env:runtime}
+    if(found.hermes&&await available(python)){
+      found.hermes.desktop={executable:python,
+        acpArgs:['-I','-B','-X','utf8',fileURLToPath(new URL('./hermes_gateway.py',import.meta.url))],
+        env:{...runtime,HERMES_HOME:env.HERMES_HOME||join(home,'.hermes')}}
+    }
+  }
   return found
 }

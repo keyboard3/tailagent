@@ -22,7 +22,15 @@ async function checkComposer(page,mobile){
   await page.locator('.attachment-toggle:enabled').waitFor()
   assert.ok(await attach.isEnabled())
   assert.ok(await send.isDisabled())
-  const size=()=>page.locator('.external-main footer form').evaluate(form=>{
+  const composer=page.locator('.external-main footer form')
+  const frame=await composer.evaluate(form=>{
+    const style=getComputedStyle(form)
+    return {border:style.borderTopStyle,width:parseFloat(style.borderTopWidth),
+      radius:parseFloat(style.borderTopLeftRadius),color:style.borderTopColor}
+  })
+  assert.equal(frame.border,'solid')
+  assert.ok(frame.width>0&&frame.radius>0&&frame.color!=='rgba(0, 0, 0, 0)',JSON.stringify(frame))
+  const size=()=>composer.evaluate(form=>{
     const rect=selector=>{
       const {left,right,top,bottom,height}=form.querySelector(selector).getBoundingClientRect()
       return {left,right,top,bottom,height,center:(top+bottom)/2}
@@ -100,7 +108,7 @@ async function scene(browser,companion,mobile){
     await panelButton('关闭账号与用量').click()
     await panel.waitFor({state:'detached'})
   }
-  await page.addInitScript(({scope,name})=>localStorage.setItem('mobidesk:active:'+scope,name),{scope,name})
+  await page.addInitScript(({scope,name})=>localStorage.setItem('tailagent:active:'+scope,name),{scope,name})
   await page.route('**/*',async route=>{
     try{
       const req=route.request()

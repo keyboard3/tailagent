@@ -40,6 +40,35 @@ function signature(stat){
   return [stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs,stat.nlink].join(':')
 }
 
+// Desktop archives are a visibility filter, not a source of ACP membership.
+// Keep the last complete snapshot while Desktop replaces its workspace file.
+export function createDeepSeekArchive(root){
+  const dir=join(root,'storages')
+  const file=join(dir,'workspace.json')
+  let previous,ids=new Set()
+  return ()=>{
+    try{
+      if(!lstatSync(root).isDirectory()||!lstatSync(dir).isDirectory())return ids
+      const stat=lstatSync(file,{bigint:true})
+      if(!stat.isFile()||stat.nlink!==1n||!stat.size||stat.size>8*MiB)return ids
+      const stamp=signature(stat)
+      if(stamp===previous)return ids
+      const fd=openSync(file,constants.O_RDONLY|(constants.O_NOFOLLOW??0)|(constants.O_NONBLOCK??0))
+      try{
+        if(signature(fstatSync(fd,{bigint:true}))!==stamp)return ids
+        const bytes=Buffer.alloc(Number(stat.size))
+        if(readSync(fd,bytes,0,bytes.length,0)!==bytes.length||signature(fstatSync(fd,{bigint:true}))!==stamp)return ids
+        const archived=JSON.parse(decoder.decode(bytes))?.global?.archivedSessionIds
+        if(Array.isArray(archived)&&archived.every(id=>typeof id==='string')){
+          ids=new Set(archived)
+          previous=stamp
+        }
+      }finally{closeSync(fd)}
+    }catch{ /* Missing on CLI-only installations or temporarily being rewritten. */ }
+    return ids
+  }
+}
+
 function load(root,row,source,size){
   const {file}=source
   const fd=openSync(file,constants.O_RDONLY|(constants.O_NOFOLLOW??0)|(constants.O_NONBLOCK??0))

@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import { Pencil, LoaderCircle } from 'lucide-vue-next'
 import type { Thread } from './thread'
 
-const props = defineProps<{ thread: Thread; local?: boolean; save: (id: string, name: string) => Promise<void> }>()
+const props = defineProps<{ thread: Thread; save: (id: string, name: string) => Promise<void> }>()
 const dialog = ref<HTMLDialogElement>()
 const name = ref('')
 const error = ref('')
@@ -31,7 +31,6 @@ async function submit() {
   <dialog ref="dialog" aria-label="重命名会话" @cancel="saving && $event.preventDefault()" @keydown.stop>
     <form @submit.prevent="submit">
       <label>重命名会话<input v-model="name" maxlength="240" required autofocus :disabled="saving" /></label>
-      <small v-if="local">名称仅保存在此浏览器。</small>
       <p v-if="error" role="alert">{{ error }}</p>
       <div><button type="button" :disabled="saving" @click="dialog?.close()">取消</button>
         <button type="submit" :disabled="saving || !name.trim()"><LoaderCircle v-if="saving" class="spinning" :size="14"/> 保存</button></div>

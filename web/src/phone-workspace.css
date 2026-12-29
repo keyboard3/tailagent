@@ -1,4 +1,5 @@
 .phone-workspace {
+  margin-right: var(--diff-width, 0px);
   --phone-muted: var(--muted);
   --phone-alert: #85540f;
   --phone-alert-bg: #fbf5e9;
@@ -299,7 +300,10 @@
 .phone-answer-option input { appearance: none; border: 1px solid var(--phone-muted); border-radius: 50%; margin: 3px 0; }
 .phone-answer-option input:checked { background: var(--green); border-color: var(--green); box-shadow: inset 0 0 0 3px var(--base); }
 @media (max-width: 700px) {
-  .phone-mobile-thread { position: relative; grid-template-rows: minmax(0, 1fr); }
+  .phone-mobile-thread {
+    position: fixed; inset-inline: 0; top: var(--phone-top, 0px);
+    grid-template-rows: minmax(0, 1fr);
+  }
   .phone-mobile-thread .phone-main { grid-area: 1 / 1; grid-template-rows: minmax(0, 1fr); }
   .phone-mobile-thread .phone-top, .phone-mobile-thread .phone-composer-region {
     position: absolute; inset-inline: 0; transition: opacity 140ms ease, transform 180ms ease;
@@ -549,3 +553,25 @@
   .phone-switches .device-trigger svg:first-child { display: none; }
 }
 .phone-folder-thread.device-thread time { max-width: 48%; overflow-wrap: anywhere; }
+
+.tree-trigger {
+  display: flex; align-items: center; gap: 5px; flex: none; max-width: min(24vw, 280px);
+  color: inherit; font-size: 13px; background: transparent; border: 0; border-radius: 8px; padding: 7px;
+}
+.phone-header:has(.diff.docked[open]) { gap: 5px; padding-inline: 12px; }
+.phone-header:has(.diff.docked[open]) .tree-trigger { max-width: min(24%, 240px); }
+.phone-header:has(.diff.docked[open]) .workspace-heading { flex-direction: column; align-items: flex-start; gap: 1px; }
+.phone-header:has(.diff.docked[open]) .workspace-heading > * { max-width: 100%; }
+.phone-header:has(.diff.docked[open]) .breadcrumb { font-size: 11px; }
+.tree-trigger:hover { background: var(--line); }
+.tree-trigger svg { flex: none; }
+.tree-trigger span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 760px) { .tree-trigger span { display: none; } }
+.execution-host { display: flex; align-items: center; gap: 4px; max-width: min(16vw, 180px); color: var(--phone-muted); font-size: 12px; }
+.execution-host svg { flex: none; }
+.execution-host span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.device-thread[aria-current="page"] { background: var(--control); }
+@media (max-width: 700px) {
+  .execution-host { max-width: 20vw; font-size: 11px; }
+  .execution-host svg { display: none; }
+}

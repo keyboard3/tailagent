@@ -32,7 +32,7 @@ type Status = {
 }
 
 const actionLabels = {
-  check: '检查更新', update: '更新并重启', restart: '重启 Relay', rollback: '回滚到上一版本', cancel: '取消等待',
+  check: '检查更新', update: '安装更新', restart: '重启 Relay', rollback: '回滚到上一版本', cancel: '取消等待',
 }
 const maintenancePath = '/api/owner/maintenance'
 const mobileHeaders = { 'X-Mobile-Request': '1' }
@@ -272,7 +272,7 @@ onBeforeUnmount(() => { open = false; stopPolling() })
           <h3>{{ actionLabels[confirmation.action] }}</h3>
           <p v-if="confirmation.revision">目标版本 <code>{{ shortVersion(confirmation.revision) }}</code></p>
           <p v-if="confirmation.action === 'cancel'">当前任务继续运行，本次维护会停止等待。</p>
-          <p v-else>当前任务结束后，Relay 会重启。重启会重置主控状态和设备授权。此浏览器中已保存的文字草稿会保留，不会自动重发。待发附件可能需要重新添加。</p>
+          <p v-else><template v-if="confirmation.action !== 'restart'">支持热切换的接口和网页可在任务运行时更新。需要重启时，</template><template v-else>重启前，</template>Relay 会等待任务结束。重启会重置主控状态和设备授权。已保存的文字草稿会保留，不会自动重发。待发附件可能需要重新添加。</p>
           <p v-if="!confirmedActionAvailable">状态已变化，请返回后重新选择操作。</p>
           <div class="update-actions">
             <button ref="backButton" type="button" @click="confirmation = undefined">返回</button>
@@ -289,7 +289,7 @@ onBeforeUnmount(() => { open = false; stopPolling() })
               <RefreshCw :size="16" aria-hidden="true" />检查更新
             </button>
             <button type="button" class="update-primary" :disabled="!canSubmit({ action: 'update', revision: status.latest })" @click="choose('update', status.latest)">
-              <Download :size="16" aria-hidden="true" />更新并重启
+              <Download :size="16" aria-hidden="true" />安装更新
             </button>
             <button type="button" :disabled="!canSubmit({ action: 'restart' })" @click="choose('restart')">
               <RotateCcw :size="16" aria-hidden="true" />重启 Relay

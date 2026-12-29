@@ -47,7 +47,9 @@ onBeforeUnmount(cancelHold)
       @pointerdown="startHold" @pointermove="move" @pointercancel="cancelHold" @pointerup="cancelHold"
       @touchend="menu?.open && $event.preventDefault()"
       @contextmenu="canUnpin && $event.preventDefault()">
+      <slot name="icon" />
       <span class="phone-thread-copy"><strong>{{ title }}</strong></span>
+      <slot name="device" />
       <LoaderCircle v-if="running" class="pin-state phone-spin" :size="14" aria-label="处理中" />
       <span v-else-if="unread" class="pin-state unread-dot" role="img" aria-label="未读回复"></span>
     </button>

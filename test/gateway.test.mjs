@@ -35,7 +35,7 @@ async function fixture(t, options = {}) {
   const modes = { listings: [seed], thread: seed, turns: [latest], queue: [], ack: 'normal', pinAck: 'normal' };
   const gateway = createGateway({
     socket, windows: options.windows ?? false, timeoutMs: options.timeoutMs ?? 500,
-    uploadStore: options.uploadStore, sharedGuard: options.sharedGuard,
+    uploadStore: options.uploadStore, sharedGuard: options.sharedGuard, sharedAvailable: options.sharedAvailable,
     guard: options.guard ?? (async () => ({ ok: true })),
     wake: async thread => {
       wakes.push(thread);
@@ -1322,4 +1322,46 @@ test('Windows history verifies a missed lookup against fresh account pages', asy
     modes.discovery.set('older', page(rows));
     await assert.rejects(gateway.history(id, null, {currentOnly:true}), {statusCode:404});
   }
+});
+
+test('only opening a shared detail resumes idle settings and rechecks input permission', async t => {
+  const { gateway, modes, calls } = await fixture(t, {
+    sharedGuard: async () => ({ ok: true }), sharedAvailable: async () => true
+  });
+  const options = { currentOnly: true, verify: async () => {} };
+  for (const permission of [true, false]) {
+    modes.thread = { ...seed, status: { type: 'notLoaded' }, canAcceptDirectInput: null };
+    modes.afterResume = permission;
+    const before = calls.length;
+    await gateway.history(id, undefined, options);
+    assert.equal(calls.slice(before).some(call => call.method === 'thread/resume'), false);
+    const result = await gateway.history(id, undefined, { ...options, loadSettings: true });
+    assert.equal(!!result.shared?.version, permission);
+    assert.equal(result.writable, permission);
+  }
+  assert.equal(calls.some(call => call.method === 'turn/start'), false);
+});
+
+test('conversation links only resolve visible current-account summaries without opening history', async t => {
+  const { gateway, modes, calls } = await fixture(t, {
+    sharedGuard: async () => ({ ok: true }), sharedAvailable: async () => true
+  });
+  assert.equal((await gateway.shared.resolveThread(id)).id, id);
+  modes.listings = [];
+  assert.equal(await gateway.shared.resolveThread(id), null);
+  assert.ok(!calls.some(c => ['thread/resume', 'thread/turns/list', 'thread/read'].includes(c.method)));
+});
+
+test('changes resolve the current thread directory and reject inaccessible threads', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const { gateway, dir, modes } = await fixture(t);
+  execFileSync('git', ['init', '-q', dir]);
+  modes.thread = { ...seed, cwd: dir };
+  await writeFile(join(dir, 'local.txt'), 'preview');
+  const verify = async () => {};
+  const result = await gateway.changes(id, null, false, verify);
+  const file = result.files.find(f => f.path === 'local.txt');
+  assert.match((await gateway.changes(id, file.key, false, verify)).patch, /\+preview/);
+  modes.listings = [];
+  await assert.rejects(gateway.changes(id, file.key, false, verify), { statusCode:404 });
 });

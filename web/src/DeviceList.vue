@@ -48,11 +48,11 @@ onBeforeUnmount(() => {
         <Check v-if="!devices.all.value && !active" :size="16" />
       </button>
       <button v-for="peer in devices.peers.value" :key="peer.id" type="button" :title="peer.name"
-        :aria-pressed="active?.id === peer.id" :disabled="disabled || !availablePeer(peer)"
+        :aria-pressed="!devices.all.value && active?.id === peer.id" :disabled="disabled || !availablePeer(peer)"
         @click="close(); devices.select(peer)">
         <Laptop :size="17" /><span>{{ peer.alias || peer.name }}</span>
         <small :class="{ online: availablePeer(peer) }">{{ peer.disabled ? '已禁用' : !peer.online ? '离线' : availablePeer(peer) ? '在线' : '不支持共享' }}</small>
-        <Check v-if="active?.id === peer.id" :size="16" />
+        <Check v-if="!devices.all.value && active?.id === peer.id" :size="16" />
       </button>
       <hr>
       <button type="button" @click="close(); devices.open()"><Settings :size="17" />管理设备</button>

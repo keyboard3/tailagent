@@ -119,6 +119,58 @@ test('shared submission passes only explicit shared action and never retries unk
   await assert.rejects(call('/threads/' + id, { ...body, action: 'desktop' }), { statusCode: 404 });
 });
 
+test('fast lists skip unread lookup while full lists retain the latest unread reply', async t => {
+  const { call, shared, id, turnId, itemId } = await fixture(t);
+  const replies = shared.pageReplies;
+  shared.pageReplies = async () => assert.fail('fast list waited for unread replies');
+  const fast = await call('/threads?fast=1');
+  assert.deepEqual(fast.threads.map(row => row.id), [id]);
+  assert.equal(fast.threads[0].unreadReply, undefined);
+  shared.pageReplies = replies;
+  const full = await call('/threads');
+  assert.deepEqual(full.threads[0].unreadReply, { turnId, itemId });
+});
+
+test('concurrent lists share a gateway read only for the same generation and cursor', async t => {
+  const { call, gateway, shared, request, id } = await fixture(t);
+  const gate = Promise.withResolvers();
+  const cursors = [];
+  gateway.list = async cursor => {
+    cursors.push(cursor);
+    await gate.promise;
+    return { threads: [{ id }] };
+  };
+  const path = '/threads?fast=1&cursor=first';
+  const pending = [call(path), call(path), call('/threads?fast=1&cursor=second')];
+  await new Promise(resolve => setImmediate(resolve));
+  shared.epoch = randomUUID();
+  const { generation } = await request('/status', undefined, { method: 'GET' });
+  const current = request(path, undefined, { method: 'GET', generation });
+  await new Promise(resolve => setImmediate(resolve));
+  gate.resolve();
+  const results = await Promise.allSettled([...pending, current]);
+  assert.deepEqual(cursors, ['first', 'second', 'first']);
+  assert.deepEqual(results.map(result => result.status), ['rejected', 'rejected', 'rejected', 'fulfilled']);
+  assert.equal(results[3].value.threads[0].id, id);
+});
+
+test('only first-page detail requests load settings, never transcript reads', async t => {
+  const { call, gateway, id } = await fixture(t);
+  const history = gateway.history;
+  const options = [];
+  gateway.history = async (threadId, cursor, config) => {
+    options.push(config);
+    return history(threadId, cursor, config);
+  };
+  const path = '/threads/' + id;
+  await call(path);
+  await call(path + '?cursor=older');
+  await call(path + '/transcript');
+  assert.equal(options[0].loadSettings, true);
+  assert.notEqual(options[1].loadSettings, true);
+  assert.equal(Object.hasOwn(options[2], 'loadSettings'), false);
+});
+
 test('shared read receipts clear only the matching visible reply', async t => {
   const { call, id, turnId, itemId } = await fixture(t);
   const { threads } = await call('/threads');
@@ -229,6 +281,15 @@ test('editing requires explicit replacement confirmation and consumes the reques
   assert.equal(writes,1);
 });
 
+test('conversation link lookup rechecks generation before returning a summary', async t => {
+  const { shared, id, call } = await fixture(t);
+  shared.resolveThread = async target => ({ id: target, title: '目标会话' });
+  const path = '/threads/' + id + '/summary';
+  assert.deepEqual((await call(path)).thread, {id, title:'目标会话'});
+  shared.resolveThread = async () => { shared.epoch = randomUUID(); return { id }; };
+  await assert.rejects(call(path), {statusCode:409});
+});
+
 test('shared lists filter executions before pagination and merge native unread state for pins and chats', async t => {
   const { createGateway } = await import('../src/gateway.mjs');
   const { records, account } = await fixture(t);
@@ -285,4 +346,21 @@ test('shared lists filter executions before pagination and merge native unread s
     { method:'POST', generation });
   assert.equal(receipt.cleared, true);
   assert.equal(await request.unreadTurn(scope, pinned.id), undefined);
+});
+
+test('file changes require a current session and a read-only route with opaque file keys', async t => {
+  const { gateway, call, request, id } = await fixture(t, 'darwin');
+  const path = '/threads/' + id + '/changes';
+  const key = 'k'.repeat(43);
+  gateway.changes = async (thread, file, countOnly, verify, full) => {
+    assert.equal(thread,id);
+    await verify();
+    return { file, countOnly, full };
+  };
+  assert.deepEqual(await call(path+'?count=1'), { file:null, countOnly:true, full:false });
+  assert.deepEqual(await call(path+'?file='+key), { file:key, countOnly:false, full:false });
+  assert.deepEqual(await call(path+'?file='+key+'&full=1'), {file:key, countOnly:false, full:true});
+  await assert.rejects(call(path+'?file=../secret'));
+  await assert.rejects(call(path, {action:'stage'}));
+  await assert.rejects(request(path,undefined,{method:'GET',generation:'expired'}));
 });

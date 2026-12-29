@@ -8,7 +8,7 @@ import {createOwnerMode} from '../src/owner-mode.mjs'
 import {discoverPlatforms} from '../src/platform-discovery.mjs'
 
 async function setup(t){
-  const dir=await mkdtemp(join(tmpdir(),'mobidesk-platforms-'))
+  const dir=await mkdtemp(join(tmpdir(),'tailagent-platforms-'))
   t.after(()=>rm(dir,{recursive:true,force:true}))
   const db=fixture(dir)
   const call=(path,data)=>db.platforms.request('/platforms'+path,data,'desktop')

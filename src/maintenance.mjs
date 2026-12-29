@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto'
 import {join} from 'node:path'
-import {installRoot} from './install-root.mjs'
+import {installRoot,releaseDirectory} from './install-root.mjs'
 
 const reject=(message,statusCode=409)=>{throw Object.assign(Error(message),{publicMessage:message,statusCode})}
 const actions=new Set(['check','restart','update','rollback','cancel'])
@@ -31,8 +31,14 @@ export async function managementRequest(owner,client,body,ctx){
   return {...await client.call(action,rev,guard),...extra}
 }
 
-export function managementClient(channel,web,{timeout=5000}={}){
+export function managementClient(channel,web,{timeout=5000,listener,root=installRoot}={}){
   const pending=new Map(),guards=new Map()
+  let trial
+  function settle(commit){
+    if(!trial)return
+    listener().finishRelease(trial.id,commit)
+    trial=undefined
+  }
   function call(action,rev,guard){
     if(!channel.connected||pending.size>=12)reject('管理器暂不可用，稍后核对状态。',503)
     const id=randomUUID()
@@ -60,6 +66,29 @@ export function managementClient(channel,web,{timeout=5000}={}){
     try{return await guards.get(id)?.guard()===true}catch{return false}
   }
   channel.on('message',async packet=>{
+    if(listener&&packet?.type==='finish-release'&&trial&&trial.id===packet.token){
+      settle(packet.commit===true)
+    }
+    if(listener&&['stage-release','activate-release'].includes(packet?.type)){
+      const {approval,token,version}=packet
+      let ok=false
+      try{
+        if(packet.type==='stage-release'&&!trial&&approval&&revision(version)&&
+            typeof token==='string'&&/^[a-f0-9-]{36}$/.test(token)){
+          const entry=trial={approval,id:token}
+          if(await authorized(approval)&&trial===entry){
+            const dir=packet.base?root:releaseDirectory(root,version)
+            await listener().stageRelease(token,dir,packet.webOnly===true)
+            ok=trial===entry
+          }
+        }else if(packet.type==='activate-release'&&approval&&trial?.approval===approval&&
+            trial.id===token&&await authorized(approval)){
+          ok=listener().activateRelease(token)
+        }
+      }catch{}
+      if(channel.connected)channel.send({type:'release-result',id:packet.id,ok},()=>{})
+      return
+    }
     if(packet?.type==='management-result')pending.get(packet.id)?.(packet.state,packet.error)
     if(packet?.type==='forget-approval'){
       clearTimeout(guards.get(packet.id)?.expires)
@@ -69,7 +98,7 @@ export function managementClient(channel,web,{timeout=5000}={}){
       let ok=false
       try{
         if(packet.approval&&await authorized(packet.approval)){
-          const dist=packet.base?join(installRoot,'dist'):join(installRoot,'.mobidesk-releases',packet.version,'dist')
+          const dist=packet.base?join(root,'dist'):join(releaseDirectory(root,packet.version),'dist')
           ok=await web.replace(dist)
         }
       }catch{}
@@ -77,6 +106,7 @@ export function managementClient(channel,web,{timeout=5000}={}){
     }
   })
   channel.once('disconnect',()=>{
+    settle(false)
     for(const done of pending.values())done(null,'管理器连接中断，请核对状态。')
     for(const entry of guards.values())clearTimeout(entry.expires)
     guards.clear()

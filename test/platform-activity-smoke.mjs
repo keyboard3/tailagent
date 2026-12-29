@@ -29,7 +29,7 @@ async function scene(companion,mobile){
   const item=title=>page.locator('.ext-row').filter({hasText:title})
   const list=async()=>{if(mobile)await button('会话列表').click()}
   let outage=0,reads=0,stops=0,submits=0,revision=1,activityReads=0
-  await page.addInitScript(({scope,platform})=>localStorage.setItem('mobidesk:active:'+scope,platform),{scope,platform})
+  await page.addInitScript(({scope,platform})=>localStorage.setItem('tailagent:active:'+scope,platform),{scope,platform})
   await page.route('**/*',async route=>{
     const req=route.request()
     try{

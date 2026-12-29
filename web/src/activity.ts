@@ -1,6 +1,7 @@
-import { onBeforeUnmount, onMounted, provide, shallowRef, type InjectionKey, type ShallowRef } from 'vue'
+import { onBeforeUnmount, onMounted, provide, reactive, shallowRef, type InjectionKey, type ShallowRef } from 'vue'
 import type { Device } from './devices'
 import { names, type Platform } from './platform'
+import type { SidebarProject } from './sidebarProjects'
 import type { Thread } from './thread'
 import { forgetDevice, type RequestTarget } from './recent'
 
@@ -18,7 +19,22 @@ export type ActivityRow = SourceRow & {
   request?:RequestTarget
   access?:'手机可处理'|'需在电脑处理'|'仅查看'|'仅发起浏览器可批准'|'打开会话核对'
 }
+export type ThreadPage = {threads:Thread[]; activityRevision?:number; nextCursor?:string; projects?:SidebarProject[]}
+export type DeviceCatalog = {
+  device:string; host:string; scope:string; generation:string; projects:SidebarProject[]
+  pages:ThreadPage[]; more:boolean
+}
+export function sameHead(a:ThreadPage, b:ThreadPage) {
+  return a.nextCursor===b.nextCursor && a.threads.length===b.threads.length &&
+    a.threads.every((row,i)=>row.id===b.threads[i].id)
+}
+class TemporaryFailure extends Error {}
+const workspaceRoot=(id:string)=>id?'/api/owner/via/'+id+'/shared/workspace':'/api/shared/workspace'
 type Feed = {
+  loadMore:(catalog:DeviceCatalog)=>Promise<void>
+  paging:Map<string,string>
+  catalogs:ShallowRef<DeviceCatalog[]>
+  rememberPages:(scope:string,generation:string,pages:ThreadPage[])=>void
   rows:ShallowRef<ActivityRow[]>; loading:ShallowRef<boolean>; note:ShallowRef<string>
   focus:(opened:boolean)=>void; select:(row:ActivityRow)=>void
   seen:(row:ActivityRow)=>void; refresh:()=>void
@@ -31,8 +47,31 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
   const rows=shallowRef<ActivityRow[]>([]),loading=shallowRef(false),note=shallowRef('')
   let timer=0,version=0,focused=false,last=0,stopped=false
   const sources=new Map<string,ActivityRow[]>()
-  const publish=()=>{rows.value=Array.from(sources.values()).flat()}
+  const catalogs=shallowRef<DeviceCatalog[]>([])
+  const pendingPages=new Map<string,DeviceCatalog>()
+  const paging=reactive(new Map<string,string>())
+  const byDevice=new Map<string,DeviceCatalog>()
+  const publish=()=>{
+    rows.value=Array.from(sources.values()).flat()
+    catalogs.value=[...byDevice.values()]
+  }
+  function rememberPages(scope:string,generation:string,pages:ThreadPage[]){
+    const catalog=catalogs.value.find(c=>c.scope===scope&&c.generation===generation)
+    if(!catalog||!pages.length)return
+    byDevice.set(catalog.device,{...catalog,pages,more:!!pages.at(-1)?.nextCursor,projects:pages[0].projects??catalog.projects})
+    catalogs.value=[...byDevice.values()]
+  }
+  function clearCatalog(id:string){
+    const catalog=byDevice.get(id)
+    if(catalog){
+      pendingPages.delete(catalog.scope)
+      paging.delete(catalog.scope)
+    }
+    byDevice.delete(id)
+    sources.delete(id+'/codex')
+  }
   function drop(id:string){
+    clearCatalog(id)
     for(const key of sources.keys())if(key.startsWith(id+'/'))sources.delete(key)
     if(id)forgetDevice(id)
     publish()
@@ -41,8 +80,49 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
     const headers:Record<string,string>={'X-Mobile-Request':'1'}
     if(generation)headers['X-Owner-Generation']=generation
     const res=await fetch(root+path,{headers,cache:'no-store',redirect:'error',signal:AbortSignal.timeout(25000)})
+      .catch(()=>{throw new TemporaryFailure()})
+    if(res.status>=500||res.status===408||res.status===429)throw new TemporaryFailure()
     if(!res.ok)throw Error('unavailable')
     return res.json()
+  }
+  // Non-active devices have no mounted PhoneWorkspace. Read their next page
+  // without changing the current thread, and reject a superseded cursor chain.
+  async function loadMore(c:DeviceCatalog){
+    const cursor=c.pages.at(-1)?.nextCursor
+    if(!cursor||paging.get(c.scope)==='loading')return
+    const valid=()=>{
+      const live=byDevice.get(c.device)
+      return live && live.scope===c.scope && live.generation===c.generation &&
+        live.pages.length===c.pages.length && sameHead(live.pages[0],c.pages[0]) &&
+        live.pages.at(-1)?.nextCursor===cursor ? live : undefined
+    }
+    if(!valid())return
+    pendingPages.set(c.scope,c)
+    paging.set(c.scope,'loading')
+    try{
+      const page:ThreadPage=await get('/threads?cursor='+encodeURIComponent(cursor),c.generation,workspaceRoot(c.device))
+      if(pendingPages.get(c.scope)!==c)return
+      const live=valid()
+      if(!live)return
+      if(!Array.isArray(page.threads)||page.nextCursor&&live.pages.some(p=>p.nextCursor===page.nextCursor)){
+        paging.set(c.scope,'分页已变化，请刷新')
+        return
+      }
+      rememberPages(c.scope,c.generation,[...live.pages,page])
+    }catch(error){
+      if(pendingPages.get(c.scope)!==c||!valid())return
+      if(error instanceof TemporaryFailure)paging.set(c.scope,'加载失败，点击重试')
+      else{
+        clearCatalog(c.device)
+        publish()
+        reset()
+      }
+    }finally{
+      if(pendingPages.get(c.scope)===c){
+        pendingPages.delete(c.scope)
+        if(paging.get(c.scope)==='loading')paging.delete(c.scope)
+      }
+    }
   }
   async function desktopList(generation:string){
     const options={cache:'no-store',redirect:'error',signal:AbortSignal.timeout(25000)} as const
@@ -72,12 +152,13 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
       const device=peer?.id||'',host=peer?.alias||peer?.name||localAlias()||(windows?'Windows':'Mac')
       const base=peer?'/via/'+device:''
       try{
-        const sharedRoot=peer?'/api/owner'+base+'/shared':'/api/shared'
+        const root=workspaceRoot(device)
         const s=peer?.shared?{sharedWorkspace:true}:await get(base+'/status')
         if(n!==version)return
         if(!peer?.shared&&(!s.generation||s.changing||!['phone','desktop'].includes(s.mode)||
           (peer?(!s.delegated||s.role!==peer.role):(!(s.trusted||s.local)||s.delegated))))throw Error('scope')
         const shared=peer?peer.shared===true:s.sharedWorkspace===true
+        if(!shared&&byDevice.has(device)){clearCatalog(device);publish()}
         const desktop=!peer&&!shared&&s.mode==='desktop'
         const codex=shared||desktop||peer||s.mode==='phone'&&(s.workspace||s.paired)
         const external=s.platforms&&s.platformOverview&&(!peer||s.role==='control')
@@ -85,52 +166,81 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
         if(peer&&!shared&&!s.platformOverview)notes.add(host+' 更新后可同步更多进度')
         async function list(platform:Platform){
           const key=device+'/'+platform
-          if(platform==='codex'?!codex:!external){sources.delete(key);publish();return}
+          if(platform==='codex'?!codex:!external){sources.delete(key);if(platform==='codex')clearCatalog(device);publish();return}
           try{
-            const workspace=shared&&platform==='codex'?await get('/status',undefined,sharedRoot+'/workspace'):undefined
-            if(workspace&&!workspace.available)throw Error('unavailable')
-            const data=await (platform==='codex'&&desktop?desktopList(s.generation):
-              get((workspace?'':base)+(platform==='codex'?'/threads':'/platforms/'+platform),workspace?.generation||s.generation,workspace?sharedRoot+'/workspace':undefined))
+            const workspace=shared&&platform==='codex'?await get('/status',undefined,root):undefined
             if(n!==version)return
-            const scope=platform==='codex'&&!desktop?(workspace?.scope||s.scope||s.generation):data.scope
-            const list:SourceRow[]=platform==='codex'?data.threads:data.rows
-            if(!scope||!Array.isArray(list)||peer&&!shared&&Number(peer.until)<=Date.now())throw Error('expired')
-            if(data.attentionUnavailable===true||list.some(r=>!r.sharedPin&&r.attentionUnknown))
-              notes.add(host+' 部分待办状态未知')
-            const previous=new Map(sources.get(key)?.map(r=>[rowKey(r),r]))
-            const canReview=!shared&&s.mode==='phone'&&platform==='codex'&&s.role!=='read'&&(!peer||s.role==='control')
-            const next=list.filter(r=>r.id&&!r.sharedPin).map(r=>{
-              const {attentionTarget,attentionAccess,reviewPending,...summary}=r
-              const row:ActivityRow={...summary,platform,device,host,scope:device?device+':'+scope:scope,
-                ...(canReview&&reviewPending===true&&{reviewPending:true}),
-                attention:attentionFor(platform,r.attention),request:undefined,access:undefined}
-              if(row.attention){
-                if(peer?.role==='read')row.access='仅查看'
-                else if(desktop||platform==='hermes')row.access='需在电脑处理'
-                else if(attentionAccess&&attentionAccess!=='origin')row.access='仅查看'
-                else if(typeof attentionTarget==='string'&&/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(attentionTarget)){
-                  row.request={id:r.id,requestId:attentionTarget,scope:row.scope,generation:workspace?.generation||s.generation}
-                  row.access=attentionAccess==='origin'?'仅发起浏览器可批准':'手机可处理'
-                }else row.access='打开会话核对'
+            if(workspace){
+              if(!workspace.available||!workspace.scope||!workspace.generation)throw Error('unavailable')
+              const prior=byDevice.get(device)
+              if(prior&&(prior.scope!==(device?device+':':'')+workspace.scope||prior.generation!==workspace.generation)){
+                clearCatalog(device)
+                publish()
               }
-              const old=previous.get(rowKey(row))
-              if(!row.running&&!row.attention&&!row.attentionUnknown&&!data.attentionUnavailable){
-                if(!row.unreadReply&&old?.running)row.ended=Date.now()
-                else if(old?.ended&&Date.now()-old.ended<600000)row.ended=old.ended
+            }
+            for(const fast of workspace && !sources.has(key)?[true,false]:[false]){
+              const data=await (platform==='codex'&&desktop?desktopList(s.generation):
+                get((workspace?'':base)+(platform==='codex'?(fast?'/threads?fast=1':'/threads'):'/platforms/'+platform),workspace?.generation||s.generation,workspace?root:undefined))
+              if(n!==version)return
+              const scope=platform==='codex'&&!desktop?(workspace?.scope||s.scope||s.generation):data.scope
+              const list:SourceRow[]=platform==='codex'?data.threads:data.rows
+              if(!scope||!Array.isArray(list)||peer&&!shared&&Number(peer.until)<=Date.now())throw Error('expired')
+              if(data.attentionUnavailable===true||list.some(r=>!r.sharedPin&&r.attentionUnknown))
+                notes.add(host+' 部分待办状态未知')
+              const previous=new Map(sources.get(key)?.map(r=>[rowKey(r),r]))
+              const canReview=!shared&&s.mode==='phone'&&platform==='codex'&&s.role!=='read'&&(!peer||s.role==='control')
+              const next=list.filter(r=>r.id&&!r.sharedPin).map(r=>{
+                const {attentionTarget,attentionAccess,reviewPending,...summary}=r
+                const row:ActivityRow={...summary,platform,device,host,scope:device?device+':'+scope:scope,
+                  ...(canReview&&reviewPending===true&&{reviewPending:true}),
+                  attention:attentionFor(platform,r.attention),request:undefined,access:undefined}
+                if(row.attention){
+                  if(peer?.role==='read')row.access='仅查看'
+                  else if(desktop||platform==='hermes')row.access='需在电脑处理'
+                  else if(attentionAccess&&attentionAccess!=='origin')row.access='仅查看'
+                  else if(typeof attentionTarget==='string'&&/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(attentionTarget)){
+                    row.request={id:r.id,requestId:attentionTarget,scope:row.scope,generation:workspace?.generation||s.generation}
+                    row.access=attentionAccess==='origin'?'仅发起浏览器可批准':'手机可处理'
+                  }else row.access='打开会话核对'
+                }
+                const old=previous.get(rowKey(row))
+                if(!row.running&&!row.attention&&!row.attentionUnknown&&!data.attentionUnavailable){
+                  if(!row.unreadReply&&old?.running)row.ended=Date.now()
+                  else if(old?.ended&&Date.now()-old.ended<600000)row.ended=old.ended
+                }
+                return row
+              })
+              if(platform==='codex'&&shared){
+                const old=byDevice.get(device)
+                const pages=old && old.generation===workspace.generation && sameHead(old.pages[0],data)
+                  ? [data,...old.pages.slice(1)] : [data]
+                byDevice.set(device,{
+                  device,host,scope:device?device+':'+scope:scope,generation:workspace.generation,
+                  projects:data.projects??[],pages,more:!!pages.at(-1)?.nextCursor
+                })
               }
-              return row
-            })
-            sources.set(key,next)
-          }catch{
+              sources.set(key,next)
+              if(fast)publish()
+            }
+          }catch(error){
             if(n!==version)return
+            if(error instanceof TemporaryFailure && shared && (platform==='codex'?byDevice.has(device):sources.has(key))){
+              notes.add(host+' · '+names[platform]+' 同步失败，保留上次列表')
+              return
+            }
+            if(platform==='codex')clearCatalog(device)
             sources.delete(key)
             notes.add(host+' · '+names[platform]+' 状态未知')
           }
           publish()
         }
         await Promise.all([list('codex'),list('hermes'),list('deepseek')])
-      }catch{
+      }catch(error){
         if(n!==version)return
+        if(error instanceof TemporaryFailure&&byDevice.has(device)){
+          notes.add(host+' 同步失败，保留上次列表')
+          return
+        }
         drop(device)
         notes.add(host+' 暂不可用，待办状态未知')
       }
@@ -147,9 +257,15 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
           if(p.online)allowed.push(p)
           else notes.add(p.name+' 离线，待办状态未知')
         }
-      }catch{notes.add('其他设备待办状态未知')}
+      }catch(error){
+        notes.add('其他设备待办状态未知')
+        if(error instanceof TemporaryFailure){
+          if(n===version)for(const id of new Set(rows.value.map(r=>r.device)))if(id&&!byDevice.has(id))drop(id)
+          return
+        }
+      }
       if(n!==version)return
-      for(const id of new Set(rows.value.map(r=>r.device)))if(id&&!allowed.some(p=>p.id===id))drop(id)
+      for(const id of new Set([...byDevice.keys(),...rows.value.map(r=>r.device)]))if(id&&!allowed.some(p=>p.id===id))drop(id)
       await Promise.all(allowed.map(collect))
     }
     await Promise.all([collect(),peers()])
@@ -177,14 +293,17 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
   function seen(row:ActivityRow){
     if(row.ended){delete row.ended;publish()}
   }
-  provide(activityKey,{rows,loading,note,focus,select,seen,refresh:visible})
+  provide(activityKey,{loadMore,paging,rows,catalogs,rememberPages,loading,note,focus,select,seen,refresh:visible})
   function recheck(){
     // Do not show cached titles or permissions in a notification landing view.
     sources.clear()
+    byDevice.clear()
+    pendingPages.clear()
+    paging.clear()
     publish()
     note.value=''
     reset()
     void refresh()
   }
-  return {reset,rows,loading,note,recheck}
+  return {reset,rows,catalogs,loading,note,recheck}
 }

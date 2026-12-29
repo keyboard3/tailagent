@@ -96,3 +96,36 @@ test('catalog pagination retains open views, and admission changes invalidate ol
   admission=undefined
   await call(path+'/1')
 })
+
+test('bundled Mac Hermes runtime wins over the legacy install without a CLI link',async()=>{
+  const root='/Applications/Hermes Agent.app/Contents/Resources/agent-payload'
+  const found=await discoverPlatforms({platform:'darwin',home:tmpdir(),env:{},
+    available:async path=>[root+'/bin/hermes',root+'/venv/bin/python','/opt/homebrew/bin/python3'].includes(path)})
+  assert.equal(found.hermes.desktop.executable,root+'/venv/bin/python')
+  assert.equal(found.hermes.executable,root+'/bin/hermes')
+})
+
+test('Hermes messaging history shows its channel and refuses web sends and stops',async t=>{
+  const workspace=await mkdtemp(join(tmpdir(),'ta-channel-'))
+  const api=createPlatforms({workspace,discover:async()=>({hermes:{desktop:{}}}),
+    makeClient:()=>({
+      start:async()=>({protocolVersion:1}),
+      async request(method){
+        if(method==='catalog')return {rows:[{sessionId:'ch',channel:'飞书',title:'测试',running:false}]}
+        assert.equal(method,'open')
+        return {sessionId:'ch',revision:1,messages:[],running:false}
+      },close:async()=>{}
+    })})
+  t.after(async()=>{await api.close();await rm(workspace,{recursive:true,force:true})})
+  const call=(suffix,data)=>api.request('/platforms/hermes'+suffix,data,'owner')
+  const {rows,epoch}=await call('',{action:'connect'})
+  assert.equal(rows[0].title,'【飞书】测试')
+  assert.equal((await call('')).rows[0].title,rows[0].title)
+  const path='/'+rows[0].id
+  const detail=await call(path,{epoch,action:'open'})
+  assert.equal(detail.channel,'飞书')
+  assert.ok(!detail.attachments)
+  for(const action of ['send','cancel']){
+    await assert.rejects(call(path,{epoch,action,revision:1,text:'test'}),{statusCode:403})
+  }
+})

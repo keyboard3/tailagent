@@ -1,7 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Menu, ArrowUp, ArrowDown, Square, SquarePen, RefreshCw, ChevronLeft, ChevronDown, X, LoaderCircle, Unplug, Folder, CircleUserRound, Box } from 'lucide-vue-next'
 import PlatformMenu from './PlatformMenu.vue'
+import DeviceList from './DeviceList.vue'
+import CombinedThreads from './CombinedThreads.vue'
+import { deviceKey } from './devices'
+const devices=inject(deviceKey)
+const combined=computed(()=>devices?.autoShared.value&&(devices.all.value||devices.filter.value==='all'))
+const emit=defineEmits<{'agent-started':[]}>()
 import OwnerAttachments from './OwnerAttachments.vue'
 import { useOwnerAttachments } from './useOwnerAttachments'
 import { composerKeys } from './composer'
@@ -15,18 +21,19 @@ import HermesReport, { hermesNotice } from './HermesReport.vue'
 import { useImmersiveConversation } from './immersive'
 import PlatformPanels, { type Capabilities, type SessionInfo, type ProjectRequest } from './PlatformPanels.vue'
 
-type Row = {id:string; title:string; project:string; projectKey?:string; updatedAt?:number; running:boolean; pinned?:boolean; unreadReply?:string}
+type Row = {channel?:string; id:string; title:string; project:string; projectKey?:string; updatedAt?:number; running:boolean; pinned?:boolean; unreadReply?:string}
 type Message = {role:'user'|'answer'|'tool';text:string}
 type Page = {id:string; messages:Message[]; partial:boolean; historyCursor?:string}
 type Detail = Row & Page & {revision:number; info?:SessionInfo
   tools:number; phase:string; notice:string; stop?:string; runId?:string; desktop?:boolean; attachments?:boolean
   activity?: {name:string;state:string}[] }
-const props = defineProps<{name:External;scope:string;remote?:boolean;resume?:WorkspaceResume;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
+const props = defineProps<{startNew?:boolean;name:External;scope:string;remote?:boolean;resume?:WorkspaceResume;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
 const base = '/platforms/' + props.name
 const resumed=props.resume?.scope===props.scope&&props.resume.view===props.name?props.resume:undefined
+let startNew=props.startNew===true
 let requested = activate(props.name, props.scope)||resumed?.id||''
 const openingInitial = ref(!!requested)
-const prefix = 'mobidesk:external:' + props.scope + ':' + props.name + ':'
+const prefix = 'tailagent:external:' + props.scope + ':' + props.name + ':'
 const drawer = ref(true)
 const list = ref<Row[]>([])
 const more = ref(false)
@@ -244,6 +251,7 @@ async function restore(){
   follow()
 }
 function accept(view:Detail){
+  const updatingDeepSeek=props.name==='deepseek'&&current.value?.id===view.id
   if(current.value?.id!==view.id || current.value.historyCursor!==view.historyCursor){
     const reset = current.value?.id===view.id && (history.value.visited.size>0 || history.value.loading || history.value.reset)
     history.value=newHistory(view.historyCursor)
@@ -257,8 +265,9 @@ function accept(view:Detail){
   const row = {id,title,project,running,pinned,
     unreadReply:unreadReply ?? list.value[i]?.unreadReply,
     projectKey:projectKey ?? list.value[i]?.projectKey,updatedAt:updatedAt ?? list.value[i]?.updatedAt}
-  if(i<0)list.value.unshift(row)
-  else list.value[i]=row
+  // A detail update must not reinsert a row archived during a paged session.
+  if(i>=0)list.value[i]=row
+  else if(!updatingDeepSeek)list.value.unshift(row)
 }
 async function loadOlder(){
   const page = history.value
@@ -546,11 +555,14 @@ async function connect(next=false,quiet=false,initial=false){
     connecting.value=false
     if(n===serial)schedule()
   }
-  if(restoreId&&!gone)await enter(restoreId,keepDrawer)
+  if(startNew&&!gone&&epoch.value&&!unavailable.value){
+    startNew=false
+    await enter()
+  }else if(restoreId&&!gone)await enter(restoreId,keepDrawer)
 }
 async function act(action:'send'|'cancel'){
   const view=current.value
-  if(!view||unavailable.value||error.value||syncing.value||pendingCheck.value)return
+  if(!view||view.channel||unavailable.value||error.value||syncing.value||pendingCheck.value)return
   if(action==='send'&&(!canSend.value||view.running||view.stop==='unknown'))return
   if(action==='cancel'&&(!view.running||!view.runId||pendingStop.value))return
   acting.value=true
@@ -610,7 +622,7 @@ async function disconnect(){
     clearCurrent()
     capabilities.value=undefined
     list.value=[];epoch.value='';error.value='';syncing.value='';stopped.value=true
-    localSet('mobidesk:active:'+props.scope,'codex')
+    localSet('tailagent:active:'+props.scope,'codex')
   }catch(e){if(!gone)showError(e)}
   finally{acting.value=false;schedule()}
 }
@@ -622,13 +634,14 @@ function visibleAgain(){
   else resume()
 }
 onMounted(()=>{
+  if(startNew)emit('agent-started')
   fitViewport()
   window.visualViewport?.addEventListener('resize',fitViewport)
   narrow.addEventListener('change',resize)
   window.addEventListener('pagehide',remember)
   document.addEventListener('visibilitychange',visibleAgain)
   void connect(false,false,true).then(()=>{if(!gone&&resumed?.drawer&&small.value)drawer.value=true})
-    .finally(()=>{openingInitial.value=false})
+    .finally(()=>{startNew=false;openingInitial.value=false})
   window.addEventListener('online',resume)
 })
 onBeforeUnmount(()=>{
@@ -646,9 +659,17 @@ onBeforeUnmount(()=>{
     @focusin="chrome.onFocus" @focusout="chrome.onBlur" @compositionstart="chrome.onCompositionStart"
     @compositionend="chrome.onCompositionEnd">
     <aside v-show="!small || (drawer && !openingInitial)" :inert="openingInitial" class="external-side">
-      <div class="external-bar"><PlatformMenu :disabled="acting" />
+      <div v-if="devices?.autoShared.value" class="external-bar">
+        <strong>会话</strong><button v-if="small && current" type="button" aria-label="返回会话" @click="back"><X :size="19"/></button>
+      </div>
+      <div v-if="devices?.autoShared.value" class="phone-switches">
+        <DeviceList :disabled="acting"/><PlatformMenu compact :disabled="acting"/>
+      </div>
+      <div v-else class="external-bar"><PlatformMenu :disabled="acting" />
         <button v-if="small && current" type="button" aria-label="返回会话" @click="back"><X :size="19"/></button>
       </div>
+      <CombinedThreads v-if="combined" :scope="scope" :selected="current?.id" :disabled="acting||connecting" @open="r=>enter(r.id)" />
+      <template v-else>
       <div class="ext-actions">
         <button class="ext-new" :disabled="unavailable" @click="enter()"><SquarePen :size="17"/>新建会话</button>
         <button v-if="canChooseProject" class="ext-new" :disabled="unavailable" aria-haspopup="dialog"
@@ -690,6 +711,7 @@ onBeforeUnmount(()=>{
         </section>
         <button v-if="more && epoch" :disabled="unavailable" @click="connect(true)">更多会话</button>
       </nav>
+      </template>
       <div class="external-bar">
         <QuickSwitch v-if="!small || drawer" :items="orderedRows" :current="current?.id||''" :storage="prefix+'quick'"
           :ready="!!epoch" :disabled="acting" @select="enter" />
@@ -763,7 +785,8 @@ onBeforeUnmount(()=>{
         <p v-else-if="syncing" role="status">{{ syncing }} 正在重新核对…</p>
         <p v-if="missingFiles" role="alert">未发送的附件已丢失，请重新选择。<button type="button" :disabled="acting" @click="clearMissingFiles">仅保留正文</button></p>
         <p v-if="current?.running&&!current.runId&&!pendingStop&&current.phase!=='正在停止'" role="status">仅跟踪，请在原端停止</p>
-        <form v-if="current" :class="small?'phone-composer':'composer'" @submit.prevent="act('send')">
+        <p v-if="current?.channel" role="status">{{ current.channel }} 会话仅供查看，请在原渠道回复。</p>
+        <form v-else-if="current" :class="small?'phone-composer':'composer workspace-composer'" @submit.prevent="act('send')">
           <OwnerAttachments :key="epoch+':'+current.id" :draft="attached" :thread-id="current.id" :direct="canAttach" :disabled="acting">
             <textarea ref="textarea" :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
               :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="1" maxlength="60000"></textarea>
@@ -793,6 +816,7 @@ onBeforeUnmount(()=>{
 <style scoped>
 .external { height: 100dvh; display: grid; grid-template-columns: clamp(260px,26vw,330px) minmax(0,1fr); color: var(--ink); background: var(--base); }
 .external-side, .external-main { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.external-side .phone-switches { flex:none; }
 .external-side { padding: max(10px,env(safe-area-inset-top)) 12px max(12px,env(safe-area-inset-bottom)); background: var(--surface); border-right: 1px solid var(--line); }
 .external-bar { display: flex; align-items: center; gap: 8px; min-height: 48px; font-size: 14px; }
 .external-bar strong,.external-bar :deep(.platform-menu) { flex: 1; min-width: 0; margin-inline: 0; }

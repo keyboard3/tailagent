@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { Brain, Check, ChevronDown, Cpu, ShieldCheck, X } from 'lucide-vue-next'
+import { Brain, Check, ChevronDown, Cpu, ListChecks, ShieldCheck, X } from 'lucide-vue-next'
 
 type Model = { id: string; displayName: string; efforts: string[] }
-type Kind = 'model' | 'effort' | 'access'
+type Kind = 'model' | 'effort' | 'access' | 'sharedAccess' | 'approval'
 const props = defineProps<{ models: Model[]; model: string; effort: string; disabled: boolean; hasModelAction?: boolean
-  settingsRows?: boolean; showAccess?: boolean; fullAccess?: boolean }>()
-const emit = defineEmits<{ model: [value: string]; effort: [value: string]; access: [value: boolean] }>()
+  sharedSettings?: { access: string; approval: string }; settingsRows?: boolean; showAccess?: boolean; fullAccess?: boolean }>()
+const emit = defineEmits<{ model: [value: string]; effort: [value: string]; access: [value: boolean]; sharedAccess: [value: string]; approval: [value: string] }>()
 
 const efforts: Record<string, string> = {
   none: '无', minimal: '最低', low: '低', medium: '中', high: '高',
@@ -30,11 +30,41 @@ const accessOptions = [
   { value: 'full', label: '完整访问', disabled: false },
 ]
 const access = computed(() => accessOptions[props.fullAccess ? 1 : 0])
-const title = computed(() => active.value === 'access' ? '执行权限' : active.value === 'model' ? '选择模型' : '选择思考强度')
-const selected = computed(() => active.value === 'access' ? access.value.value : active.value === 'model' ? props.model : props.effort)
-const options = computed(() => active.value === 'access' ? accessOptions : active.value === 'model'
-  ? props.models.map(model => ({ value: model.id, label: modelName(model), disabled: !model.efforts.length }))
-  : (currentModel.value?.efforts ?? []).map(effort => ({ value: effort, label: effortName(effort), disabled: false })))
+const sharedAccessOptions = [
+  { value: '', label: '桌面默认' },
+  { value: 'read-only', label: '只读' },
+  { value: 'workspace-write', label: '工作区写入' },
+  { value: 'danger-full-access', label: '完全访问' },
+]
+const approvalOptions = [
+  { value: '', label: '桌面默认' },
+  { value: 'on-request', label: '按需审批' },
+  { value: 'untrusted', label: '非受信命令需审批' },
+  { value: 'never', label: '不请求审批' },
+]
+const sharedAccessLabel = computed(() => sharedAccessOptions.find(o => o.value === props.sharedSettings?.access)?.label)
+const approvalLabel = computed(() => approvalOptions.find(o => o.value === props.sharedSettings?.approval)?.label)
+const titles = { model: '选择模型', effort: '选择思考强度', access: '执行权限', sharedAccess: '执行权限', approval: '审批策略' }
+const title = computed(() => active.value && titles[active.value])
+const selected = computed(() => {
+  switch (active.value) {
+    case 'access': return access.value.value
+    case 'sharedAccess': return props.sharedSettings?.access
+    case 'approval': return props.sharedSettings?.approval
+    case 'model': return props.model
+    case 'effort': return props.effort
+  }
+})
+const options = computed<{value:string; label:string; disabled?:boolean}[]>(() => {
+  switch (active.value) {
+    case 'access': return accessOptions
+    case 'sharedAccess': return sharedAccessOptions
+    case 'approval': return approvalOptions
+    case 'model': return props.models.map(model => ({ value: model.id, label: modelName(model), disabled: !model.efforts.length }))
+    case 'effort': return (currentModel.value?.efforts ?? []).map(effort => ({ value: effort, label: effortName(effort) }))
+    default: return []
+  }
+})
 
 const usableOptions = () => Array.from(list.value?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])
 
@@ -74,7 +104,10 @@ function dismissBackdrop(event: MouseEvent) {
 function choose(value: string) {
   const kind = active.value
   if (!kind || props.disabled) return
+  const changed = selected.value !== value
   close()
+  if (kind === 'sharedAccess' && props.sharedSettings && changed) emit('sharedAccess', value)
+  if (kind === 'approval' && props.sharedSettings && changed) emit('approval', value)
   if (kind === 'access' && props.showAccess) emit('access', value === 'full')
   if (kind === 'model' && value !== props.model) emit('model', value)
   if (kind === 'effort' && value !== props.effort) emit('effort', value)
@@ -96,6 +129,9 @@ function navigate(event: KeyboardEvent) {
   focusOption(buttons[next])
 }
 
+watch(() => !!props.sharedSettings && !props.disabled, enabled => {
+  if (!enabled && (active.value === 'sharedAccess' || active.value === 'approval')) close()
+})
 watch(() => props.showAccess && !props.disabled, enabled => {
   if (!enabled && active.value === 'access') close()
 })
@@ -117,7 +153,17 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
     <template v-if="settingsRows"><Brain :size="16" />思考强度</template>
     <span>{{ settingsRows && !effort ? '默认' : effortText }}</span><ChevronDown :size="13" aria-hidden="true" />
   </button>
-  <button v-if="showAccess" class="picker-trigger access-trigger" type="button" :disabled="disabled"
+  <template v-if="sharedSettings">
+    <button class="picker-trigger" type="button" :disabled="disabled" aria-haspopup="dialog"
+      :aria-expanded="active === 'sharedAccess'" @click="open('sharedAccess', $event)">
+      <ShieldCheck :size="16" />执行权限<span>{{ sharedAccessLabel }}</span><ChevronDown :size="13" aria-hidden="true" />
+    </button>
+    <button class="picker-trigger" type="button" :disabled="disabled" aria-haspopup="dialog"
+      :aria-expanded="active === 'approval'" @click="open('approval', $event)">
+      <ListChecks :size="16" />审批策略<span>{{ approvalLabel }}</span><ChevronDown :size="13" aria-hidden="true" />
+    </button>
+  </template>
+  <button v-else-if="showAccess" class="picker-trigger access-trigger" type="button" :disabled="disabled"
     :aria-label="'执行权限，' + access.label" aria-haspopup="dialog" :aria-expanded="active === 'access'" @click="open('access', $event)">
     <ShieldCheck :size="16" />执行权限<span>{{ access.label }}</span><ChevronDown :size="13" aria-hidden="true" />
   </button>

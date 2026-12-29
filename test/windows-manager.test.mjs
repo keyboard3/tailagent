@@ -11,9 +11,9 @@ test('the registered task owns its manager and a handoff does not start another'
   t.after(()=>{if(old===undefined)delete process.env.SystemRoot})
   for(const [stdout,start] of [['scheduled',true],['manual',true],['handoff',false]]){
     assert.equal(await scheduledLaunch('path with spaces',async (exe,args,{env})=>{
-      assert.equal(env.MOBIDESK_START_ROOT,'path with spaces')
-      assert.equal(env.MOBIDESK_START_PARENT,String(process.ppid))
-      assert.equal(env.MOBIDESK_START_NODE,process.execPath)
+      assert.equal(env.TAILAGENT_START_ROOT,'path with spaces')
+      assert.equal(env.TAILAGENT_START_PARENT,String(process.ppid))
+      assert.equal(env.TAILAGENT_START_NODE,process.execPath)
       return {stdout}
     }),start)
   }
@@ -39,6 +39,14 @@ test('verify both entry points for a private release and log failures without pr
   const rows=text.trim().split('\n').map(row=>JSON.parse(row))
   assert.deepEqual(rows.map(r=>r.event),['verified','verification-failed','verified','verification-failed'])
   assert.equal(rows[1].tailscale,false)
+})
+
+test('Windows checks the same staged routes locally and through Serve',async()=>{
+  const calls=[]
+  const check=checkedRelease({remote:true,log(){},origin:async()=>'private',
+    async probe(dir,options){calls.push(options);return true}})
+  assert.equal(await check('release',{token:'candidate'}),true)
+  assert.deepEqual(calls,[{token:'candidate'},{token:'candidate',origin:'private'}])
 })
 
 test('wait for VPN startup without spawning a worker or resetting routes',async()=>{

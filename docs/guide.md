@@ -38,7 +38,7 @@ Once the desktop holds the lock, you can follow progress and queue a plain text 
 
 In Web control, **新建会话 → 选择项目** lets you choose a recent project, register an existing folder, create an empty project or start an unassigned conversation. Registering a folder keeps your draft. Unassigned conversations share an account-specific scratch directory and retain their history.
 
-The picker includes existing `~/Developer`, `~/dev`, `~/work` and `~/projects` directories, plus the parent of the installation if named dev, Developer or projects. Set `MOBIDESK_PROJECT_ROOTS` to trusted absolute paths separated by semicolons on Windows or colons on macOS. This limits which folders you can add. Existing conversations retain their working directories.
+The picker includes existing `~/Developer`, `~/dev`, `~/work` and `~/projects` directories, plus the parent of the installation if named dev, Developer or projects. Set `TAILAGENT_PROJECT_ROOTS` to trusted absolute paths separated by semicolons on Windows or colons on macOS. This limits which folders you can add. Existing conversations retain their working directories.
 
 Expand **代码变更** to inspect completed edits recorded by Codex for the current account. Large patches are truncated and labeled. Direct shell writes may be absent. Update both the web interface and backend for project management and previews.
 
@@ -143,14 +143,14 @@ For a registered Windows login task, run `.\scripts\restart-windows-manager.ps1 
 
 ## Optional macOS LaunchAgent
 
-For an unmanaged installation, stop the manually started server after building. Copy the [example](local.mobidesk-relay.plist.example) to `~/Library/LaunchAgents/local.mobidesk-relay.plist`. Replace the two placeholders with the absolute Node executable path (`node -p process.execPath`) and the project directory (`pwd`). Update the Node path if you remove that runtime.
+For an unmanaged installation, stop the manually started server after building. Copy the [example](local.tailagent.web.plist.example) to `~/Library/LaunchAgents/local.tailagent.web.plist`. Replace the two placeholders with the absolute Node executable path (`node -p process.execPath`) and the project directory (`pwd`). Update the Node path if you remove that runtime.
 
 The example is loopback-only. For private remote access, first complete the [Tailscale setup](../README.md#macos). Add an `EnvironmentVariables` dictionary with the same literal `MOBILE_TAILNET_HOST` value used for manual startup. Shell substitutions do not run inside a plist.
 
 ```sh
-plutil -lint ~/Library/LaunchAgents/local.mobidesk-relay.plist
-launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/local.mobidesk-relay.plist
-launchctl print "gui/$(id -u)/local.mobidesk-relay"
+plutil -lint ~/Library/LaunchAgents/local.tailagent.web.plist
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/local.tailagent.web.plist
+launchctl print "gui/$(id -u)/local.tailagent.web"
 ```
 
-This starts the service at login and restarts it after exit. To stop it for maintenance, run `launchctl bootout "gui/$(id -u)/local.mobidesk-relay"`. Move the plist out of LaunchAgents to disable automatic startup at future logins.
+This starts the service at login and restarts it after exit. To stop it for maintenance, run `launchctl bootout "gui/$(id -u)/local.tailagent.web"`. Move the plist out of LaunchAgents to disable automatic startup at future logins.

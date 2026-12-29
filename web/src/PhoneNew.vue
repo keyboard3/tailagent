@@ -24,13 +24,13 @@ const props = defineProps<{
   modelsLoading: boolean
   attachments: OwnerAttachmentDraft
 }>()
-const emit = defineEmits<{ open: [thread: string] }>()
+const emit = defineEmits<{ open: [thread: string, message: string] }>()
 const text = ref(props.restore('new-text'))
 const pending = ref(props.restore('new-pending'))
 const useDefaultPermissions = ref(false)
-const access=ref('')
+const access = ref(props.shared ? 'danger-full-access' : '')
 const approval=ref('')
-const confirmFull=ref(false)
+const confirmFull = ref(!!props.shared)
 const fullAccess = computed(() => props.direct && props.canChooseAccess && !!current.value && !useDefaultPermissions.value)
 const reviewSupported = ref(false)
 const needsReview = ref(false)
@@ -152,12 +152,13 @@ async function load() {
 function handle(result: any) {
   if (gone) return
   if (result?.state === 'accepted' && result.threadId) {
+    const message = preview.value
     text.value = ''
     props.attachments.clear()
     props.store('new-pending-files', '')
     props.store('new-pending', '')
     pending.value = ''
-    emit('open', result.threadId)
+    emit('open', result.threadId, message)
   } else if (result?.state === 'rejected') {
     props.store('new-pending-files', '')
     props.store('new-pending', '')
@@ -235,26 +236,21 @@ defineExpose({canReload:()=>!useDefaultPermissions.value&&!working.value&&!loadi
       <p v-if="current?.temporary">不关联项目，聊天记录仍会保留。</p>
       <p v-else-if="!loading && !choices.length && !manage">当前执行端尚无可用项目，请在电脑上添加项目或更新执行端。</p>
       <p v-else-if="current">{{ current.parent }} / {{ current.name }}</p>
-      <p v-else>先选择一个工作目录</p>
-      <div class="session-settings">
+      <p v-else-if="!loading">请选择工作目录</p>
+      <button v-if="!loading && !choices.length" class="phone-secondary" type="button" @click="load"><RefreshCw :size="15" />刷新项目</button>
+      <div class="session-settings" role="group" aria-label="会话设置">
         <PhonePicker settings-rows :models="models" :model="model" :effort="effort" :disabled="locked"
+          :shared-settings="shared ? { access, approval } : undefined"
+          @shared-access="access = $event; confirmFull = false" @approval="approval = $event"
           :show-access="direct && canChooseAccess && !!current" :full-access="fullAccess"
           @model="chooseModel" @effort="effort = $event" @access="useDefaultPermissions = !$event" />
+        <label v-if="shared && access==='danger-full-access'" class="access-confirm">
+          <input v-model="confirmFull" :disabled="locked" type="checkbox">
+          允许此会话完全访问电脑文件和网络
+        </label>
       </div>
-      <div v-if="shared" class="session-settings">
-        <label>执行权限<select v-model="access" :disabled="locked" @change="confirmFull=false">
-          <option value="">桌面默认</option><option value="read-only">只读</option>
-          <option value="workspace-write">工作区写入</option><option value="danger-full-access">完全访问</option>
-        </select></label>
-        <label>审批策略<select v-model="approval" :disabled="locked">
-          <option value="">桌面默认</option><option value="on-request">按需审批</option>
-          <option value="untrusted">非受信命令需审批</option><option value="never">不请求审批</option>
-        </select></label>
-        <label v-if="access==='danger-full-access'"><input v-model="confirmFull" type="checkbox">我确认允许该会话完全访问电脑文件和网络。</label>
-      </div>
-      <p v-if="modelsLoading"  role="status">正在读取可用模型…</p>
+      <p v-if="modelsLoading" role="status">正在读取可用模型…</p>
       <p v-if="fullAccess" class="access-risk" role="status">本次会话可访问电脑上的文件和网络，执行命令无需逐次确认。仅对可信任务开启。</p>
-      <button v-if="!loading && !choices.length" class="phone-secondary" type="button" @click="load"><RefreshCw :size="15" />刷新项目</button>
     </div>
     <div class="phone-composer-region">
       <div class="phone-composer-wrap">
@@ -298,7 +294,7 @@ defineExpose({canReload:()=>!useDefaultPermissions.value&&!working.value&&!loadi
           </form>
           <div class="project-list">
             <button v-for="dir in folders" :key="dir.key" :disabled="working" @click="browse(mode,[...trail,dir])"><Folder :size="18"/><span>{{dir.name}}</span><ChevronRight :size="16"/></button>
-            <p v-if="!folders.length">{{ here?'没有更多子目录':'没有可浏览的开发目录，请在电脑上配置 MOBIDESK_PROJECT_ROOTS。' }}</p>
+            <p v-if="!folders.length">{{ here?'没有更多子目录':'没有可浏览的开发目录，请在电脑上配置 TAILAGENT_PROJECT_ROOTS。' }}</p>
             <p v-if="limited">只显示前 500 个目录。</p>
           </div>
         </template>
@@ -329,8 +325,12 @@ defineExpose({canReload:()=>!useDefaultPermissions.value&&!working.value&&!loadi
 .new-intro { flex: 1; min-height: 0; padding: 20px; overflow: auto; display: flex; align-items: center; justify-content: safe center; flex-direction: column; }
 .session-settings { flex: none; width: min(100%, 328px); margin-top: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
 .new-work .phone-tools { justify-content: flex-end; }
-.new-intro p.access-risk { max-width:340px; color:var(--danger,#b54e20); line-height:1.55; }
-.new-intro h2 { font-size: 23px; margin: 17px 0 22px; letter-spacing: -.6px; }
+.new-intro > * { flex-shrink: 0; }
+.new-intro p.access-risk { max-width: 340px; color: var(--danger,#b54e20); line-height: 1.55; }
+.new-intro h2 { font-size: 21px; margin: 10px 0 16px; letter-spacing: -.4px; }
+.new-intro > p { margin: 6px 0 10px; }
+.access-confirm { display: flex; align-items: center; gap: 8px; min-height: 46px; padding: 8px 14px; border-top: 1px solid var(--line); font-size: 12px; line-height: 1.5; color: var(--ink); }
+.access-confirm input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--green); }
 .new-intro p,.project-list p { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; text-align: center; }
 .new-project { display: flex; gap: 9px; align-items: center; background: var(--surface); border: 1px solid var(--line); color: var(--green); padding: 12px 15px; border-radius: 16px; max-width: 100%; font-size: 14px; }
 .new-project span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -354,4 +354,10 @@ defineExpose({canReload:()=>!useDefaultPermissions.value&&!working.value&&!loadi
 .project-list small { display: block; font-size: 12px; color: var(--muted); margin-top: 4px; }
 .project-list button[aria-pressed=true] { color: var(--green); background: var(--control-active); }
 @media(min-width:701px){.project-sheet{margin:auto;border-radius:22px;}}
+@media (max-height: 620px) {
+  .new-intro { padding-block: 8px; }
+  .new-intro > img { display: none; }
+  .new-intro h2 { margin: 0 0 8px; font-size: 18px; }
+  .new-intro > p { margin: 4px 0; }
+}
 </style>

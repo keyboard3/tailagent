@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto'
 import {readFileSync,lstatSync,readdirSync,writeFileSync,renameSync,realpathSync} from 'node:fs'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
+import {releaseDirectory} from './install-root.mjs'
 import {revision} from './maintenance.mjs'
 
 function fail(message){throw Object.assign(Error(message),{publicMessage:message})}
@@ -11,27 +12,36 @@ function read(file){
 function sameSource(a,b){
   return readFileSync(a,'utf8').replaceAll('\r\n','\n')===readFileSync(b,'utf8').replaceAll('\r\n','\n')
 }
-function sameTree(a,b){
+function routeFiles(dir){
+  return readdirSync(dir,{withFileTypes:true}).every(entry=>
+    entry.isDirectory()?routeFiles(join(dir,entry.name)):entry.isFile()&&entry.name.endsWith('.mjs'))
+}
+function sameTree(a,b,allowRoutes=false){
   const names=readdirSync(a).sort()
   if(JSON.stringify(names)!==JSON.stringify(readdirSync(b).sort()))return false
   return names.every(name=>{
     const x=join(a,name),y=join(b,name),s=lstatSync(x),t=lstatSync(y)
+    if(allowRoutes&&name==='http-routes'&&s.isDirectory()&&t.isDirectory())
+      return routeFiles(x)&&routeFiles(y)
     return s.isDirectory()&&t.isDirectory()?sameTree(x,y):
-      s.isFile()&&t.isFile()&&(/\.(mjs|js|py)$/.test(name)?sameSource(x,y):readFileSync(x).equals(readFileSync(y)))
+      s.isFile()&&t.isFile()&&((allowRoutes&&name==='http-routes.mjs')||
+        (/\.(mjs|js|py)$/.test(name)?sameSource(x,y):readFileSync(x).equals(readFileSync(y))))
   })
 }
 
+const installedRevision=dir=>read(join(dir,'.tailagent-revision'))||read(join(dir,'.mobidesk-revision'))
+
 // The original installation remains the first fallback. The pointer moves
 // only after verification, so a power loss during a trial retains the last good build.
-export function releaseStore(root,base=read(join(root,'.mobidesk-revision'))){
+export function releaseStore(root,base=installedRevision(root)){
   const file=join(root,'.local','supervisor','release.json')
   const state=read(file)
   const current=state?JSON.parse(state):{version:base,previous:''}
   function path(version){
     if(!version&&!base)return root
     if(!revision(version))fail('无法核对版本号。')
-    const dir=version===base?root:join(root,'.mobidesk-releases',version)
-    if(realpathSync(dir)!==dir||version!==base&&read(join(dir,'.mobidesk-revision'))!==version)
+    const dir=version===base?root:releaseDirectory(root,version)
+    if(realpathSync(dir)!==dir||version!==base&&installedRevision(dir)!==version)
       fail('找不到已验证的安装目录。')
     return dir
   }
@@ -43,12 +53,14 @@ export function releaseStore(root,base=read(join(root,'.mobidesk-revision'))){
     renameSync(temp,file)
     Object.assign(current,{version,previous})
   }
-  function webOnly(from,to){
+  function hotMode(from,to){
     const a=path(from),b=path(to)
-    return ['package.json','package-lock.json'].every(n=>sameSource(join(a,n),join(b,n)))&&
-      sameTree(join(a,'src'),join(b,'src'))
+    if(!['package.json','package-lock.json'].every(n=>sameSource(join(a,n),join(b,n))))return
+    const x=join(a,'src'),y=join(b,'src')
+    if(sameTree(x,y))return 'web'
+    if(sameTree(x,y,true))return 'routes'
   }
-  return {base,current,path,save,webOnly}
+  return {base,current,path,save,hotMode}
 }
 
 async function sharedWorkspaceReady(get){
@@ -64,7 +76,7 @@ async function sharedWorkspaceReady(get){
   return Array.isArray(threads)&&threads.every(thread=>typeof thread?.id==='string'&&!!thread.id.trim())
 }
 
-export async function probeRelease(dir,{origin='http://127.0.0.1:4327',attempts=10}={}){
+export async function probeRelease(dir,{origin='http://127.0.0.1:4327',attempts=10,token}={}){
   const index=readFileSync(join(dir,'dist','index.html'),'utf8')
   const js=index.match(/src="(\/assets\/index-[\w-]+\.js)"/)?.[1]
   if(!js)return false
@@ -75,10 +87,12 @@ export async function probeRelease(dir,{origin='http://127.0.0.1:4327',attempts=
     try{
       let signal=AbortSignal.timeout(2500)
       const get=(path,generation)=>fetch(origin+path,{
-        headers:{'X-Mobile-Request':'1',...(generation&&{'X-Owner-Generation':generation})},
+        headers:{'X-Mobile-Request':'1',...(token&&{'X-TailAgent-Probe':token}),...(generation&&{'X-Owner-Generation':generation})},
         redirect:'error',signal
       })
       const [page,asset,status,management]=await Promise.all([get('/'),get(js),get('/api/owner/status'),get('/api/owner/maintenance')])
+      if(token&&[page,asset,status,management].some(response=>response.headers.get('x-tailagent-probed')!=='1'))
+        return false
       if(page.ok&&asset.ok&&status.ok&&management.ok&&(await management.json()).managed===true&&(await page.text()).includes(js)&&
         Buffer.from(await asset.arrayBuffer()).equals(readFileSync(join(dir,'dist',js)))){
         const owner=await status.json()
@@ -98,7 +112,7 @@ export async function probeRelease(dir,{origin='http://127.0.0.1:4327',attempts=
 }
 
 export function createReleaseManager({store,source,probe=probeRelease,control}){
-  let worker,job,trial,latest='',phase='idle',message='',webAck,sequence=0
+  let worker,job,trial,latest='',phase='idle',message='',webAck,sequence=0,hotRoutes=false
   const state=()=>{
     const s=control()?.state()
     const blocked=s?.phase==='blocked'
@@ -121,13 +135,13 @@ export function createReleaseManager({store,source,probe=probeRelease,control}){
     if(target!==store.current.version)store.save(target,store.current.version)
     finish('idle','版本和服务检查通过。')
   }
-  function replaceWeb(target,id){
+  function requestSwitch(target,id,type='replace-web',token,webOnly=false){
     return new Promise(resolve=>{
       const key=randomUUID()
       const timer=setTimeout(()=>done(false),20000)
       function done(ok){clearTimeout(timer);webAck=undefined;resolve(ok)}
       webAck={key,done}
-      send({type:'replace-web',id:key,approval:id,base:target===store.base,version:target})
+      send({type,id:key,approval:id,base:target===store.base,version:target,token,webOnly})
     })
   }
   async function run(entry){
@@ -143,18 +157,38 @@ export function createReleaseManager({store,source,probe=probeRelease,control}){
       }
       if(entry.action==='update')await source.prepare(entry.target)
       if(job!==entry)return
-      if(entry.target&&store.webOnly(store.current.version,entry.target)){
+      const mode=entry.target&&store.hotMode(store.current.version,entry.target)
+      if(mode&&hotRoutes){
+        const token=randomUUID()
+        phase='verifying';message='正在验证新版接口和网页，当前任务继续运行。'
+        try{
+          if(!await requestSwitch(entry.target,entry.id,'stage-release',token,mode==='web')||job!==entry||
+              !await probe(store.path(entry.target),{token})||job!==entry||
+              !await requestSwitch(entry.target,entry.id,'activate-release',token))
+            throw Error('Cannot activate release')
+          if(job!==entry)return
+          store.save(entry.target,store.current.version)
+          send({type:'finish-release',token,commit:true})
+          finish('idle','接口和网页已更新，执行端未重启。')
+        }catch{
+          if(job!==entry)return
+          send({type:'finish-release',token,commit:false})
+          finish('failed','新版加载、验证或授权检查失败，已取消切换。')
+        }
+        return
+      }
+      if(mode==='web'){
         phase='verifying';message='正在切换网页，当前任务继续运行。'
         const old=store.current.version
         let switched=false
         try{
-          switched=await replaceWeb(entry.target,entry.id)
+          switched=await requestSwitch(entry.target,entry.id)
           if(job!==entry)return
           if(!switched||!await probe(store.path(entry.target)))fail('新版网页未通过检查。')
           if(job===entry)commit(entry.target)
         }catch(e){
           if(job!==entry)return
-          const restored=await replaceWeb(old,entry.id)
+          const restored=await requestSwitch(old,entry.id)
           if(job===entry)finish(restored?'rolled-back':'failed',restored?'网页验证失败，已恢复原版本。':'网页切换未确认，请核对当前版本。')
         }
         return
@@ -188,9 +222,11 @@ export function createReleaseManager({store,source,probe=probeRelease,control}){
   }
   function bind(child){
     worker=child
+    hotRoutes=false
     child.on('message',packet=>{
       if(child!==worker)return
-      if(packet?.type==='web-replaced'&&webAck&&packet.id===webAck.key)webAck.done(packet.ok===true)
+      if(packet?.type==='listening')hotRoutes=packet.hotRoutes===true
+      if(['web-replaced','release-result'].includes(packet?.type)&&webAck&&packet.id===webAck.key)webAck.done(packet.ok===true)
       if(packet?.type!=='management'||typeof packet.id!=='string'||!/^[a-f0-9-]{36}$/.test(packet.id))return
       const reply={type:'management-result',id:packet.id}
       try{reply.state=command(packet)}
