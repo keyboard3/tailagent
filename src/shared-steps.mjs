@@ -7,6 +7,23 @@ function fileName(path) {
     !/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(name) ? name : undefined;
 }
 
+const safeTitle = value => typeof value === 'string' && value.isWellFormed() &&
+  value.length <= 80 && !/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/u.test(value) &&
+  value.trim() ? value.trim() : undefined;
+
+export function cuaToolInfo(item) {
+  if (item?.type !== 'mcpToolCall' || item.server !== 'cua_repl' || item.tool !== 'js') return;
+  const title = safeTitle(item.arguments?.title);
+  if (!title) return;
+  const surface = item.result?._meta?.['codex/toolSurface'];
+  let icon = 'computer';
+  if (surface?.kind === 'browserUse') icon = 'browser';
+  else if (surface?.kind === 'computerUse' &&
+      (surface.app?.kind === 'appId' && surface.app.appId === 'com.apple.calculator' ||
+       surface.app?.kind === 'displayName' && ['Calculator', '计算器'].includes(surface.app.displayName))) icon = 'calculator';
+  return { title, icon };
+}
+
 function action(item) {
   if (item.type === 'contextCompaction') return {kind:'compact'};
   if (item.type === 'subAgentActivity' && ['started','completed'].includes(item.kind)) {
@@ -18,7 +35,8 @@ function action(item) {
     return { kind: 'edit', file: Array.isArray(changes) && changes.length === 1 ? fileName(changes[0]?.path) : undefined };
   }
   if (item.type === 'webSearch') return {kind:'web'};
-  if (item.type === 'mcpToolCall' || item.type === 'dynamicToolCall') return {kind:'tool'};
+  if (item.type === 'mcpToolCall' || item.type === 'dynamicToolCall')
+    return {kind:'tool', ...cuaToolInfo(item)};
   if (item.type === 'collabAgentToolCall') return {kind:'agent'};
 }
 
@@ -54,7 +72,7 @@ export function sharedSteps(turn, visible) {
     for (const info of actions(item)) {
       if (!info) continue;
       const last = steps.at(-1);
-      if (last && last.after === after && last.kind === info.kind && last.file === info.file &&
+      if (!info.title && last && !last.title && last.after === after && last.kind === info.kind && last.file === info.file &&
           last.agent === info.agent && last.state === state)
         last.count++;
       else steps.push({after, ...info, state, count:1});

@@ -105,6 +105,7 @@ async function fixture(t, options = {}) {
         return ok({ data: items.map(item => ({ turnId: turn.id, item })) });
       }
       case 'thread/resume':
+        if (modes.onResume) return modes.onResume(ws, ok);
         modes.thread.status = { type: 'idle' };
         if (Object.hasOwn(modes, 'afterResume')) modes.thread.canAcceptDirectInput = modes.afterResume;
         return ok({ thread: modes.thread });
@@ -1207,6 +1208,30 @@ test('renders standalone planning and browser titles without stripping examples'
   ]}]
   assert.deepEqual((await gateway.history(id)).turns[0].items.map(item=>item.text),['已检查页面','## 修改建议'])
 })
+
+test('workspace merges subscribed tool starts with history without exposing private call data', async t => {
+  const {gateway,modes}=await fixture(t,{sharedGuard:async()=>({ok:true}),sharedAvailable:async()=>true});
+  modes.thread={...seed,status:{type:'active'},canAcceptDirectInput:true};
+  modes.listings=[modes.thread];
+  const turn={...latest,status:'inProgress',items:[{id:'intro',type:'agentMessage',phase:'commentary',text:'开始'}]};
+  modes.turns=[turn];
+  const item={id:'private-call',type:'mcpToolCall',server:'cua_repl',tool:'js',status:'inProgress',
+    arguments:{title:'核对计算器状态',code:'PRIVATE_CODE'}};
+  modes.onResume=(ws,ok)=>{
+    ws.send(JSON.stringify({method:'item/started',params:{threadId:id,turnId:turn.id,item}}));
+    ok({thread:modes.thread});
+  };
+  const read=()=>gateway.history(id,null,{currentOnly:true,verify:async()=>{},loadSettings:true});
+  await read();
+  const live=await read();
+  assert.deepEqual(live.turns[0].steps.map(s=>[s.after,s.state,s.title]),[['intro','running','核对计算器状态']]);
+  assert.doesNotMatch(JSON.stringify(live),/private-call|PRIVATE_CODE/);
+  assert.equal((await gateway.history(id)).turns[0].steps,undefined);
+  turn.items.push({...item,status:'completed',result:{content:['PRIVATE_RESULT']}});
+  const done=await read();
+  assert.deepEqual(done.turns[0].steps.map(s=>s.state),['done']);
+  assert.doesNotMatch(JSON.stringify(done),/private-call|PRIVATE_CODE|PRIVATE_RESULT/);
+});
 
 test('shared Desktop resumes idle history, sends, steers and stops without queue or wake', async t => {
   const { gateway, modes, calls, wakes } = await fixture(t, {

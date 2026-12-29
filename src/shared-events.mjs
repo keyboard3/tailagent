@@ -1,5 +1,6 @@
 import { settingView } from './shared-controls.mjs';
 import { randomUUID } from 'node:crypto';
+import { cuaToolInfo } from './shared-steps.mjs';
 
 const methods = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval',
   'item/permissions/requestApproval', 'item/tool/requestUserInput']);
@@ -33,11 +34,32 @@ function describe({ method, params: p }, turn) {
 export function createSharedEvents() {
   const requests = new Map();
   const settings = new Map();
+  const runningTools = new Map();
   let epoch = randomUUID();
-  function reset() { requests.clear(); settings.clear(); epoch = randomUUID(); }
+  function clearTools(threadId, turnId) {
+    for (const [key, entry] of runningTools) {
+      if (entry.threadId === threadId && (turnId == null || entry.turnId === turnId)) runningTools.delete(key);
+    }
+  }
+  function reset() {
+    requests.clear(); settings.clear(); runningTools.clear(); epoch = randomUUID();
+  }
   function receive(message, reply) {
     const { id, method, params: p } = message;
     if (!p || typeof p.threadId !== 'string') return;
+    const threadId = p.threadId;
+    if (method === 'thread/closed' || method === 'turn/started') clearTools(threadId);
+    if (method === 'turn/completed') clearTools(threadId, p.turn?.id ?? p.turnId);
+    if ((method === 'item/started' || method === 'item/completed') &&
+        typeof p.turnId === 'string' && p.turnId && typeof p.item?.id === 'string' && p.item.id) {
+      const key = JSON.stringify([threadId, p.turnId, p.item.id]);
+      runningTools.delete(key);
+      if (method === 'item/started' && p.item.status === 'inProgress' && !p.item.hidden && !p.item.restricted &&
+          !(p.item.moderation?.display ? p.item.moderation.display.mode !== 'show' : p.item.moderation?.moderated)) {
+        const info = cuaToolInfo(p.item);
+        if (info && runningTools.size < 128) runningTools.set(key, { threadId, turnId: p.turnId, itemId: p.item.id, ...info });
+      }
+    }
     if (method === 'thread/settings/updated' && p.threadSettings) settings.set(p.threadId, settingView(p.threadSettings));
     if (method === 'thread/closed') settings.delete(p.threadId);
     for (const [key, entry] of requests) {
@@ -69,6 +91,25 @@ export function createSharedEvents() {
       entry.snapshot = snapshot;
       result.push(snapshot ? { key, ...view }
         : { key, title: '请在桌面核对完整请求', desktopOnly: true });
+    }
+    return result;
+  }
+  function liveToolSteps(threadId, turn, visible) {
+    const result = [];
+    if (!runningTools.size || typeof turn?.id !== 'string') return result;
+    if (turn.hidden || turn.restricted || turn.status !== 'inProgress') {
+      clearTools(threadId, turn.id);
+      return result;
+    }
+    // Rollout history may omit pending calls. A snapshot item wins even when hidden.
+    const observed = new Set(turn.items.map(item => item?.id));
+    for (const [key, entry] of runningTools) {
+      if (entry.threadId !== threadId || entry.turnId !== turn.id) continue;
+      if (observed.has(entry.itemId)) {
+        runningTools.delete(key);
+        continue;
+      }
+      result.push({ after: visible?.at(-1)?.id ?? null, kind: 'tool', title: entry.title, icon: entry.icon, state: 'running', count: 1 });
     }
     return result;
   }
@@ -104,5 +145,5 @@ export function createSharedEvents() {
       kind: message.method === 'item/tool/requestUserInput' ? 'answer' : 'approval'
     }));
   }
-  return { receive, reset, list, answer, settings, pendingSignals, get pending() { return requests.size; }, get epoch() { return epoch; } };
+  return { receive, reset, list, liveToolSteps, answer, settings, pendingSignals, get pending() { return requests.size; }, get epoch() { return epoch; } };
 }

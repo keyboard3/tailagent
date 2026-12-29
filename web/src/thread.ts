@@ -64,6 +64,8 @@ export type SharedStep = {
   kind: 'read' | 'search' | 'list' | 'edit' | 'command' | 'web' | 'agent' | 'tool' | 'compact'
   agent?: string
   file?: string
+  title?: string
+  icon?: 'computer' | 'browser' | 'calculator'
   state: 'started' | 'running' | 'done' | 'failed' | 'unknown'
   count: number
 }

@@ -1595,7 +1595,8 @@ onMounted(() => {
   timer = window.setInterval(() => {
     if (document.hidden || props.busy || action.value || checking.value) return
     ++pollCount
-    const fast = desktop.value && (activeId.value || pending.value?.queued || latestTurn.value?.status === 'unknown')
+    const fast = shared ? !!activeId.value :
+      desktop.value && (activeId.value || pending.value?.queued || latestTurn.value?.status === 'unknown')
     const full = pollCount % 15 === 0
     if (fast || shared && pending.value?.accepted && !activeId.value || (pollCount % 3 === 0 && (desktop.value || pending.value?.queued || !connected.value)) || full)
       void readDetail(false, !full && !fast && !!desktop.value?.canSend && !pending.value && !syncError.value)

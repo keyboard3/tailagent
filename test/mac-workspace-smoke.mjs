@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { chromium, devices } from 'playwright'
 import { createWebAssets } from '../src/web-assets.mjs'
+import { sharedSteps } from '../src/shared-steps.mjs'
 
 const args = process.argv.slice(2)
 const windows = args.includes('--windows')
@@ -19,6 +20,20 @@ const unread=[1,2].map(n=>({id:randomUUID(),title:'回复'+n,updatedAt:Date.now(
   unreadReply:{turnId:randomUUID(),itemId:randomUUID()},reviewPending:true}))
 threads.push(...unread)
 let running=true
+let toolStatus
+function toolSteps(status) {
+  if (!status) return []
+  const call = (id,title,status,appId) => ({
+    id, type:'mcpToolCall', server:'cua_repl', tool:'js', arguments:{title}, status,
+    result:appId ? {_meta:{'codex/toolSurface':{kind:'computerUse',app:{kind:'appId',appId}}}} : null
+  })
+  return sharedSteps({status:'inProgress',items:[
+    {id:'p'},
+    ...['first','second'].map(id=>({id,type:'commandExecution',status:'failed'})),
+    call('calc','核对计算器模式','completed','com.apple.calculator'),
+    call('menu','检查窗口菜单','failed'),call('input','输入并核对 123 × 456',status)
+  ]},[{id:'p'}])
+}
 let edit
 const runId=randomUUID()
 const project = {key:'p'.repeat(43),name:'测试项目',parent:'工作区'}
@@ -92,7 +107,7 @@ try {
       const row = threads.find(t=>target==='/threads/'+t.id)
       if(row?.id===id && running)return await route.fulfill({json:{
         turns:[{id:runId,status:'inProgress',activity:{total:1,thinking:true,groups:[{kind:'command',total:1,running:0,failed:0}]},
-          steps:[{after:'a',kind:'search',state:'done',count:2},{after:'a',kind:'command',state:'done',count:3},{after:'p',kind:'read',file:'activity.ts',state:'done',count:1}],
+          steps:[{after:'a',kind:'search',state:'done',count:2},{after:'a',kind:'command',state:'done',count:3},{after:'p',kind:'read',file:'activity.ts',state:'done',count:1},...toolSteps(toolStatus)],
           items:[{id:'q',kind:'progress',text:'',questions:[{key:'q',title:'允许显示这张图片吗？',options:['允许']}]},
             {id:'a',kind:'user',text:'允许',replies:[{key:'q',question:'允许显示这张图片吗？',answer:'允许'}]},
             {id:'p',kind:'progress',text:'正在修正共享状态显示'}]}],
@@ -100,7 +115,7 @@ try {
       }})
       const json = row ? {
         review:{turnId:runId,state:'pending',replyId:'answer',checks:[]},turns:[{id:runId,status:'completed',finalId:'answer',editItemId:'user',
-          steps:[{after:'p',kind:'command',state:'done',count:2}],
+          steps:[{after:'p',kind:'command',state:'done',count:2},...toolSteps('completed')],
           items:[{id:'user',kind:'user',text:edit?.text??'原始问题',clientId:edit?.clientId},{id:'p',kind:'progress',text:'正在修正共享状态显示'},{id:'answer',kind:'answer',text:row.title+'的答复'}]}],
         activeId:null,requests:[],settings:{},macVerificationSupported:true
       } : {'/threads':{threads},'/account':{limits:[]},'/models':{models:[{id:'mock-model',displayName:'测试模型',efforts:['low','high']}]},'/projects':{projects:[project]}}[target]
@@ -141,6 +156,22 @@ try {
   assert.equal(await page.locator('.task-review').count(),0)
   assert.equal(await page.getByText('正在恢复实时连接').count(),0)
   await page.getByText('已搜索文件 2 次，已运行 3 条命令',{exact:true}).waitFor()
+  toolStatus='inProgress'
+  const group=page.locator('.phone-turn button[aria-expanded]').filter({hasText:'输入并核对'})
+  await group.waitFor({timeout:4500})
+  assert.equal(await group.getAttribute('aria-expanded'),'true')
+  await page.locator('.shared-step.running').filter({hasText:'输入并核对'}).waitFor()
+  await page.locator('.shared-step.failed').filter({hasText:'检查窗口菜单'}).waitFor()
+  assert.equal(await page.locator('.phone-activity').count(),0)
+  await group.click()
+  assert.equal(await group.getAttribute('aria-expanded'),'false')
+  assert.match(await group.innerText(),/3 项未成功/)
+  await page.getByText('核对计算器模式',{exact:true}).waitFor({state:'hidden'})
+  toolStatus='completed'
+  await page.getByText('正在思考',{exact:true}).waitFor()
+  assert.equal(await group.getAttribute('aria-expanded'),'false')
+  await group.click()
+  await page.getByText('核对计算器模式',{exact:true}).waitFor()
   const mobile = page.viewportSize()
   for (const size of [{width:1024,height:768}, mobile]) {
     await page.setViewportSize(size)
@@ -171,6 +202,7 @@ try {
   await page.getByLabel('更多操作').click()
   await page.getByRole('button',{name:'查看执行过程'}).click()
   await page.getByText('已运行 2 条命令').waitFor()
+  await page.getByText('核对计算器模式',{exact:true}).waitFor()
   await page.getByLabel('更多操作').click()
   await page.getByRole('button',{name:'收起执行过程'}).click()
   assert.equal(await page.locator('.shared-step').count(),0)

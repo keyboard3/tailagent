@@ -1008,6 +1008,8 @@ export function createGateway({ windows = process.platform === 'win32', socket, 
           if (user && view.items.some(item => item.id === user.id && item.text === user.content[0].text)) view.editItemId = user.id;
         }
         const steps = sharedSteps(turn, view.items);
+        if (!cursor && turn === data[0] && shared?.active && shared.turnId === turn.id)
+          steps.push(...sharedEvents.liveToolSteps(id, turn, view.items));
         if (steps.length) view.steps = steps;
       }
       if (currentOnly && scope === 'current' && !cursor && turn === data[0] && turn.status === 'inProgress') {
