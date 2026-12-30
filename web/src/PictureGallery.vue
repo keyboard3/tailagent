@@ -11,19 +11,44 @@ const index = ref(0)
 const current = computed(()=>slides.value[index.value])
 const dialog = ref<HTMLDialogElement>()
 const zoom = ref(false)
+const track = ref<HTMLElement>()
+let offset = 0
+let animation: Animation | undefined
+// Keep offscreen, lazy-loaded pictures available during a swipe.
+watch(() => slides.value.slice(Math.max(0,index.value-1),index.value+2), (near, old) => {
+  for (const picture of old) if (!near.includes(picture)) picture.select(false)
+  for (const picture of near) if (!old.includes(picture)) picture.select(true)
+}, {flush:'post'})
+
+function drag(dx:number) {
+  const el = track.value
+  if (!el) return
+  animation?.cancel()
+  const limit = el.clientWidth
+  offset = slides.value[index.value-Math.sign(dx)]
+    ? Math.max(-limit, Math.min(limit, dx)) : 48*Math.tanh(dx/180)
+  el.style.transform = offset ? `translateX(${offset}px)` : ''
+}
 
 function close() {
   dialog.value?.close()
-  current.value?.select(false)
+  drag(0)
   slides.value = []
 }
 function move(step:number) {
-  const next = index.value + step
-  if (!slides.value[next]) return
-  current.value?.select(false)
-  zoom.value = false
-  index.value = next
-  current.value.select(true)
+  const el = track.value
+  if (!el) return
+  if (!slides.value[index.value+step]) step = 0
+  // Recenter on the destination without changing the visible drag position.
+  const from = offset + step*el.clientWidth
+  drag(0)
+  if (step) {
+    zoom.value = false
+    index.value += step
+  }
+  if (from && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+    animation = el.animate([{transform:`translateX(${from}px)`},{transform:'translateX(0)'}],
+      {duration:step ? 240 : 180, easing:'cubic-bezier(.22,.7,.25,1)'})
 }
 if (!parent) provide(galleryKey, {
   register: picture=>registered.add(picture),
@@ -38,7 +63,6 @@ if (!parent) provide(galleryKey, {
     slides.value = ordered
     index.value = ordered.indexOf(picture)
     zoom.value = false
-    picture.select(true)
     await nextTick()
     dialog.value?.showModal()
   }
@@ -59,11 +83,19 @@ watch(()=>current.value?.src(), ()=>{ zoom.value = false })
         </button>
         <button type="button" aria-label="关闭图片" autofocus @click="close"><X/></button>
       </div>
-      <ZoomSurface v-if="current.src()" :key="index" gallery v-model:zoom="zoom" class="picture-scroll"
-        :class="{original:zoom}" @dismiss="close" @navigate="move">
-        <img :src="current.src()" :alt="current.name()" @error="close"/>
-      </ZoomSurface>
-      <p v-else role="status">{{ current.failed() ? '图片暂时无法加载' : '正在加载图片…' }}</p>
+      <div ref="track" class="track">
+        <ZoomSurface v-if="current.src()" :key="index" gallery v-model:zoom="zoom" class="picture-scroll"
+          :class="{original:zoom}" @dismiss="close" @drag="drag" @navigate="move">
+          <img :src="current.src()" :alt="current.name()" @error="close"/>
+        </ZoomSurface>
+        <p v-else role="status">{{ current.failed() ? '图片暂时无法加载' : '正在加载图片…' }}</p>
+        <template v-for="step in [-1,1]" :key="step">
+          <div v-if="slides[index+step]" class="neighbor" aria-hidden="true" :style="{left:step*100+'%'}">
+            <img v-if="slides[index+step].src()" :src="slides[index+step].src()" alt=""/>
+            <p v-else>{{ slides[index+step].failed() ? '图片暂时无法加载' : '正在加载图片…' }}</p>
+          </div>
+        </template>
+      </div>
       <template v-if="slides.length > 1">
         <button class="previous" type="button" aria-label="上一张" :disabled="!index" @click="move(-1)"><ChevronLeft/></button>
         <button class="next" type="button" aria-label="下一张" :disabled="index === slides.length-1" @click="move(1)"><ChevronRight/></button>
@@ -84,7 +116,9 @@ button { display:grid; place-items:center; color:white; border:0; background:tra
 .previous { left:max(8px,env(safe-area-inset-left)) }
 .next { right:max(8px,env(safe-area-inset-right)) }
 button:disabled { visibility:hidden }
-.picture-scroll { display:flex; flex:1; min-height:0; overflow:auto; overscroll-behavior:contain }
+.track { position:relative; flex:1; min-height:0; display:flex; overflow:visible }
+.neighbor { position:absolute; top:0; width:100%; height:100%; display:flex; pointer-events:none }
+.picture-scroll { display:flex; flex:1; min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain }
 img { margin:auto; flex:none; max-width:100%; max-height:100%; object-fit:contain }
 .original img { max-width:none; max-height:none }
 p { margin:auto }

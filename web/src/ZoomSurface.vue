@@ -5,7 +5,8 @@ import { ref, watch } from 'vue'
 // resolution. A transformed thumbnail can stay rasterized on mobile.
 const zoom = defineModel<boolean>('zoom', {required:true})
 const props = defineProps<{gallery?:boolean}>()
-const emit = defineEmits<{dismiss:[]; navigate:[step:number]}>()
+const emit = defineEmits<{dismiss:[]; navigate:[step:number]; drag:[dx:number]}>()
+let axis: 'x' | 'y' | undefined
 const surface = ref<HTMLElement>()
 type Point = {x:number; y:number}
 const pointers = new Map<number, Point>()
@@ -33,6 +34,7 @@ function down(e:PointerEvent) {
   surface.value?.setPointerCapture(e.pointerId)
   pointers.set(e.pointerId,point(e))
   start = point(e)
+  axis = undefined
   moved = pointers.size > 1
   multi = moved
   if (multi) clearDrag()
@@ -40,10 +42,11 @@ function down(e:PointerEvent) {
   background = e.target === surface.value
 }
 function clearDrag() {
+  if (props.gallery) emit('drag',0)
   surface.value?.style.removeProperty('translate')
 }
 function cancel(e:PointerEvent) {
-  pointers.delete(e.pointerId)
+  if (!pointers.delete(e.pointerId)) return
   clearDrag()
 }
 function resize(ratio:number, from:Point, to:Point) {
@@ -77,7 +80,10 @@ function move(e:PointerEvent) {
   if (pointers.size === 1) {
     if (props.gallery && !zoom.value && !multi && surface.value) {
       const dx=after.x-start.x, dy=after.y-start.y
-      surface.value.style.translate = Math.abs(dx)>Math.abs(dy) ? dx+'px 0' : '0 '+Math.max(0,dy)+'px'
+      if (!axis && Math.max(Math.abs(dx),Math.abs(dy)) >= 7)
+        axis = Math.abs(dx)>Math.abs(dy) ? 'x' : 'y'
+      if (axis === 'x') emit('drag',dx)
+      if (axis === 'y') surface.value.style.translate = '0 '+Math.max(0,dy)+'px'
       return
     }
     surface.value?.scrollBy(before.x-after.x,before.y-after.y)
@@ -87,14 +93,14 @@ function move(e:PointerEvent) {
   resize(distance(after,other)/Math.max(1,distance(before,other)), middle(before,other), middle(after,other))
 }
 function up(e:PointerEvent) {
-  clearDrag()
   if (!pointers.delete(e.pointerId) || !start || multi) return
+  surface.value?.style.removeProperty('translate')
   if (props.gallery) {
     const dx = e.clientX-start.x, dy = e.clientY-start.y
     if (moved || Math.hypot(dx,dy)>8) {
       lastTap = undefined
-      if (zoom.value) return
-      if (Math.abs(dx)>48 && Math.abs(dx)>Math.abs(dy)*1.3) emit('navigate',dx<0?1:-1)
+      if (zoom.value) return clearDrag()
+      if (axis==='x') emit('navigate',Math.abs(dx)>Math.min(96,surface.value!.clientWidth*.2) ? (dx<0?1:-1) : 0)
       else if (dy>72 && dy>Math.abs(dx)*1.3) emit('dismiss')
       return
     }
