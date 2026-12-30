@@ -21,6 +21,12 @@ Run TailAgent on your Windows PC or Mac. Connect over your private Tailscale net
 - **Check the result.** Read replies, inspect execution steps and review code changes. Open links that allow embedding in a movable, resizable window alongside the conversation.
 - **Monitor context usage.** See how much of the context window a conversation uses when the assistant reports usage and capacity.
 
+## Moving between devices
+
+Start a task on your computer and answer questions from your phone. Keep your Windows PC or Mac awake and online with Tailscale running. Join the same tailnet on your phone or another computer. Use the same HTTPS address from **连接手机** on Wi-Fi and cellular data. Add it to your Home Screen for quick access.
+
+**Already use a proxy on Android?** Choose FlClash with built-in Tailscale. Route connections to your host through the Tailscale outbound while keeping your usual rules for other traffic. On iPhone and iPad, use official Tailscale. See [network setup and routing examples](docs/network.md).
+
 ## Quick start
 
 > [!WARNING]
