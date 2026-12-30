@@ -32,7 +32,7 @@ function localDate(seconds: number) {
         <PinnedThreadRow v-if="row.pinned" :class="{ 'ext-row': !group.key }"
           :thread="{id:row.id,title:row.title,project:row.project,updatedAt:row.updatedAt??0,pinned:true,canPin:true}"
           :selected="selected===row.id" :disabled="disabled" :busy="disabled" :waiting="false"
-          :running="row.running" :unread="!!row.unreadReply" @select="$emit('select',row.id)" @unpin="$emit('unpin',row.id)">
+          :running="row.running" :unread="!!row.unreadReply" @select="$emit('select',row.id)" @toggle-pin="$emit('unpin',row.id)">
           <template #icon><Pin :size="15" aria-label="已置顶" /></template>
           <template #device>
             <small v-if="!group.key && row.project" class="pin-project" :title="row.project">{{ row.project }}</small>

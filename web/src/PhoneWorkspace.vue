@@ -1842,7 +1842,7 @@ onBeforeUnmount(() => {
         :list-error="listError" :loading-more="loadingListPage"
         :local-rows="(listLoading || listError) && !loadedPages.length ? undefined : threads" :projects="(listLoading || listError) && !loadedPages.length ? undefined : desktopProjects" :pinning="pinning" :pin-error="pinError" :more="!!listCursor"
         :api="props.api" :can-remove-projects="canRemoveProjects" @project-removed="projectRemoved"
-        @open="row=>row.request?openRequest(row.request):selectOpened(row.id)" @unpin="togglePin" @create="composeNew" @more="loadNextPage" />
+        @open="row=>row.request?openRequest(row.request):selectOpened(row.id)" @toggle-pin="togglePin" @create="composeNew" @more="loadNextPage" />
       <nav v-else class="phone-thread-list" aria-label="会话">
         <p v-if="batchNotice" class="phone-list-note" role="status">{{ batchNotice }}</p>
         <p v-if="listError" class="phone-list-note" role="status">{{ listError }}</p>
@@ -1897,8 +1897,17 @@ onBeforeUnmount(() => {
               :busy="busy || !!pinning || !!action || checking" :waiting="pinning === thread.id"
               :running="!!(thread.id === selectedId && currentActivity ? activeId : thread.running)"
               :unread="!!(thread.id === selectedId && currentActivity ? currentActivity.unreadReply : thread.unreadReply)"
-              @select="selectOpened(thread.id)" @unpin="togglePin(thread)" />
+              @select="selectOpened(thread.id)" @toggle-pin="togglePin(thread)" />
           </template>
+          <PinnedThreadRow v-else-if="group.name === '处理中'" v-for="thread in group.rows" :key="thread.id"
+              :thread="thread" :selected="thread.id === selectedId" :disabled="!!action || checking"
+              :busy="busy || !!pinning || !!action || checking" :waiting="pinning === thread.id"
+              :running="!!(thread.id === selectedId && currentActivity ? activeId : thread.running)"
+              :unread="!!(thread.id === selectedId && currentActivity ? currentActivity.unreadReply : thread.unreadReply)"
+              :subtitle="thread.project ? projectLabel(thread.project) : undefined"
+              @select="selectOpened(thread.id)" @toggle-pin="togglePin(thread)">
+            <template #device><time v-if="thread.updatedAt">{{ localDate(thread.updatedAt) }}</time></template>
+          </PinnedThreadRow>
           <div v-else v-for="thread in group.rows" :key="thread.id" class="phone-row" :data-thread-id="thread.id">
             <button class="phone-thread" type="button"
               :aria-current="thread.id === selectedId ? 'true' : undefined" :disabled="!!action || checking" @click="selectOpened(thread.id)">

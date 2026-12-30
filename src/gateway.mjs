@@ -154,7 +154,7 @@ function desktopSummary(thread) {
 function sharedSummary(thread) {
   const summary = desktopSummary(thread);
   if (thread.attachedToThreadId != null) summary.canPin = false;
-  else if (thread.status?.type === 'idle') summary.canPin = isPinEligible(thread) && sectionPinState(thread.section) !== undefined;
+  else if (['idle', 'active'].includes(thread.status?.type)) summary.canPin = isPinEligible(thread) && sectionPinState(thread.section) !== undefined;
   if (Number.isSafeInteger(thread.createdAt)) summary.createdAt = thread.createdAt;
   summary.title = sharedTitle(thread.name, thread.preview);
   if (Number.isSafeInteger(thread.recencyAt)) summary.recencyAt = thread.recencyAt;
@@ -756,7 +756,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     const state = sectionPinState(thread.section);
     if (state === undefined) throw failure(409, '无法确认会话分组，或会话已属于其他分组。');
     if (shared && (thread.attachedToThreadId != null || sending.has(id))) throw failure(409, '当前会话暂时无法更新置顶。');
-    if (thread.status?.type !== 'notLoaded' && !(shared && thread.status?.type === 'idle')) {
+    if (thread.status?.type !== 'notLoaded' && !(shared && ['idle', 'active'].includes(thread.status?.type))) {
       throw failure(409, '会话正在使用或状态未确认，请稍后再更新置顶。');
     }
     return state;

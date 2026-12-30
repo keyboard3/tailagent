@@ -6,7 +6,7 @@ import { deviceKey } from './devices'
 import { platformKey, agentLabels, type External } from './platform'
 import { deviceLabels, deviceProjects, type SidebarProject } from './sidebarProjects'
 import { useProjectPreview } from './projectPreview'
-import { projectLabel, titleOf, type Thread } from './thread'
+import { projectLabel, showPinAction, titleOf, type Thread } from './thread'
 import AgentIcon from './AgentIcon.vue'
 import PinnedThreadRow from './PinnedThreadRow.vue'
 import { usePlatformPins } from './platformPins'
@@ -17,7 +17,7 @@ const props=defineProps<{
   pinning?:string; more?:boolean; loadingMore?:boolean; listError?:string; pinError?:string
   api?:(path:string,body?:Record<string,unknown>)=>Promise<any>; canRemoveProjects?:boolean
 }>()
-const emit=defineEmits<{open:[row:ActivityRow]; unpin:[row:ActivityRow]; create:[key:string]; more:[]; projectRemoved:[]}>()
+const emit=defineEmits<{open:[row:ActivityRow]; togglePin:[row:ActivityRow]; create:[key:string]; more:[]; projectRemoved:[]}>()
 const devices=inject(deviceKey)!
 const feed=inject(activityKey)!
 const hub=inject(platformKey)!
@@ -106,10 +106,10 @@ function open(row:ActivityRow){
   if(current(row))emit('open',row)
   else feed.select(row)
 }
-function unpin(row:ActivityRow){
-  if(props.disabled||props.pinning||!row.pinned)return
-  if(row.platform!=='codex')pins.setPin(row.scope,row.platform,row.id,false)
-  else if(current(row))emit('unpin',row)
+function togglePin(row:ActivityRow){
+  if(props.disabled||props.pinning||(row.platform==='codex'&&!current(row)))return
+  if(row.platform!=='codex')pins.setPin(row.scope,row.platform,row.id,!row.pinned)
+  else if(!row.sharedPin&&showPinAction(row))emit('togglePin',row)
 }
 const dialog=ref<HTMLDialogElement>()
 function create(source:DeviceCatalog,key=''){
@@ -170,7 +170,7 @@ function createExternal(name:External){
           <PinnedThreadRow v-for="r in showPins?g.rows:g.rows.slice(0,5)" :key="rowKey(r)"
             :thread="r.platform!=='codex'?{...r,canPin:false}:current(r)?r:{...r,canPin:undefined}" :selected="selected(r)" :disabled="disabled"
             :busy="disabled||!!pinning" :waiting="current(r)&&pinning===r.id" :running="!!r.running" :unread="!!r.unreadReply"
-            @select="open(r)" @unpin="unpin(r)">
+            @select="open(r)" @toggle-pin="togglePin(r)">
             <template #icon><AgentIcon v-if="mixed" :name="r.platform" :title="agentLabels[r.platform]"/></template>
             <template #device><time v-if="devices.all.value" class="host">{{host(r.device)}}</time></template>
           </PinnedThreadRow>
@@ -178,7 +178,14 @@ function createExternal(name:External){
         </template>
       </template>
       <template v-else>
-        <div v-for="r in g.rows" :key="rowKey(r)" class="phone-row">
+        <PinnedThreadRow v-if="g.name==='处理中'" v-for="r in g.rows" :key="rowKey(r)"
+          :thread="r.platform!=='codex'?{...r,canPin:true,pinned:!!r.pinned}:current(r)?r:{...r,canPin:undefined}" :selected="selected(r)" :disabled="disabled" :busy="disabled||!!pinning"
+          :waiting="current(r)&&pinning===r.id" :running="!!r.running" :unread="!!r.unreadReply"
+          @select="open(r)" @toggle-pin="togglePin(r)">
+          <template #icon><AgentIcon v-if="mixed" :name="r.platform" :title="agentLabels[r.platform]"/></template>
+          <template #device><time v-if="devices.all.value" class="host">{{host(r.device)}}</time><time v-else>{{date(r.updatedAt)}}</time></template>
+        </PinnedThreadRow>
+        <div v-else v-for="r in g.rows" :key="rowKey(r)" class="phone-row">
           <button class="phone-thread" :aria-current="selected(r)||undefined" :disabled="disabled" @click="open(r)">
             <AgentIcon v-if="mixed" :name="r.platform" :title="agentLabels[r.platform]"/>
             <LoaderCircle v-else-if="r.running" class="phone-spin" :size="16"/>

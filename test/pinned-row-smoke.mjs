@@ -35,7 +35,7 @@ async function exercise(touch) {
     }
     if (req.method() === 'POST') {
       writes.push([path, req.postDataJSON()])
-      row.pinned = false
+      row.pinned = req.postDataJSON().pinned
       return respond({ state: 'confirmed' })
     }
     if (path === '/api/owner/status') return respond({ sharedWorkspace: true, host: 'Mac', mode: 'desktop', trusted: true, generation: 'g'.repeat(43) })
@@ -99,6 +99,36 @@ async function exercise(touch) {
   }
   assert.deepEqual(writes, [['/api/shared/workspace/threads/' + row.id, { action: 'pin', pinned: false }]])
   if (touch) {
+    row.running = true
+    await page.reload()
+    const running = page.locator('[data-group="处理中"] .phone-thread').getByText(row.title)
+    await running.waitFor()
+    const session = await page.context().newCDPSession(page)
+    const touchAt = async (type, dy = 0) => {
+      const box = await running.boundingBox()
+      await session.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] :
+        [{ x: box.x + 15, y: box.y + box.height / 2 + dy }] })
+    }
+    await touchAt('touchStart')
+    await touchAt('touchMove', 35)
+    await page.waitForTimeout(600)
+    await touchAt('touchEnd')
+    assert.equal(await page.locator('dialog[open]').count(), 0)
+    for (const desired of [true, false, true]) {
+      await touchAt('touchStart')
+      const menu = page.locator('dialog[open]')
+      await menu.waitFor()
+      await touchAt('touchEnd')
+      await menu.getByRole('button', { name: desired ? '置顶会话' : '取消置顶', exact: true }).tap()
+      await pin.waitFor({state: desired ? 'visible' : 'detached'})
+      await running.waitFor()
+      assert.equal(writes.at(-1)[1].pinned, desired)
+    }
+    assert.equal(writes.length, 4)
+    row.running = false
+    await page.reload()
+    await pin.waitFor()
+    assert.equal(await running.count(), 0)
     const trigger = page.getByRole('button', {name:'项目菜单：示例项目'})
     await trigger.tap()
     await page.getByRole('menuitem',{name:'移除项目'}).tap()
