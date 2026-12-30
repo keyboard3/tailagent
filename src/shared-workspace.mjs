@@ -91,7 +91,8 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       ...(unreadReply && { unreadReply }),
       ...(page.worktree ? { worktree: page.worktree } : {}),
       activeId: state?.active ? state.turnId : approvals?.turnId ?? null,
-      blocked: state ? '' : page.reason || '暂时无法确认共享会话可写。',
+      blocked: page.reason || (state ? '' : '暂时无法确认共享会话可写。'),
+      ...(state?.queueNotice && { queueNotice: state.queueNotice }),
       fullAccess: state?.access === 'danger-full-access',
       settings: { ...settings, version: state?.version, access: state?.access, approval: state?.approval }
     };

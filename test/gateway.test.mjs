@@ -1317,6 +1317,43 @@ test('shared sends overlap readiness checks and scan recent turns for duplicate 
   assert.deepEqual(calls.slice(before).map(call => call.method), ['thread/list', 'thread/turns/list']);
 });
 
+test('queued shared input permits steering and stopping only the verified active turn', async t => {
+  let allowed = true;
+  const { gateway, modes, calls } = await fixture(t, {
+    guard: async () => ({ ok: false }), sharedGuard: async () => ({ ok: allowed })
+  });
+  modes.thread = { ...seed, status: { type: 'active' }, canAcceptDirectInput: true };
+  modes.turns = [{ ...latest, status: 'inProgress' }];
+  modes.queue = [{ clientUserMessageId: 'other' }];
+  const page = await gateway.history(id, null, { currentOnly: true });
+  assert.equal(page.writable, true);
+  assert.equal(page.reason, '');
+  assert.match(page.shared.queueNotice, /排队.*当前轮次/);
+  assert.equal(page.shared.active, true);
+  const steer = (expectedTurnId = latest.id) => gateway.send(id, { clientId: 'x', text: 'hi', sharedAction: 'steer', expectedTurnId });
+  await assert.rejects(steer('stale'), { statusCode: 409 });
+  await assert.rejects(gateway.interrupt(id, 'stale'), { statusCode: 409 });
+  allowed = false;
+  await assert.rejects(steer(), { statusCode: 409 });
+  await assert.rejects(gateway.interrupt(id, latest.id), { statusCode: 409 });
+  allowed = true;
+  assert.deepEqual(await steer(), { state: 'accepted' });
+  await gateway.interrupt(id, latest.id);
+  assert.deepEqual(calls.filter(c => c.method.startsWith('turn/') || c.method === 'thread/queue/add')
+    .map(c => [c.method, c.params.expectedTurnId ?? c.params.turnId]), [['turn/steer', latest.id], ['turn/interrupt', latest.id]]);
+  assert.deepEqual(modes.queue, [{ clientUserMessageId: 'other' }]);
+  modes.thread.status.type = 'idle';
+  modes.turns = [latest];
+  const idle = await gateway.history(id);
+  assert.equal(idle.shared, undefined);
+  assert.equal(idle.writable, false);
+  assert.match(idle.reason, /队列清空/);
+  await assert.rejects(steer(), { statusCode: 409 });
+  await assert.rejects(gateway.interrupt(id, latest.id), { statusCode: 409 });
+  modes.queue = [];
+  assert.equal((await gateway.history(id)).writable, true);
+});
+
 test('shared actions fail closed on scope, queue, permission and connection changes', async t => {
   let allowed = true;
   const { gateway, modes, calls } = await fixture(t, {

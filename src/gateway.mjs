@@ -1001,13 +1001,14 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     return { turnId: latest.id, active, unloaded };
   }
 
+  const hasQueuedInput = queue => queue.data.length > 0 || queue.nextCursor !== null;
+  const queueBlocked = '已有消息排队，队列清空后可发送新消息。';
+
   async function sharedState(id, latest, read = readThread) {
     if (!sharedGuard || !latest?.id || !(await sharedGuard(id)).ok) return null;
     const state = directInputState(await read(id), latest);
     if (!state) return null;
-    const queue = await queuePage(id);
-    if (queue.data.length || queue.nextCursor !== null) return null;
-    return state;
+    return { ...state, queued: hasQueuedInput(await queuePage(id)) };
   }
 
   async function checkShared(id, action, turnId, clientId) {
@@ -1024,8 +1025,10 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     const state = directInputState(thread.value, latest);
     if (!state) throw conflict();
     if (queue.status === 'rejected') throw queue.reason;
-    if (queue.value.data.length || queue.value.nextCursor !== null || state.active !== !['start', 'resume'].includes(action)) throw conflict();
+    if (state.active !== !['start', 'resume'].includes(action)) throw conflict();
     if (action === 'resume' && latest.status !== 'interrupted') throw conflict();
+    // Steer and interrupt target the verified active turn without starting a new one.
+    if (!state.active && hasQueuedInput(queue.value)) throw failure(409, queueBlocked);
     return state;
   }
 
@@ -1092,10 +1095,11 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
           turnPage(id, null, 1, historyTransport, 'notLoaded'), readThread(id), queuePage(id), sharedGuard(id)
         ]);
         const state = turns[0] && directInputState(thread, turns[0]);
-        if (!state || state.turnId !== data.turnId || state.active || (loaded && state.unloaded) ||
-            queue.data.length || queue.nextCursor !== null || !guardResult.ok) {
+        if (!state || state.turnId !== data.turnId || (loaded && state.unloaded) || !guardResult.ok) {
           throw failure(409, '共享连接或当前轮次已变化，请刷新会话后重试。');
         }
+        if (hasQueuedInput(queue)) throw failure(409, '已有消息排队，队列清空后可调整设置。');
+        if (state.active) throw failure(409, '当前轮次运行中，结束后可调整设置。');
         await verify();
       };
       if (data.action === 'settings') {
@@ -1150,7 +1154,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
           if (currentOnly && !cursor) void readMetadata().catch(() => null);
           shared = await sharedState(id, latest, readMetadata);
         }
-        reason = shared ? '' : currentOnly ? '暂时无法确认共享连接或当前轮次。' : latest?.status === 'completed'
+        reason = shared ? (shared.queued && !shared.active ? queueBlocked : '') : currentOnly ? '暂时无法确认共享连接或当前轮次。' : latest?.status === 'completed'
           ? await writeRestriction(id, latest, await queuePage(id), pin, readMetadata)
           : '须确认最近一轮已完成后才能发送。';
         if (!reason && pin) {
@@ -1181,7 +1185,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       if (workspace) {
         const finalId = turn.status === 'completed' && finalReplyId(turn.items);
         if (finalId && view.items.some(item => item.id === finalId)) view.finalId = finalId;
-        if (!cursor && turn === data[0] && view.finalId && !shared?.active && shared?.turnId === turn.id) {
+        if (!cursor && turn === data[0] && view.finalId && !reason && !shared?.active && shared?.turnId === turn.id) {
           const user = editableMessage(turn);
           if (user && view.items.some(item => item.id === user.id && item.text === user.content[0].text)) view.editItemId = user.id;
         }
@@ -1219,22 +1223,25 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       const worktree = await worktreeInfo(thread?.cwd);
       if (worktree) page.worktree = worktree;
     }
-    if (shared) page.shared = { turnId: shared.turnId, active: shared.active };
+    if (shared && !reason) {
+      page.shared = { turnId: shared.turnId, active: shared.active };
+      if (shared.queued) page.shared.queueNotice = '已有消息排队。追加指令会进入当前轮次，停止当前轮次不会清空队列。';
+    }
     if (controls && !cursor && scope === 'current' && data[0]) {
       const latest = data[0];
       const waiting = latest.status === 'inProgress' && thread?.status?.type === 'active' &&
         !thread.attachedToThreadId && (shared || (await sharedGuard(id)).ok);
       const opening = !!(loadSettings && currentOnly && verify && shared?.unloaded && !reason);
-      if (waiting || opening || (shared && !shared.unloaded)) {
+      if (waiting || opening || (page.shared && !shared.unloaded)) {
         await verify?.();
         const current = await controls.subscribe(id, opening).catch(() => null);
         if (opening && current) {
           await verify();
           const resumed = await sharedState(id, latest).catch(() => null);
-          if (!resumed || resumed.unloaded || sending.has(id)) {
+          if (!resumed || resumed.queued || resumed.unloaded || sending.has(id)) {
             delete page.shared;
             page.writable = false;
-            page.reason = '会话状态已变化，请刷新后重试。';
+            page.reason = resumed?.queued ? queueBlocked : '会话状态已变化，请刷新后重试。';
           }
         }
         if (current && page.shared) {

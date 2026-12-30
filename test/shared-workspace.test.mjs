@@ -35,6 +35,18 @@ async function fixture(t, platform) {
   return { gateway, shared, account, id, turnId, itemId, call, request, records, generation };
 }
 
+test('shared detail shows queued input without blocking active turn controls', async t => {
+  const { gateway, call, id, turnId } = await fixture(t);
+  const queueNotice = '已有消息排队';
+  gateway.history = async () => ({
+    turns: [{ id: turnId, items: [] }], shared: { turnId, active: true, queueNotice }, writable: true, reason: ''
+  });
+  const detail = await call('/threads/' + id);
+  assert.equal(detail.activeId, turnId);
+  assert.equal(detail.queueNotice, queueNotice);
+  assert.equal(detail.blocked, '');
+});
+
 test('Windows submissions keep only uncertain delivery pending and never resend a client ID', async t => {
   const { gateway, call, request, records, id, turnId, itemId } = await fixture(t, 'win32');
   await call('/threads/' + id + '/read', { turnId, itemId });

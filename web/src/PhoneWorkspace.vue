@@ -108,6 +108,7 @@ type Detail = {
   nextCursor?:string
   activityRevision?: number
   activeId: string | null
+  queueNotice?: string
   unreadReply?: UnreadReply
   requests: PhoneRequest[]
   blocked?: string
@@ -441,7 +442,7 @@ const modelAllowed = computed(() => shared
   : settingsAllowed.value)
 const composerHint = computed(() => desktop.value
   ? (desktop.value.canSend && !activeId.value ? '给桌面 Codex 发文字消息…' : '暂时无法发送，可先写草稿…')
-  : activeId.value ? '追加给当前轮次…' : '给 Codex 发消息…')
+  : shared && blocked.value ? '暂时无法发送，可先写草稿…' : activeId.value ? '追加给当前轮次…' : '给 Codex 发消息…')
 const sendLabel = computed(() => desktop.value ? '发送文字到桌面' : activeId.value ? '追加给当前轮次' : '发送消息')
 const syncLabel = computed(() => {
   if (shared && props.busy) return '正在重新连接'
@@ -2161,6 +2162,7 @@ onBeforeUnmount(() => {
               <span v-else>请核对当前请求后再处理。</span>
               <button type="button" class="phone-secondary" :disabled="busy || checking || !!action" @click="checkRequests">核对请求</button>
             </div>
+            <div v-if="shared && detail?.queueNotice && !syncError && !blocked" class="phone-note" role="status">{{ detail.queueNotice }}</div>
             <div v-if="syncError || blockedNotice || (uncertain && !pending) || actionError || modelsError || desktopTooLong" class="phone-notice" role="status">
               <p v-if="syncError">{{ syncError }} 草稿已保留。</p>
               <p v-if="blockedNotice">{{ blockedNotice }}</p>
@@ -2196,7 +2198,7 @@ onBeforeUnmount(() => {
                 <textarea :value="draft" :placeholder="composerHint" aria-label="会话草稿" rows="2"
                   v-on="sendKeys" @input="rememberDraft(($event.target as HTMLTextAreaElement).value)"></textarea>
               </OwnerAttachments>
-              <small v-if="shared && detail && !detail.settings?.version && !activeId" class="phone-note">暂未获取会话设置，可继续编辑草稿。请刷新会话后再调整设置。</small>
+              <small v-if="shared && detail && !detail.settings?.version && !activeId && !blocked" class="phone-note">暂未获取会话设置，可继续编辑草稿。请刷新会话后再调整设置。</small>
               <small v-if="action==='settings'" class="phone-note" role="status">正在同步设置…</small>
               <small v-else-if="nextSettings" class="phone-note" role="status">
                 <span v-if="nextSettings.changes.access">{{ accessLabel(nextSettings.changes.access) }} · </span>

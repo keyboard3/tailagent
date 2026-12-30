@@ -86,7 +86,7 @@ export type HistoryPage = {
   contextUsage?: { used: number; size: number }
   turns: Turn[]
   nextCursor: string | null
-  shared?: { active: boolean; turnId: string; access?:string }
+  shared?: { active: boolean; turnId: string; access?:string; queueNotice?: string }
   approvals?: { turnId:string; keys:string[] }
   writable: boolean
   reason: string

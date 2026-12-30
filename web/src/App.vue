@@ -2193,7 +2193,7 @@ onBeforeUnmount(() => {
             <SharedRequests v-if="approvals && connection==='live'" :key="selected.id+approvals.turnId"
               :thread="selected.id" :turn="approvals.turnId" :keys="approvals.keys" :request="json" @refresh="refreshHistory()" />
             <div v-if="sharedTurn" class="composer-notice" role="status">
-              <Monitor :size="14" /> 与桌面共享{{ sharedTurn.active ? ' · 可追加指令' : '' }}
+              <Monitor :size="14" /> {{ sharedTurn.queueNotice || (sharedTurn.active && writeAccess ? '与桌面共享 · 可追加指令' : '与桌面共享') }}
               <button v-if="sharedTurn.active" type="button" class="text-button"
                 :disabled="stoppingShared || connection !== 'live'" @click="interruptShared">
                 {{ stoppingShared ? '正在停止…' : '停止当前轮次' }}
@@ -2242,7 +2242,7 @@ onBeforeUnmount(() => {
                 <AttachmentPicker :key="selected.id" v-model:open="attachmentMenuOpen" :thread-id="selected.id"
                   :disabled="preparing || attachments.length >= attachmentLimit" @files="addAttachments" />
                 <textarea ref="textarea" rows="1" :value="draft" aria-label="消息草稿"
-                  :placeholder="sharedTurn?.active ? '追加指令…' : writeAccess ? '给 Codex 发消息…' : '在此保留草稿…'"
+                  :placeholder="!writeAccess ? '在此保留草稿…' : sharedTurn?.active ? '追加指令…' : '给 Codex 发消息…'"
                   @input="editDraft(($event.target as HTMLTextAreaElement).value)" v-on="sendKeys" @paste="onComposerPaste"></textarea>
                 <ResumeButton v-if="showResume" class="send-button" :busy="resuming"
                   :disabled="resuming || stoppingShared || !readiness.allowed" @click="resumeInterrupted" />
