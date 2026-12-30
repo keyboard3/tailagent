@@ -18,6 +18,9 @@ const combined=computed(()=>devices?.autoShared.value&&(devices.all.value||devic
 const emit=defineEmits<{'agent-started':[]}>()
 import OwnerAttachments from './OwnerAttachments.vue'
 import PlatformSentDiff from './PlatformSentDiff.vue'
+import PictureGallery from './PictureGallery.vue'
+import PictureTile from './PictureTile.vue'
+import './pictureGrid.css'
 import { useSentDiffs } from './useSentDiffs'
 import { useOwnerAttachments } from './useOwnerAttachments'
 import { composerKeys } from './composer'
@@ -854,6 +857,11 @@ onBeforeUnmount(()=>{
               <MessageBody v-else :text="m.text" :compact="m.role==='user' && name!=='hermes'" :class="{'phone-user-bubble':m.role==='user'}"
                 :actions="suggestion?.message===m?suggestion.actions:undefined" @agree="agree(m,$event)" />
               <PlatformSentDiff v-for="(file,i) in sentDiffs.lookup(current.id,m.index,m.text)" :key="i" :file="file" />
+              <PictureGallery v-if="sentDiffs.images(current.id,m.index,m.text)?.length">
+                <div class="chat-pictures picture-grid">
+                  <PictureTile v-for="(file,i) in sentDiffs.images(current.id,m.index,m.text)" :key="i" :image="file" :name="file.name"/>
+                </div>
+              </PictureGallery>
               <AnswerActions v-if="m.role==='answer' && m.text" :text="m.text" />
             </article>
             <article v-if="sending" class="phone-message phone-message--user" aria-label="你">

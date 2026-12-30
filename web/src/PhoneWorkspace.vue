@@ -43,6 +43,7 @@ import CopyConversation from './CopyConversation.vue'
 import { useImmersiveConversation } from './immersive'
 import { mergeLive, usePhoneLive } from './phoneLive'
 import ChatImages from './ChatImages.vue'
+import PictureGallery from './PictureGallery.vue'
 import SentPicture from './SentPicture.vue'
 import SentDiff from './SentDiff.vue'
 import MessageBody from './MessageBody.vue'
@@ -1943,6 +1944,7 @@ onBeforeUnmount(() => {
             <section v-for="{ turn, visibleItems, result, hasProcess, collapsed, compactTools, footerAnswer, finished } in transcriptRows" :key="turn.id" class="phone-turn">
               <ChangePreview v-if="!collapsed && turn.id !== pendingReviewId && editsAt(turn,null)" :edits="editsAt(turn,null)!" />
               <template v-for="item in visibleItems" :key="item.id">
+              <PictureGallery>
               <article v-if="!shared || item.text || !item.questions?.length || item.questions.some(q => !replies.get(q.key)?.has(q.title)) || item.images?.length || item.files?.length || item.missingImages" class="phone-message" :data-message="item.id"
                 :data-unread-reply="unreadTarget?.turnId === turn.id && unreadTarget?.itemId === item.id ? '' : undefined"
                 :class="['phone-message--' + item.kind, { 'phone-streaming': activeMessage?.id === item.id }]">
@@ -1994,6 +1996,7 @@ onBeforeUnmount(() => {
                   </template>
                 </ul>
               </article>
+              </PictureGallery>
               <ChangePreview v-if="!collapsed && turn.id !== pendingReviewId && editsAt(turn,item.id)" :edits="editsAt(turn,item.id)!" />
               </template>
               <SharedSteps v-if="shared && turn.steps?.length" :steps="turn.steps" :active="turn.id === activeId" />
