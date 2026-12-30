@@ -13,7 +13,7 @@ import DeviceList from "./DeviceList.vue"
 import { deviceKey } from "./devices"
 import { computed, provide, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
-  Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, History, LoaderCircle, Menu,
+  Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, LoaderCircle, Menu,
   Ellipsis, MessageSquare, Monitor, RefreshCw, Settings2, Square, X,
 } from 'lucide-vue-next'
 import { suggestionFor } from './suggestion'
@@ -523,10 +523,6 @@ const statusLabels: Record<string, string> = {
 
 function readableError(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback
-}
-function threadTitle(id: string) {
-  const thread = threads.value.find(item => item.id === id)
-  return thread ? titleOf(thread) : '上次会话'
 }
 function localDate(timestamp: number) {
   const date = new Date(timestamp > 1e12 ? timestamp : timestamp * 1000)
@@ -1826,11 +1822,6 @@ onBeforeUnmount(() => {
             :aria-label="(selected.pinned ? '取消置顶当前会话：' : '置顶当前会话：') + titleOf(selected)"
             :waiting="pinning === selectedId" @toggle="togglePin" />
         </CurrentThread>
-        <button v-if="!combinedList && previousId && previousId !== selectedId" class="phone-previous" type="button"
-          :title="threadTitle(previousId)" :disabled="!!action || checking" @click="selectOpened(previousId)">
-          <History :size="17" aria-hidden="true" />
-          <span>回到上次会话<small>{{ threadTitle(previousId) }}</small></span>
-        </button>
       </div>
       <CombinedThreads v-if="combinedList" :selected="selectedId" :scope="scope" :disabled="busy || !!action || checking"
         :list-error="listError" :loading-more="loadingListPage"

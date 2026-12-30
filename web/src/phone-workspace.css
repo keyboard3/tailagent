@@ -33,7 +33,7 @@
   background: var(--base);
 }
 
-.phone-thread-copy > *, .phone-previous small {
+.phone-thread-copy > * {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -60,7 +60,7 @@
 
 .phone-icon { width: 44px; flex: none; padding: 0; color: var(--phone-muted); }
 .phone-release:hover:not(:disabled), .phone-secondary:hover:not(:disabled), .phone-icon:hover:not(:disabled),
-.phone-thread:hover:not(:disabled), .phone-previous:hover:not(:disabled) { background: var(--control-hover); }
+.phone-thread:hover:not(:disabled) { background: var(--control-hover); }
 .phone-workspace button:disabled { opacity: .52; }
 .phone-workspace:is(.phone-submitting, :has(.new-sending)) button:disabled:not(.phone-send) { opacity: 1; }
 .phone-workspace.phone-submitting .picker-trigger:disabled { color: var(--ink); }
@@ -95,7 +95,7 @@
 .phone-search input { width: 100%; min-width: 0; padding: 0; border: 0; color: var(--ink); background: none; font-size: 16px; }
 .phone-search input:focus-visible { outline: none; }
 .phone-search input::placeholder, .phone-composer textarea::placeholder, .phone-answer textarea::placeholder { color: var(--subtle); }
-.phone-previous, .phone-thread {
+.phone-thread {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -108,15 +108,8 @@
   outline-offset: -2px;
   background: none;
 }
-.phone-previous {
-  margin-top: 9px;
-  border-color: var(--line);
-  color: var(--green);
-  background: var(--raised);
-  font-size: 13px;
-}
-.phone-previous > span, .phone-thread-copy { display: grid; min-width: 0; gap: 3px; }
-.phone-previous small, .phone-thread small, .phone-thread time { color: var(--phone-muted); font-size: 11px; }
+.phone-thread-copy { display: grid; min-width: 0; gap: 3px; }
+.phone-thread small, .phone-thread time { color: var(--phone-muted); font-size: 11px; }
 .phone-thread-list { padding: 0 8px max(10px, env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; }
 .phone-thread { color: var(--phone-muted); }
 .phone-running, .phone-unread { flex: none; color: var(--green); }
@@ -484,7 +477,7 @@
 .phone-switches { container-type: inline-size; position: relative; display: flex; gap: 8px; margin: 4px 0 5px; }
 .phone-switches + .phone-new-action { margin: 0; padding-inline: 9px; min-height: 48px; }
 .phone-navigation-top:has(.phone-switches) { border-bottom: 1px solid var(--line); margin-inline: 12px; padding-inline: 0; }
-.phone-navigation-top:has(.phone-switches):not(:has(.phone-previous)) { padding-bottom: 3px; }
+.phone-navigation-top:has(.phone-switches) { padding-bottom: 3px; }
 
 @container (max-width: 245px) {
   .phone-switches .device-list .device-trigger,
