@@ -70,8 +70,7 @@ function subscriptionFrom(value) {
   return { endpoint, expirationTime: expirationTime ?? null, keys: { p256dh: keys.p256dh, auth: keys.auth } };
 }
 
-function notificationDetails(device, threadId, title, text) {
-  if (!device.details) return {};
+function notificationDetails(threadId, title, text) {
   const clip = (value, limit) => {
     if (typeof value !== 'string') return '';
     const chars = Array.from(value.slice(0, 512).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\s]+/gu, ' ').trim());
@@ -198,7 +197,7 @@ function restoreDevices(saved) {
         ![ownerSeen, desktopSeen, taskSeen].every(rows => Array.isArray(rows) && rows.length <= recentLimit &&
           rows.every(key => typeof key === 'string' && key.length <= 64))) throw new Error(storageError);
     devices.set(subscription.endpoint, { subscription, subscribedAt: device.subscribedAt, recent,
-      ownerScope, desktopScope, ownerSeen, desktopSeen, taskSeen, details: device.details === true });
+      ownerScope, desktopScope, ownerSeen, desktopSeen, taskSeen });
   }
   return devices;
 }
@@ -306,8 +305,7 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
     const scope = channel[field];
     if (!(scope === 'mac' && !web && !gateway.forScope) && !scopePattern.test(scope)) throw failure(403, invalidInput);
     const now = Date.now();
-    if (!objectWith(body, ['action', 'subscription', 'seen', 'details']) ||
-        (body.details !== undefined && (body.action !== 'sync' || typeof body.details !== 'boolean')) ||
+    if (!objectWith(body, ['action', 'subscription', 'seen']) ||
         !['subscribe', 'sync', 'unsubscribe', 'test'].includes(body.action)) throw failure(400, invalidInput);
     const { action, seen = [] } = body;
     const subscription = subscriptionFrom(body.subscription);
@@ -375,16 +373,11 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
       }
       const recent = new Map(device.recent);
       let changed = binding;
-      if (binding) device.details = false;
-      if (body.details !== undefined && device.details !== body.details) {
-        device.details = body.details;
-        changed = true;
-      }
       if (!web) for (const reply of received) if (reply.at >= now - day && remember(recent, reply)) changed = true;
       const size = recent.size;
       trimRecent(recent, now);
       if (changed || recent.size !== size) await commit(endpoint, { ...device, recent });
-      return { subscribed: true, ...(device.details ? { details: true } : {}) };
+      return { subscribed: true };
     });
   }
 
@@ -432,7 +425,7 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
         const eventId = retry?.eventId ?? randomUUID();
         const payload = JSON.stringify({
           kind: value.kind, ...(tasks ? { threadId: value.threadId } : { eventId }),
-          ...notificationDetails(device, value.threadId, value.title, value.text)
+          ...notificationDetails(value.threadId, value.title, value.text)
         });
         const result = requestPush(send, subscription, payload, { ...options, urgency: 'high' });
         return { result, eventId, attempts: retry?.attempts ?? 0 };
@@ -474,7 +467,7 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
         const unread = new Set([...device.recent.values()]
           .filter(previous => previous.unread && previous.at >= now - day).map(previous => previous.threadId));
         for (const candidate of latest.values()) if (shouldSend(device, candidate)) unread.add(candidate.threadId);
-        const payload = JSON.stringify({ ...reply, count: unread.size, ...notificationDetails(device, reply.threadId, preview.title, preview.text) });
+        const payload = JSON.stringify({ ...reply, count: unread.size, ...notificationDetails(reply.threadId, preview.title, preview.text) });
         const result = requestPush(send, subscription, payload, options);
         return { result, attempts };
       });
@@ -525,7 +518,7 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
       }
       if (owner?.mode === 'phone') {
         if (!subscribed.some(device => device.ownerScope)) return;
-        const snapshot = await owner.pushRequests(subscribed.some(d => d.ownerScope && d.details));
+        const snapshot = await owner.pushRequests(true);
         if (!snapshot || !scopePattern.test(snapshot.scope)) return;
         const waiting = new Map();
         for (const request of snapshot.requests) {
@@ -553,7 +546,7 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
 
   async function pollTasks(api, targets, scope, session) {
     if (!api.taskNotifications) return;
-    const page = await api.taskNotifications(targets.some(d => d.details));
+    const page = await api.taskNotifications(true);
     if (!session && scope !== 'mac' && page.scope !== scope) return;
     const now = Date.now();
     await Promise.allSettled(targets.map(device => {
@@ -586,7 +579,7 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
   }
 
   async function pollReplies(api, targets, scope, session) {
-    const page = await api.replies(targets.some(d => d.details));
+    const page = await api.replies(true);
     if (!session && scope !== 'mac' && page.scope !== scope) return;
     const now = Date.now();
     const latest = new Map();

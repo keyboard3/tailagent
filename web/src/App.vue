@@ -41,6 +41,7 @@ import {
   type HistoryPage, type ListPage, type Thread, type ThreadSettings, type Turn, type SettingsChange,
 } from './thread'
 import { pushThreadId, usePush } from './usePush'
+import PushSettings from './PushSettings.vue'
 import { useReplies, type Reply } from './useReplies'
 import { currentBuild, takeResume, useUpdates, type Resume, type Bookmark } from './updates'
 import UpdateNotice from './UpdateNotice.vue'
@@ -481,11 +482,7 @@ async function openNotificationReply() {
 }
 
 watch([notificationReply, feedRevision], openNotificationReply, { flush: 'post' })
-const {
-  busy: pushBusy, message: pushMessage, preparation: pushPreparation,
-  showEnable: showPushEnable, showDisable: showPushDisable, enable: enablePush, disable: disablePush,
-  showTest: showPushTest, testing: pushTesting, sendTest: sendPushTest, details: pushDetails, toggleDetails,
-} = usePush({
+const pushSettings = usePush({
   settingsOpen,
   headers: scope ? { 'X-Mobile-Scope': scope } : undefined,
   host: scope ? 'Windows' : 'Mac',
@@ -2039,23 +2036,7 @@ onBeforeUnmount(() => {
               <option value="light">浅色</option>
             </select>
           </label>
-          <div class="push-settings">
-            <p id="push-status" role="status">{{ pushMessage }}</p>
-            <label v-if="showPushTest">
-              <input type="checkbox" :checked="pushDetails" :disabled="pushBusy || pushTesting"
-                @click.prevent="toggleDetails"> 在此设备锁屏显示会话名、回复摘要和待办详情
-            </label>
-            <div class="push-actions">
-              <button v-if="showPushEnable" class="text-button push-enable" type="button" aria-describedby="push-status"
-                :disabled="pushBusy || pushPreparation === 'loading'" @click="enablePush">
-                {{ pushPreparation === 'failed' ? '重试准备通知' : '开启系统通知' }}
-              </button>
-              <button v-if="showPushTest" class="text-button push-test" type="button" aria-describedby="push-status"
-                :disabled="pushBusy || pushTesting" @click="sendPushTest">发送测试通知</button>
-              <button v-if="showPushDisable" class="text-button push-disable" type="button" aria-describedby="push-status"
-                :disabled="pushBusy || pushTesting" @click="disablePush">关闭系统通知</button>
-            </div>
-          </div>
+          <PushSettings :controller="pushSettings" />
           <button class="text-button" type="button" @click="clearDrafts"><Trash2 :size="16" /> {{ scope ? '清除当前账号的全部草稿' : '清除此设备的全部草稿' }}</button>
           <button v-if="scope" class="text-button" type="button" :disabled="cacheCleared" @click="clearPreviews"><Trash2 :size="16" /> {{ cacheCleared ? '会话缓存已清除，本页暂停缓存' : '清除会话缓存' }}</button>
         </div>

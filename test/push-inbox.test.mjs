@@ -72,7 +72,8 @@ test('Web requests are scoped, opaque, deduplicated per request across restart a
   await state.cycles()
   assert.deepEqual(state.sent.map(s => s.payload.kind), state.requests.map(r => r.kind))
   for (const { payload } of state.sent) {
-    assert.deepEqual(Object.keys(payload).sort(), ['eventId','kind'])
+    assert.deepEqual(Object.keys(payload).sort(), ['details','eventId','kind'])
+    assert.deepEqual(payload.details, { title: 'private', text: '' })
     assert.match(payload.eventId, /^[a-f0-9-]{36}$/)
     assert.ok(state.requests.every(r => r.key !== payload.eventId))
   }

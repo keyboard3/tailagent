@@ -125,9 +125,7 @@ svg { flex-shrink: 0; }
 .sidebar-options { padding-bottom: 8px; }
 .theme-choice { display: flex; gap: 8px; align-items: center; padding: 4px 9px 10px; font-size: 13px; }
 .theme-choice select { min-height: 34px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 8px; color: inherit; background: var(--control); }
-.push-settings { margin-bottom: 6px; }
-.push-settings p { margin: 0; padding: 0 9px; color: var(--muted); font-size: 12px; line-height: 1.5; }
-.push-actions { display: flex; flex-wrap: wrap; }
+.sidebar-options .push-settings { padding: 0 9px; margin-bottom: 6px; }
 .sidebar-menu { width: 100%; justify-content: flex-start; }
 .sidebar-menu svg:last-child { margin-left: auto; }
 .conversation { grid-template-columns: minmax(0, 1fr); background: var(--base); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; min-width: 0; }

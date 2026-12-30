@@ -170,23 +170,15 @@ export function usePush(options: {
     }))
   })
   const seen = computed(() => snapshot.value.slice(0, 24))
-  const settingMessage = computed(() => {
-    if (!supported) return '当前环境不支持系统通知。iPhone 或 iPad 可从主屏幕上的应用图标打开后再试。'
+  const message = computed(() => {
+    if (!supported) return '当前环境不支持通知，请从主屏幕打开应用。'
     if (error.value) return error.value
-    if (busy.value) return closing.value ? '正在关闭系统通知…' : '正在开启系统通知…'
-    if (status.value === 'checking') return '正在检查此设备的通知订阅…'
-    if (status.value === 'on') return replyFeed
-      ? '系统通知已开启。支持数字角标的设备会显示未读会话数。部分 Android 设备只显示通知点。'
-      : '此设备已开启待办通知。'
     if (status.value === 'repair') return '此设备的通知订阅需要重新开启。'
-    if (preparation.value === 'loading') return '正在准备系统通知…'
-    return '系统通知已关闭。'
+    return testMessage.value
   })
   const showEnable = computed(() => supported && !closing.value && (status.value === 'off' || status.value === 'repair'))
   const showDisable = computed(() => supported && (closing.value || (enabled.value && !busy.value)))
   const showTest = computed(() => supported && enabled.value && status.value === 'on')
-  const message = computed(() => showTest.value && testMessage.value
-    ? `${settingMessage.value} ${testMessage.value}` : settingMessage.value)
 
   function saveSetting(value?: 'on' | 'closing') {
     enabled.value = value === 'on'
@@ -196,30 +188,11 @@ export function usePush(options: {
     } catch { /* Use the setting in memory for this page. */ }
   }
 
-  const details = ref(false)
-  async function toggleDetails() {
-    if (!subscription || !showTest.value || busy.value || testing.value) return
-    const target = subscription
-    const next = !details.value
-    testing.value = true
-    try {
-      await syncing
-      const result = await post('sync', target, undefined, next)
-      if (!result.subscribed || (result.details === true) !== next) throw new Error()
-      details.value = next
-      testMessage.value = next ? '此设备的锁屏将显示通知详情。' : '此设备已关闭通知详情。'
-    } catch {
-      testMessage.value = '无法确认通知详情设置，请刷新后核对。'
-    } finally {
-      testing.value = false
-    }
-  }
-
-  function post<T = { subscribed: boolean; details?: boolean }>(action: Action, current: PushSubscription, rows?: typeof seen.value, details?: boolean) {
+  function post<T = { subscribed: boolean }>(action: Action, current: PushSubscription, rows?: typeof seen.value) {
     return pushRequest<T>({
       method: 'POST',
       headers: { ...options.headers, 'Content-Type': 'application/json', 'X-Mobile-Request': '1' },
-      body: JSON.stringify({ action, subscription: current.toJSON(), seen: rows, details }),
+      body: JSON.stringify({ action, subscription: current.toJSON(), seen: rows }),
     })
   }
 
@@ -313,7 +286,6 @@ export function usePush(options: {
       await syncing
       const rows = replyFeed && (replyFeed.feedRevision.value ? seen.value : [])
       const result = await post('subscribe', subscription, rows)
-      details.value = result.details === true
       if (!result.subscribed) throw new PushRequestError(400, 'expired')
       if (replyFeed && !replyFeed.feedRevision.value) void replyFeed.pollReplies()
       lastSync = JSON.stringify(rows)
@@ -381,7 +353,6 @@ export function usePush(options: {
       const key = JSON.stringify(rows)
       if (status.value === 'on' && key === lastSync) return
       const result = await post('sync', subscription, rows)
-      if (!testing.value) details.value = result.details === true
       if (!enabled.value) return
       status.value = result.subscribed ? 'on' : 'repair'
       if (result.subscribed) lastSync = key
@@ -490,7 +461,7 @@ export function usePush(options: {
   }
 
   watch(settingsOpen, open => {
-    if (!open) return
+    if (!open) { testMessage.value = ''; return }
     checkCurrentMode()
     void prepare()
   })
@@ -514,5 +485,5 @@ export function usePush(options: {
     document.removeEventListener('visibilitychange', checkCurrentMode)
   })
 
-  return { busy, message, preparation, showEnable, showDisable, showTest, testing, enable, disable, sendTest, details, toggleDetails }
+  return { busy, message, preparation, showEnable, showDisable, showTest, testing, enable, disable, sendTest }
 }

@@ -96,26 +96,22 @@ test('test push requires a bound subscription and reports provider outcomes', as
   await assert.rejects(send(), {pushReason:'unbound'});
 });
 
-test('reply previews are opt-in per device and never saved in recent state', async t => {
+test('new and restored subscriptions receive previews without saving reply text', async t => {
   const { start, state, sent, persisted } = await fixture(t);
   const service = await start();
-  const a = subscription('detail'), b = subscription('private');
-  for (const device of [a,b]) await service.handle({action:'subscribe',subscription:device});
-  await service.handle({action:'sync',subscription:a,details:true});
+  await service.handle({action:'subscribe',subscription:subscription('existing')});
+  service.close();
+  const restored = await start();
+  await restored.handle({action:'subscribe',subscription:subscription('new')});
   state.now += 1000;
   state.replies = [{ ...reply(1,state.now), preview:'第一行\n第二行' }];
   await until(() => sent.length === 2);
-  assert.deepEqual(sent.find(x=>x.endpoint===a.endpoint).payload.details,{title:'PRIVATE_TITLE',text:'第一行 第二行'});
-  assert.equal(sent.find(x=>x.endpoint===b.endpoint).payload.details,undefined);
-  await service.handle({action:'sync',subscription:a,details:false});
+  for (const { payload } of sent) assert.deepEqual(payload.details,{title:'PRIVATE_TITLE',text:'第一行 第二行'});
+  await until(async () => (await persisted()).devices.every(d => d.recent.length === 1));
   assert.doesNotMatch(JSON.stringify(await persisted()), /PRIVATE_TITLE|第一行/);
-  state.now += 1000;
-  state.replies = [{ ...reply(2,state.now), preview:'隐藏' }];
-  await until(() => sent.length === 4);
-  assert.ok(sent.slice(2).every(x=>!x.payload.details));
 });
 
-test('task notices are private, deduplicated by slot and separate from replies', async t => {
+test('task notices omit turn identifiers and are deduplicated by slot and separate from replies', async t => {
   const { start, state, gateway, sent, persisted } = await fixture(t);
   const threadId = '12345678-aaaa-bbbb-cccc-123456789012';
   const events = [];
@@ -127,7 +123,7 @@ test('task notices are private, deduplicated by slot and separate from replies',
   for (const [slot,kind] of ['longRunning','longRunning','interrupted','failed'].entries()) {
     events.push({threadId,turnId:'private',kind,at:state.now,slot});
     await until(async () => (await persisted()).devices[0].taskSeen?.length === slot+1);
-    assert.deepEqual(sent[slot].payload,{kind,threadId});
+    assert.deepEqual(sent[slot].payload,{kind,threadId,details:{title:"会话 789012",text:""}});
   }
   assert.equal(sent.length,4);
   assert.deepEqual((await persisted()).devices[0].recent,[]);
@@ -213,7 +209,7 @@ test('delivers post-subscription replies per device and includes foreground unre
   assert.equal(sent.length, 4);
   const phone = sent.filter(event => event.endpoint === foreground.endpoint);
   assert.equal(phone.length, 1);
-  assert.deepEqual(phone[0].payload, { threadId: '2', turnId: 'turn-2', itemId: 'item-2', at: state.now, count: 2 });
+  assert.deepEqual(phone[0].payload, { threadId: '2', turnId: 'turn-2', itemId: 'item-2', at: state.now, count: 2, details: { title: 'PRIVATE_TITLE', text: '' } });
   assert.equal(phone[0].options.TTL, 120);
   assert.equal(phone[0].options.timeout, 5000);
   assert.equal(phone[0].options.vapidDetails.subject, subject);
