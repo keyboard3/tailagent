@@ -11,7 +11,7 @@ import {createOwnerClient} from './owner-client.mjs'
 import {createDeepSeekArchive,createDeepSeekHistory} from './deepseek-history.mjs'
 
 import {createProjectFolders} from './project-folders.mjs'
-import {acpInfo,capabilities} from './platform-capabilities.mjs'
+import {updateAcpInfo,capabilities} from './platform-capabilities.mjs'
 
 const names=['hermes','deepseek']
 const fail=(message,statusCode=409)=>{throw Object.assign(new Error(message),{publicMessage:message,statusCode})}
@@ -44,6 +44,10 @@ function enrich(row,metadata){
   if(Number.isFinite(metadata?.updatedAt))row.updatedAt=metadata.updatedAt
 }
 const snapshot=s=>({...summary(s),info:s.info,messages:s.messages,revision:s.revision,notice:s.notice,
+  ...(s.modelConfig&&{modelOptions:[...s.modelConfig.choices.values()],
+    modelValue:s.modelConfig.choices.has(s.modelConfig.value)?s.modelConfig.value:undefined}),
+  ...(s.effortConfig&&{effortOptions:[...s.effortConfig.choices.values()].map(({value,label})=>({value,label})),
+    effortValue:s.effortConfig.choices.has(s.effortConfig.value)?s.effortConfig.value:undefined}),
   phase:s.run?s.phase:'',tools:s.tools.size,activity:[...s.tools.values()].slice(-12),
   partial:s.partial,stop:s.stop,runId:s.cancelling?undefined:s.runId})
 function append(s,role,text){
@@ -134,7 +138,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
           return
         }
         if(s&&['config_option_update','usage_update'].includes(data.update?.sessionUpdate)){
-          s.info=acpInfo(data.update,s.info)
+          updateAcpInfo(s,data.update)
           s.revision++
         }else if(s&&(s.run||s.replaying))update(s,data.update)
       },
@@ -349,6 +353,11 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     if(s)s.version=(s.version??0)+1
     if(!row?.channel&&!s&&!['new','open'].includes(what))fail('请重新打开会话。')
     if(!row?.channel&&!s&&p.sessions.size>=20)fail('已打开 20 条会话，请在 Web 任务结束后断开再连接。')
+    const selecting=what==='model'||what==='effort'
+    if(selecting){
+      if(s.run||s.unknown||s.revision!==data.revision)fail('请刷新核对会话状态。')
+      if(!s[what+'Options']?.some(option=>option.value===data.value))fail('当前选项不可用，请刷新会话。',400)
+    }
     if(what==='older'){
       if(!valid(data.cursor))fail('请重新打开会话再加载历史。',400)
       const page=await p.client.request('older',{sid:row.sessionId,cursor:data.cursor})
@@ -374,8 +383,10 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     try{
       result=await p.client.request(what,{...(cwd?{cwd}:{}),sid:row?.sessionId,revision:s?.refresh&&what==='read'?undefined:data?.revision??Number(version),text:input?.text,
         ...(input?.images?.length?{images:input.images}:{}),
+        ...(selecting&&{value:data.value,confirm:data.confirm===true}),
         expected:what==='cancel'?s.admission:undefined})
     }catch(e){
+      if(selecting)s.refresh=true
       if(what==='send'&&e?.dispatched===false){
         await input.discard?.()
         fail('Hermes 连接未就绪，未发送。')
@@ -390,6 +401,12 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     if(input&&(result.conflict||result.refusal))await input.discard?.()
     if(what==='cancel'&&(result.conflict||result.refusal))s.cancelling=false
     if(result.conflict)fail('Hermes 状态已变化，请刷新后再操作。')
+    if(selecting&&valid(result.confirmationRequired))return {confirmationRequired:result.confirmationRequired}
+    if(selecting&&result.refusal){
+      if(result.refusal==='provider_reauth_required')fail('请在 Hermes 重新登录该供应商后再切换。')
+      if(result.refusal==='model_resolution_failed')fail('Hermes 无法使用该模型，请检查供应商登录和模型配置，或选择其他模型。')
+      fail('Hermes 未接受设置变更，请刷新会话核对。')
+    }
     if(result.refusal){
       const reason={
         invalid_params:'Hermes 拒绝了消息格式，未发送。',
@@ -425,6 +442,8 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     }
     if(what==='cancel'&&cancelAccepted===true)s.cancelling='accepted'
     if(what==='open'&&s.cancelling==='unknown'&&admission===s.admission&&owned&&view.running)s.cancelling=false
+    s.modelOptions=view.modelOptions
+    s.effortOptions=view.effortOptions
     trackAdmission(p,s,result,what==='send')
     s.refresh=false
     if(s.cancelling)view.phase=s.cancelling==='unknown'?'停止结果待核对':'正在停止'
@@ -448,6 +467,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     // Retain only a change detector. Subsequent reads revalidate the file.
     p.previews.set(row.id,{revision,signature})
     return {...summary(row),messages:history.messages,revision,tools:0,phase:'',notice:'',
+      ...(p.canResume&&{canLoadSettings:true}),
       partial:history.partial||!history.messages.length}
   }
   async function open(p,row,prior,cwd=p.cwd){
@@ -472,8 +492,8 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       if(!row||p.sessions.has(row.sessionId))fail('未能确认新会话，请刷新列表核对。')
       p.rows.set(row.id,row)
       row.created=true
-      row.info=acpInfo(result)
-      for(const event of opening)if(event.id===row.sessionId)row.info=acpInfo(event.update,row.info)
+      updateAcpInfo(row,result)
+      for(const event of opening)if(event.id===row.sessionId)updateAcpInfo(row,event.update)
     }
     const s={...row,revision:prior?.revision??1,messages:[],tools:new Map(),length:0,
       partial:!row.created&&!p.replay,notice:'',replaying:!row.created}
@@ -481,8 +501,9 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     try{
       if(!row.created){
         if(!p.replay&&!p.canResume)fail('此版本无法恢复已有会话。')
+        const configRevision=s.configRevision
         const response=await p.client.request(p.replay?'session/load':'session/resume',{sessionId:s.sessionId,cwd:s.cwd,mcpServers:[]})
-        s.info=acpInfo(response,s.info)
+        if(s.configRevision===configRevision)updateAcpInfo(s,response)
         if(prior&&!s.messages.length){
           s.messages=prior.messages
           s.length=s.messages.reduce((n,m)=>n+m.text.length,0)
@@ -535,6 +556,36 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         }
         s.run=false;s.runId=undefined;s.revision++
       })
+    return snapshot(s)
+  }
+  async function selectConfig(p,s,data){
+    const field=data.action==='model'?'modelConfig':'effortConfig'
+    const config=s[field]
+    if(!config||!config.choices.has(data.value))fail('当前选项不可用，请刷新会话。',400)
+    if(s.run||s.stop==='unknown'||data.revision!==s.revision)fail('会话状态已变化，请刷新后再操作。')
+    if(data.value===config.value)return snapshot(s)
+    const configRevision=s.configRevision
+    let result
+    try{
+      result=await p.client.request('session/set_config_option',{
+        sessionId:s.sessionId,configId:config.id,value:data.value
+      })
+    }catch(error){
+      if(error?.code==='rpc')fail('平台未接受设置变更，请核对当前选项。')
+      if(error?.dispatched===false)fail('平台连接未就绪，未发送设置变更。',503)
+    }
+    // An update from the active session can arrive before the RPC completes.
+    if(s.configRevision===configRevision){
+      if(!Array.isArray(result?.configOptions)){
+        s.modelConfig=s.effortConfig=undefined
+        s.revision++
+        fail('设置变更结果待核对，请在原平台中查看。',503)
+      }
+      updateAcpInfo(s,result)
+      s.revision++
+    }
+    if(s[field]?.value!==data.value)
+      fail('平台未确认所选设置，请刷新核对。',503)
     return snapshot(s)
   }
   async function request(path,data,principal,recheck,access={}){
@@ -664,7 +715,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         return {}
       }
       if(p.desktop){
-        if(data!==undefined&&(!['new','open','older','send','cancel'].includes(action)||(action==='new')!==!id||version!==undefined))
+        if(data!==undefined&&(!['new','open','older','send','cancel','model','effort'].includes(action)||(action==='new')!==!id||version!==undefined))
           fail('当前操作不可用。',400)
         return await desktopView(p,id,version,data,recheck,cwd)
       }
@@ -673,6 +724,12 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       if(!row)fail('该会话不在当前平台列表中。',404)
       if(p.history&&!p.sessions.has(row.sessionId)){
         const known=p.previews.get(id)
+        if(action==='open'&&data.loadSettings===true){
+          if(!known||!p.canResume||data.revision!==known.revision||row.running)fail('请重新打开会话核对设置。')
+          const current=await preview(p,row)
+          if(!current||current.revision!==data.revision)fail('历史记录已变化，请重新打开会话。')
+          return await open(p,row,current)
+        }
         if(action==='send'&&known){
           checkText(data)
           if(!p.canResume||data.revision!==known.revision)fail('请重新打开会话核对后再发送。')
@@ -689,6 +746,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       const s=p.sessions.get(row.sessionId)
       if(!s||s.id!==id||s.replaying)fail('请重新打开会话。')
       if(!data)return String(s.revision)===version?{unchanged:true}:snapshot(s)
+      if((action==='model'||action==='effort')&&version===undefined)return await selectConfig(p,s,data)
       if(action==='send')return await send(p,s,data,recheck)
       if(action==='cancel'&&s.run&&!s.cancelling&&data.runId===s.runId){
         s.cancelling=true;s.phase='正在停止';s.revision++

@@ -20,6 +20,31 @@ for(const [name,createPlatforms] of Object.entries({main,companion})){
     const call=(path,data,user='owner')=>api.request('/platforms/'+platform+path,data,user)
     return {dir,call}
   }
+  test(name+' loads native model settings on demand without sending a DeepSeek history draft',async t=>{
+    const calls=[]
+    const messages=[{role:'user',text:'previous'}]
+    const {dir,call}=await setup(t,'deepseek',{
+      makeHistory:()=>({metadata:async()=>new Map(),read:async()=>({messages,partial:false})}),
+      request:async method=>{
+        calls.push(method)
+        if(method==='session/list')return {sessions:[{sessionId:'old',cwd:dir}]}
+        assert.equal(method,'session/resume')
+        return {configOptions:[{id:'model',category:'model',type:'select',currentValue:'a',
+          options:[{value:'a',name:'First'},{value:'b',name:'Second'}]}]}
+      }
+    })
+    const {epoch,rows}=await call('',{action:'connect'})
+    const path='/'+rows[0].id
+    const preview=await call(path,{epoch,action:'open'})
+    assert.equal(preview.canLoadSettings,true)
+    const load=revision=>call(path,{epoch,action:'open',loadSettings:true,revision})
+    await assert.rejects(load(preview.revision+1),{statusCode:409})
+    const live=await load(preview.revision)
+    assert.deepEqual(live.messages,messages)
+    assert.equal(live.modelValue,'a')
+    assert.deepEqual(calls,['session/list','session/resume'])
+  })
+
   test(name+' keeps archived running DeepSeek tasks visible and cancellable until settlement',async t=>{
     let finish
     const {dir,call}=await setup(t,'deepseek',{replay:true,

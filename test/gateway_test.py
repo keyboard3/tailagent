@@ -49,6 +49,98 @@ class WorkspaceClient(Client):
         return await super().rpc(name, **kw)
 
 
+class PickerClient(WorkspaceClient):
+    def __init__(self):
+        super().__init__()
+        self.info['reasoning_effort'] = 'low'
+        self.applied = []
+        self.busy = False
+        self.ignore = False
+
+    async def rpc(self, name, **kw):
+        if name in ('session.create', 'session.resume'):
+            return dict(session_id='d', subscription_id='sub', running=self.busy, info=self.info.copy(),
+                        revision=81, execution_generation=5)
+        if name == 'model.options':
+            return dict(providers=[dict(slug='provider-1', api_url='private', models=[
+                'vendor/model:v2', 'vendor/next', 'unavailable', '../invalid'],
+                unavailable_models=['unavailable'], capabilities={
+                    'vendor/model:v2': dict(reasoning=True, reasoning_efforts=['low', 'high']),
+                    'vendor/next': dict(reasoning=False)})])
+        if name == 'session.mutate':
+            self.applied.append(kw.copy())
+            payload = kw['payload']
+            if kw['operation'] == 'model' and not payload.get('confirm'):
+                return dict(status='confirmation_required', confirm='private', confirm_message='private',
+                            warnings=[dict(kind='data_policy')])
+            if not self.ignore:
+                if kw['operation'] == 'model':
+                    self.info.update(model=payload['model'], provider=payload['provider'])
+                else:
+                    self.info.update(reasoning_effort=payload['effort'])
+            return dict(session_id='d', operation=kw['operation'], revision=82)
+        if name == 'session.info':
+            return self.info.copy()
+        return await super().rpc(name, **kw)
+
+
+class TestPicker(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.client = PickerClient()
+        self.gateway = Gateway(self.client)
+        self.view = await self.gateway.handle('new', {})
+        self.params = dict(sid='d', revision=self.view['revision'], value='provider-1/vendor/next')
+
+    async def test_guard_uses_original_request_and_keeps_token_private(self):
+        self.assertEqual(len(self.view['modelOptions']), 2)
+        self.assertEqual(self.view['modelValue'], 'provider-1/vendor/model:v2')
+        self.assertNotIn('private', str(self.view))
+        warning = await self.gateway.handle('model', self.params)
+        self.assertIn('训练', warning['confirmationRequired'])
+        self.assertNotIn('private', str(warning))
+        result = await self.gateway.handle('model', dict(self.params, confirm=True))
+        first, second = self.client.applied
+        self.assertEqual(first['expected_revision'], 81)
+        self.assertEqual(first['expected_generation'], 5)
+        self.assertEqual(first['payload'], dict(provider='provider-1', model='vendor/next'))
+        self.assertEqual(second, dict(first, payload=dict(first['payload'], confirm='private')))
+        self.assertEqual(result['modelValue'], self.params['value'])
+        self.assertEqual(result['effortOptions'], [])
+        self.assertNotIn('private', str(result))
+
+    async def test_reasoning_and_stale_revision(self):
+        self.assertEqual([o['value'] for o in self.view['effortOptions']], ['low', 'high'])
+        params = dict(self.params, value='high')
+        result = await self.gateway.handle('effort', params)
+        self.assertEqual(result['effortValue'], 'high')
+        self.assertEqual(self.client.applied[0]['operation'], 'reasoning')
+        self.assertEqual(self.client.applied[0]['payload'], {'effort': 'high'})
+        self.assertEqual(await self.gateway.handle('model', self.params), {'conflict': True})
+        self.assertEqual(len(self.client.applied), 1)
+
+    async def test_external_switch_invalidates_confirmation_and_refreshes(self):
+        await self.gateway.handle('model', self.params)
+        self.client.info.update(model='vendor/next')
+        self.gateway.views['d'].event(dict(type='session.updated', payload=dict(operation='model')))
+        result = await self.gateway.handle('read', self.params)
+        self.assertEqual(result['modelValue'], self.params['value'])
+        self.assertEqual(result['effortOptions'], [])
+        self.assertEqual(await self.gateway.handle('model', dict(self.params, confirm=True)), {'conflict': True})
+        self.assertEqual(len(self.client.applied), 1)
+
+    async def test_busy_forgery_and_mismatched_readback(self):
+        for method, params in [('model', dict(self.params, confirm=True)),
+                               ('model', dict(self.params, value='provider-1/unavailable')),
+                               ('effort', dict(self.params, value='ultra'))]:
+            self.assertEqual(await self.gateway.handle(method, params), {'conflict': True})
+        self.client.busy = True
+        self.assertEqual(await self.gateway.handle('model', self.params), {'conflict': True})
+        self.assertEqual(self.client.applied, [])
+        self.client.busy = False
+        self.client.ignore = True
+        self.assertEqual(await self.gateway.handle('effort', dict(self.params, value='high')), {'conflict': True})
+
+
 class TestWorkspace(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.client = WorkspaceClient()
