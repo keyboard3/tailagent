@@ -1119,6 +1119,28 @@ test('pins and unpins once per desired state, reads authoritative membership and
   }
 });
 
+test('Windows unpin finds exact account rows despite ignored ID filters and nonterminal pages', async () => {
+  const rows = [id, secondId].map(id => ({ ...seed, id, section: pinnedSection }));
+  const writes = [], reads = [];
+  const gateway = createGateway({ windows: true, sharedGuard: async () => ({ ok: true }), transport: {
+    async request(method, params) {
+      if (method === 'thread/section/move') {
+        writes.push(params);
+        rows.find(row => row.id === params.threadId).section = params.sectionId;
+        return {};
+      }
+      reads.push(params);
+      return params.cursor === 'older' ? page([rows[1]], 'more') : page([rows[0]], 'older');
+    }
+  } });
+  for (const target of [id, secondId]) {
+    assert.deepEqual(await gateway.pin(target, false, async () => {}), { state: 'confirmed', pinned: false });
+  }
+  assert.deepEqual(writes, [id, secondId].map(threadId => ({ threadId, sectionId: null })));
+  assert.equal(reads.filter(p => p.cursor === 'older' && !p.includedThreadIds).length, 3);
+  assert.ok(reads.every(p => p.currentAccountOnly && p.useStateDbOnly && p.archived === false));
+});
+
 test('rejects missing, grouped, loaded, or uncertain pin targets', async t => {
   const { gateway, calls, modes } = await fixture(t);
   for (const [patch, statusCode] of [

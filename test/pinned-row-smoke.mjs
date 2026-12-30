@@ -6,7 +6,7 @@ import { chromium, devices } from 'playwright'
 import { createWebAssets } from '../src/web-assets.mjs'
 
 const browser = await chromium.launch({ channel: 'chrome' })
-const assets = createWebAssets({ dist: resolve('dist'), windows: false })
+const assets = createWebAssets({ dist: resolve(process.env.PIN_TEST_DIST || 'dist'), windows: false })
 const origin = 'https://mac.example.ts.net:10443'
 const errors = []
 async function exercise(touch) {
@@ -17,6 +17,7 @@ async function exercise(touch) {
   const local = { ...row, id: randomUUID(), title: '其他置顶', canPin: false }
   const rows = [row, local]
   const writes = []
+  let stale = false
   const projects = [{key:'a'.repeat(22), name:'示例项目'}]
   const projectCalls = []
   await page.route('**/*', async route => {
@@ -35,14 +36,21 @@ async function exercise(touch) {
     }
     if (req.method() === 'POST') {
       writes.push([path, req.postDataJSON()])
+      stale = writes.length === 1
       row.pinned = req.postDataJSON().pinned
-      return respond({ state: 'confirmed' })
+      return respond({ state: 'confirmed', pinned: row.pinned })
     }
     if (path === '/api/owner/status') return respond({ sharedWorkspace: true, host: 'Mac', mode: 'desktop', trusted: true, generation: 'g'.repeat(43) })
     if (path === '/api/owner/devices') return respond({ autoShared: true, devices: [] })
     if (path === '/api/shared/status') return respond({ available: true })
     if (path === '/api/shared/workspace/status') return respond({ host: 'Mac', available: true, scope: 'x'.repeat(43), generation: 'a'.repeat(43) })
-    if (path === '/api/shared/workspace/threads') return respond({ threads: rows, projects })
+    if (path === '/api/shared/workspace/threads') {
+      if (stale) {
+        stale = false
+        return respond({ threads: [{ ...row, pinned: true }, local], projects })
+      }
+      return respond({ threads: rows, projects })
+    }
     if (path.startsWith('/api/shared/workspace/threads/')) errors.push('Unexpected thread selection: ' + path)
     return respond({ models: [], limits: [], projects: [] })
   })
@@ -81,6 +89,7 @@ async function exercise(touch) {
     await page.keyboard.press('Enter')
   }
   await pin.waitFor({ state: 'detached' })
+  await page.getByText('已取消置顶。', { exact: true }).waitFor()
   await page.locator('[data-group="最近会话"]').getByText(row.title).waitFor()
   if (!touch) {
     const fresh = { ...row, id: randomUUID(), title: '刚创建', createdAt: Math.floor(Date.now()/1000), pinned: false }

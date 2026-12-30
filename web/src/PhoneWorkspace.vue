@@ -287,7 +287,13 @@ let lastHeadStart = -Infinity
 let listRevision = 0
 const listActivityRevision = ref(0)
 const pinning = ref('')
-const pinError = ref('')
+const pinFeedback = ref('')
+let pinTimer: ReturnType<typeof setTimeout> | undefined
+function notifyPin(message: string) {
+  clearTimeout(pinTimer)
+  pinFeedback.value = message
+  pinTimer = setTimeout(() => { pinFeedback.value = '' }, 8000)
+}
 let modelsInFlight = false
 let timer: number | undefined
 let pollCount = 0
@@ -619,24 +625,44 @@ async function renameThread(id: string, name: string) {
   void readList(true)
 }
 async function togglePin(thread: Thread) {
-  if (props.busy || pinning.value || checking.value || action.value || !showPinAction(thread)) return
+  if (pinning.value) return
+  if (props.busy || checking.value || action.value || !showPinAction(thread)) return notifyPin('暂时无法修改置顶，请稍后刷新重试。')
   const original = sourceThreads.value.find(row=>row.id===thread.id) ?? pendingRows.value.get(thread.id)
     ?? (linkedThread.value?.id === thread.id ? linkedThread.value : undefined)
-  if (!original) return
+  if (!original || original.pinned !== thread.pinned) {
+    notifyPin('会话列表已变化，正在刷新，请核对后重试。')
+    return readList(true)
+  }
+  const pinned = !thread.pinned
+  let confirmed = false
   pinning.value = thread.id
-  pinError.value = ''
+  clearTimeout(pinTimer)
+  pinFeedback.value = pinned ? '正在置顶…' : '正在取消置顶…'
   try {
-    const result = await props.api(threadPath(thread.id), { action: 'pin', pinned: !thread.pinned })
-    if (result.state !== 'confirmed') throw Error('置顶状态待核对。')
-    original.pinned = !thread.pinned
+    const result = await props.api(threadPath(thread.id), { action: 'pin', pinned })
+    if (result.state !== 'confirmed' || (result.pinned !== undefined && result.pinned !== pinned)) {
+      throw Error(result.message || '置顶状态待核对，请刷新会话列表。')
+    }
+    confirmed = true
+    original.pinned = pinned
     if (!sourceThreads.value.some(row => row.id === original.id)) {
       linkedThread.value = original
       pendingRows.value.delete(original.id)
     }
   } catch (error) {
-    pinError.value = readableError(error, '置顶状态未确认。')
+    if (!destroyed) notifyPin(readableError(error, '置顶状态未确认。'))
   } finally {
-    if (!destroyed) await readList(true)
+    const refreshed = !destroyed && await readList(true)
+    if (!destroyed && confirmed) {
+      const matches = () => {
+        const row = sourceThreads.value.find(t => t.id === thread.id)
+        return row ? row.pinned === pinned : !pinned
+      }
+      let synced = refreshed && matches()
+      if (refreshed && !synced) synced = await readList(true) && matches()
+      if (!destroyed) notifyPin(synced ? (pinned ? '已置顶。' : '已取消置顶。')
+        : '服务端已确认修改，会话列表暂未同步，请刷新核对。')
+    }
     pinning.value = ''
   }
 }
@@ -759,6 +785,7 @@ async function readList(force = false, refresh = false, extend = false) {
       if (!result.threads.some(row => row.id === id)) recentTurns.delete(id)
     }
     listError.value = ''
+    return true
   } catch (error) {
     if (!destroyed && revision === listRevision) listError.value = readableError(error, '暂时无法读取最近会话。')
   } finally {
@@ -1749,6 +1776,7 @@ onMounted(() => {
   }, 1000)
 })
 onBeforeUnmount(() => {
+  clearTimeout(pinTimer)
   saveReading()
   window.removeEventListener('pagehide', saveReading)
   destroyed = true
@@ -1829,10 +1857,11 @@ onBeforeUnmount(() => {
             :aria-label="(selected.pinned ? '取消置顶当前会话：' : '置顶当前会话：') + titleOf(selected)"
             :waiting="pinning === selectedId" @toggle="togglePin" />
         </CurrentThread>
+        <p v-if="pinFeedback" class="phone-list-note" role="status">{{ pinFeedback }}</p>
       </div>
       <CombinedThreads v-if="combinedList" :selected="selectedId" :scope="scope" :disabled="busy || !!action || checking"
         :list-error="listError" :loading-more="loadingListPage"
-        :local-rows="(listLoading || listError) && !loadedPages.length ? undefined : threads" :projects="(listLoading || listError) && !loadedPages.length ? undefined : desktopProjects" :pinning="pinning" :pin-error="pinError" :more="!!listCursor"
+        :local-rows="(listLoading || listError) && !loadedPages.length ? undefined : threads" :projects="(listLoading || listError) && !loadedPages.length ? undefined : desktopProjects" :pinning="pinning" :more="!!listCursor"
         :api="props.api" :can-remove-projects="canRemoveProjects" @project-removed="projectRemoved"
         @open="row=>row.request?openRequest(row.request):selectOpened(row.id)" @toggle-pin="togglePin" @create="composeNew" @more="loadNextPage" />
       <nav v-else class="phone-thread-list" aria-label="会话">
@@ -1840,7 +1869,6 @@ onBeforeUnmount(() => {
         <p v-if="listError" class="phone-list-note" role="status">{{ listError }}</p>
         <p v-else-if="listLoading" class="phone-list-note" role="status">正在读取会话…</p>
         <p v-else-if="!threads.length && !projects.length" class="phone-list-note">暂无最近会话。</p>
-        <p v-if="pinError" class="phone-list-note" role="alert">{{ pinError }}</p>
         <section v-for="group in groups" :key="group.name" class="phone-group" :data-group="group.name">
           <h3 v-if="shared && group.name === '未读回复'" class="unread-heading">
             {{ group.name }}

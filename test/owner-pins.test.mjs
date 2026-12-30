@@ -91,10 +91,29 @@ test('missing ownership, changed login, running Desktop, an active turn and cust
 test('the resulting state must be read back even when the move interrupted the response', async () => {
   const { options, row } = fixture();
   options.client.request = async () => {};
-  await assert.rejects(setOwnerPin(options), { statusCode: 409, publicMessage: '暂未确认置顶结果，请刷新会话列表核对。' });
+  assert.deepEqual(await setOwnerPin(options), { state: 'unknown', pinned: true, message: '暂未确认置顶结果，请刷新会话列表核对。' });
   options.client.request = async () => {
     row.section = { id: pinnedSection, position: 0 };
     throw new Error('Connection closed');
   };
   assert.deepEqual(await setOwnerPin(options), { state: 'confirmed', pinned: true });
+});
+
+test('unpin tolerates a stale section read without repeating the move', async () => {
+  const { options, row, calls } = fixture();
+  row.section = { id: pinnedSection, position: 0 };
+  const before = { ...row };
+  let reads = 0;
+  options.rowFor = async () => ++reads <= 2 ? before : row;
+  assert.deepEqual(await setOwnerPin({ ...options, pinned: false }), { state: 'confirmed', pinned: false });
+  assert.equal(calls.length, 1);
+  assert.equal(reads, 3);
+});
+
+test('owner pin reports definitive errors without exposing RPC details', async () => {
+  for (const [error, statusCode] of [[{ rpcCode: -32602 }, 409], [{ rpcCode: -32601 }, 503], [{ dispatched: false }, 503]]) {
+    const { options } = fixture();
+    options.client.request = async () => { throw Object.assign(new Error('private'), error); };
+    await assert.rejects(setOwnerPin(options), e => e.statusCode === statusCode && !e.publicMessage.includes('private'));
+  }
 });

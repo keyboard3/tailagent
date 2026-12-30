@@ -10,6 +10,7 @@ import { createSharedEvents } from './shared-events.mjs';
 import { ownerAccount } from './owner-account.mjs';
 import { sharedControls } from './shared-controls.mjs';
 import { setThreadName, threadName } from './thread-name.mjs';
+import { moveAndConfirmPin, pinnedSection } from './owner-pins.mjs';
 import { createHash } from 'node:crypto';
 import { changePreview } from './change-preview.mjs'
 import { homedir } from 'node:os';
@@ -27,13 +28,12 @@ import { orderProjectsFromDesktopState } from './desktop-project-order.mjs';
 
 const historyLimit = 12;
 const listLimit = 24;
+const pinLookupPageLimit = 24;
 const projectLimit = 100;
 const projectPageLimit = 5;
 const modelLimit = 100;
 const modelPageLimit = 5;
 const sharedModelTtlMs = 30_000;
-// codex-rs/state/src/lib.rs PINNED_THREAD_SECTION_ID
-const pinnedSection = '01984de2-8f74-7c91-a3b2-5c5e937cf318';
 const chatSources = ['vscode', 'cli'];
 const sourceKinds = [...chatSources, 'exec'];
 
@@ -769,10 +769,23 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
   }
 
   async function readPinThread(id) {
-    const { data, nextCursor } = await threadPage({ limit: 1, includedThreadIds: [id], useStateDbOnly: true });
-    if (nextCursor !== null) throw failure(502, unavailable);
-    const thread = data[0];
-    if (!isPinEligible(thread) || thread.id !== id) {
+    const direct = await threadPage({ limit: windows ? 100 : 1, includedThreadIds: [id], useStateDbOnly: true });
+    let thread = direct.data.find(row => row?.id === id);
+    if (windows && !thread) {
+      // Desktop can ignore includedThreadIds. Start a fresh, account-scoped
+      // cursor chain without that filter for both preflight and reconciliation.
+      const seen = new Set();
+      let cursor = null;
+      for (;;) {
+        const page = await threadPage({ cursor, limit: 100, useStateDbOnly: true });
+        thread = page.data.find(row => row?.id === id);
+        if (thread || !page.nextCursor) break;
+        cursor = page.nextCursor;
+        if (seen.has(cursor) || seen.size >= pinLookupPageLimit - 1) throw failure(503, unavailable);
+        seen.add(cursor);
+      }
+    }
+    if (!isPinEligible(thread)) {
       throw failure(404, '找不到当前可访问的会话。');
     }
     return thread;
@@ -787,12 +800,6 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       throw failure(409, '会话正在使用或状态未确认，请稍后再更新置顶。');
     }
     return state;
-  }
-
-  async function reconcilePin(id, pinned) {
-    const thread = await readPinThread(id).catch(() => null);
-    if (thread && sectionPinState(thread.section) === pinned) return { state: 'confirmed', pinned };
-    return { state: 'unknown', pinned, message: '暂未确认置顶结果，请刷新会话列表核对。' };
   }
 
   async function turnPage(id, cursor = null, limit = historyLimit, channel = historyTransport, itemsView = 'full') {
@@ -1646,16 +1653,9 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
         // Recheck runtime and section after authorization. Move has no expected-state parameter.
         if (await readMovablePinState(id, shared) === pinned) return { state: 'confirmed', pinned };
 
-        try {
-          await (verify ? sharedTransport : transport).request('thread/section/move', { threadId: id, sectionId: pinned ? pinnedSection : null });
-        } catch (error) {
-          if (error?.dispatched === false && error.statusCode) throw error;
-          if (error?.dispatched === false || error?.rpcCode === -32601) throw failure(503, unavailable);
-          if (error?.rpcCode === -32600 || error?.rpcCode === -32602) {
-            throw failure(409, '官方服务拒绝更新置顶，请检查会话后再试。');
-          }
-        }
-        return await reconcilePin(id, pinned);
+        return await moveAndConfirmPin({
+          client: shared ? sharedTransport : transport, id, pinned, authorize: verify, rowFor: readPinThread
+        });
       } finally {
         movingSections.delete(id);
       }

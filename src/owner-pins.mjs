@@ -1,5 +1,7 @@
+import { setTimeout as delay } from 'node:timers/promises';
+
 // codex-rs/state/src/lib.rs PINNED_THREAD_SECTION_ID
-const pinnedSection = '01984de2-8f74-7c91-a3b2-5c5e937cf318';
+export const pinnedSection = '01984de2-8f74-7c91-a3b2-5c5e937cf318';
 const rowLimit = 100;
 
 function pinState(row) {
@@ -26,6 +28,31 @@ export function orderedRows(rows, { limit = true } = {}) {
 
 function conflict(publicMessage) {
   return Object.assign(new Error(publicMessage), { publicMessage, statusCode: 409 });
+}
+
+export async function moveAndConfirmPin({ client, id, pinned, authorize, rowFor }) {
+  try {
+    await client.request('thread/section/move', { threadId: id, sectionId: pinned ? pinnedSection : null });
+  } catch (error) {
+    if (error?.dispatched === false && error.statusCode) throw error;
+    if (error?.dispatched === false || error?.rpcCode === -32601) {
+      throw Object.assign(conflict('当前官方服务无法更新置顶。'), { statusCode: 503 });
+    }
+    if ([-32600, -32602].includes(error?.rpcCode)) {
+      throw conflict('官方服务拒绝更新置顶，请检查会话后再试。');
+    }
+    // A lost response may follow a successful move. Never replay the write.
+  }
+  for (const wait of [0, 100, 300]) {
+    if (wait) await delay(wait);
+    await authorize?.();
+    const row = await rowFor(id).catch(() => null);
+    await authorize?.();
+    if (row?.id !== id || row.attachedToThreadId != null || pinState(row) === undefined) break;
+    if (pinState(row) === pinned) return { state: 'confirmed', pinned };
+    // The state DB can still show the previous section immediately after a move.
+  }
+  return { state: 'unknown', pinned, message: '暂未确认置顶结果，请刷新会话列表核对。' };
 }
 
 export async function setOwnerPin({ client, id, pinned, authorize, rowFor, host, loaded, active, webAllowed }) {
@@ -58,21 +85,5 @@ export async function setOwnerPin({ client, id, pinned, authorize, rowFor, host,
   if (active.has(id) || loaded.has(id) !== ownsThread) throw conflict('会话的控制权已变化，请刷新。');
   if (current === pinned) return { state: 'confirmed', pinned };
 
-  try {
-    await client.request('thread/section/move', { threadId: id, sectionId: pinned ? pinnedSection : null });
-  } catch {
-    // The server may have applied a move even if its response was lost.
-  }
-  await authorize();
-  let updated;
-  try {
-    updated = await rowFor(id);
-  } catch {
-    throw conflict('暂未确认置顶结果，请刷新会话列表核对。');
-  }
-  await authorize();
-  if (updated?.id !== id || pinState(updated) !== pinned) {
-    throw conflict('暂未确认置顶结果，请刷新会话列表核对。');
-  }
-  return { state: 'confirmed', pinned };
+  return moveAndConfirmPin({ client, id, pinned, authorize, rowFor });
 }
