@@ -104,7 +104,6 @@ try {
     if (mobile) await page.locator('.phone-thread').filter({ hasText: rows[0].title }).click()
     const link = page.getByRole('link', { name: '预览项目' })
     await link.scrollIntoViewIfNeeded()
-    const menu = page.getByRole('button', { name: '浮窗显示' })
     const direct = page.getByRole('button', { name: '浮窗', exact: true })
     const reader = page.getByRole('article', { name: '网页正文' })
     const endpoint = origin + '/api/reader?*'
@@ -158,21 +157,20 @@ try {
     await page.frameLocator('.floating-link-window iframe').getByText('预览已加载').waitFor()
     await page.getByRole('button', { name: '关闭浮窗' }).click()
     await page.locator('.floating-link-window').waitFor({ state: 'detached' })
-    if (cdp) {
-      const { x, y, width, height } = await link.boundingBox()
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart',
-        touchPoints: [{ x: Math.round(x + width / 2), y: Math.round(y + height / 2) }] })
-      await menu.waitFor()
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-      assert.equal(page.context().pages().length, 1)
-      await menu.tap()
-    } else {
-      await link.press('Shift+F10')
-      await menu.press('Escape')
-      await menu.waitFor({ state: 'detached' })
-      await link.click({ button: 'right' })
-      await menu.click()
-    }
+    assert.ok(await direct.evaluate(el => el === document.activeElement))
+    // Check cancellation without opening an OS menu in the test runner.
+    assert.ok(await link.evaluate(async (el, touch) => {
+      const options = { bubbles: true, cancelable: true, isPrimary: true, pointerType: touch ? 'touch' : 'mouse' }
+      if (touch) {
+        el.dispatchEvent(new PointerEvent('pointerdown', options))
+        await new Promise(resolve => setTimeout(resolve, 600))
+      } else if (!el.dispatchEvent(new KeyboardEvent('keydown', { ...options, shiftKey: true, key: 'F10' }))) return false
+      const allowed = el.dispatchEvent(new PointerEvent('contextmenu', options))
+      el.dispatchEvent(new PointerEvent('pointerup', options))
+      return allowed && !document.querySelector('.floating-link-menu, .floating-link-window')
+    }, mobile))
+    if (mobile) await direct.tap()
+    else await direct.press('Enter')
     const panel = page.getByRole('region', { name: '网页浮窗' })
     const frame = panel.frameLocator('iframe')
     await panel.getByRole('button', { name: '原网页' }).click()

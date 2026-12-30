@@ -22,7 +22,7 @@ struct Workspace: UIViewRepresentable {
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
-        view.allowsLinkPreview = false
+        view.allowsLinkPreview = true
         view.scrollView.contentInsetAdjustmentBehavior = .never
         view.load(URLRequest(url: server.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
         return view
