@@ -7,6 +7,7 @@ import CurrentThread from './CurrentThread.vue'
 import PinButton from './PinButton.vue'
 import { usePlatformPins } from './platformPins'
 import PlatformComposerTools from './PlatformComposerTools.vue'
+import ConnectionView from './ConnectionView.vue'
 import PlatformMenu from './PlatformMenu.vue'
 import DeviceList from './DeviceList.vue'
 import CombinedThreads from './CombinedThreads.vue'
@@ -698,7 +699,13 @@ onBeforeUnmount(()=>{
 </script>
 
 <template>
-  <div class="external" :style="height ? {height:height+'px'} : undefined" :class="{ reading: immersive, sending }" @pointerdown.capture="chrome.onPointerDown"
+  <ConnectionView v-if="!epoch && !current && !stopped && (connecting || error)"
+    :title="(connecting ? '正在连接 ' : '无法连接 ') + names[name]" :failed="!connecting"
+    :message="connecting ? '' : error" @retry="connect()">
+    <template #navigation><PlatformMenu/></template>
+    <template #help>请在电脑上检查 {{ names[name] }} 的服务状态和账号配置。</template>
+  </ConnectionView>
+  <div v-else class="external" :style="height ? {height:height+'px'} : undefined" :class="{ reading: immersive, sending }" @pointerdown.capture="chrome.onPointerDown"
     @focusin="chrome.onFocus" @focusout="chrome.onBlur" @compositionstart="chrome.onCompositionStart"
     @compositionend="chrome.onCompositionEnd">
     <aside v-show="!small || (drawer && !openingInitial)" :inert="openingInitial" class="external-side" aria-label="会话导航">

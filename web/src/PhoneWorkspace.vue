@@ -1931,7 +1931,7 @@ onBeforeUnmount(() => {
               <span class="phone-byline" role="status">已发送，等待回复…</span>
             </article>
             <div v-else-if="loading && !detail && !cachedTurns.length" class="phone-empty">
-              <img class="launch-mark" src="/mark.svg?v=2" alt="" width="44" height="44" style="width:44px;height:44px" /><p role="status">正在读取会话…</p>
+              <span class="launch-spinner" aria-hidden="true"></span><p role="status">正在读取会话…</p>
             </div>
             <div v-else-if="!detail && syncError" class="phone-empty">
               <p>暂时无法打开这段会话。</p>

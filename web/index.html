@@ -7,15 +7,14 @@
     <meta name="theme-color" content="#212121" media="(prefers-color-scheme: dark)" />
     <style>
       #startup { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; background: #fff; color: #1b1e21; font: 14px system-ui, sans-serif; text-align: center; }
-      .launch-mark { display: block; width: 72px; height: 72px; border-radius: 24%; box-shadow: 0 2px 7px #13245612; }
-      .launch-title { margin: 18px 0 0; font-size: 21px; font-weight: 600; letter-spacing: -.6px; }
+      .launch-spinner { width:18px; height:18px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; color:#888; }
       .launch-caption { margin: 8px 0 0; color: #71717a; font-size: 14px; }
       #startup section { position: absolute; inset: auto 16px calc(32px + env(safe-area-inset-bottom)); animation: startup-help .2s 6s both; }
       #startup a { display: inline-block; padding: 12px; color: #3577dc; text-decoration: none; }
       @keyframes startup-help { from { visibility: hidden; opacity: 0; } to { visibility: visible; opacity: 1; } }
       @media (prefers-reduced-motion: no-preference) {
-        .launch-mark { animation: breathe-mark 1.8s ease-in-out infinite alternate; }
-        @keyframes breathe-mark { to { opacity: .8; transform: translateY(-2px); } }
+        .launch-spinner { animation: launch-spin 1s linear infinite; }
+        @keyframes launch-spin { to { transform: rotate(360deg); } }
       }
       @media (prefers-color-scheme: dark) { #startup { background: #212121; color: #efefef; } #startup .launch-caption { color: #aeaeae; } }
     </style>
@@ -28,8 +27,7 @@
   </head>
   <body>
     <div id="startup" role="status">
-      <img class="launch-mark" src="/mark.svg?v=2" alt="" width="72" height="72" />
-      <strong class="launch-title">TailAgent</strong>
+      <span class="launch-spinner" aria-hidden="true"></span>
       <p class="launch-caption">正在启动…</p>
       <section>连接时间较长，请检查与 Relay 的连接。<br><a href="/?reload=1">重新加载</a></section>
     </div>
