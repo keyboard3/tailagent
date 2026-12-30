@@ -165,8 +165,7 @@ onBeforeUnmount(() => {
       <ConnectionStatus v-if="diagnostics" embedded />
   </main>
   <main v-else-if="handoff || returning" class="returning" role="status">
-    <img class="launch-mark" src="/mark.svg?v=2" width="72" height="72" alt="" />
-    <strong class="launch-title">TailAgent</strong>
+    <span class="launch-spinner" aria-hidden="true"></span>
     {{ handoff ? (handoffStage === 'account' ? '正在核对电脑和当前账号…' : '正在同步电脑会话列表…') : '正在核对账号…' }}
   </main>
   <ThreadLoading v-else shell />

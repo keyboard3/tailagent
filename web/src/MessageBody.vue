@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, shallowReactive, watch } from 'vue'
 import SentPicture from './SentPicture.vue'
+import './pictureGrid.css'
 import type { Item } from './thread'
 import type { Suggestion } from './suggestion'
 import { parseMessage, renderMessage, type DiagramResult } from './markdown'
@@ -137,7 +138,7 @@ async function handleMarkdownClick(event: MouseEvent) {
   </Teleport>
   <button v-if="all" class="quick-agree agree-all" type="button" @click.stop="emit('agree', all.text)">{{ all.label }}</button>
   <ul v-if="pictures?.length && threadId && generation" ref="thumbnails"
-    class="sent-files sent-files--pictures assistant-pictures" aria-label="助手图片">
+    class="sent-files sent-files--pictures assistant-pictures picture-grid" aria-label="助手图片">
     <SentPicture v-for="picture in pictures" :key="threadId + ':' + generation + ':' + picture.token"
       :thread-id="threadId" :shared="shared" :generation="generation" :token="picture.token"
       :name="picture.name" :source="picture.source" />
@@ -147,11 +148,6 @@ async function handleMarkdownClick(event: MouseEvent) {
 <style scoped src="./codeBlocks.css"></style>
 <style scoped src="./quickAgree.css"></style>
 <style scoped>
-.sent-files.sent-files--pictures.assistant-pictures { justify-content: flex-start; }
-.assistant-pictures :deep(.sent-picture) { flex: 0 1 100%; width: 100%; height: auto; min-height: 44px; }
-.assistant-pictures :deep(.sent-thumbnail), .assistant-pictures :deep(.sent-thumbnail img) {
-  width: 100%; height: auto;
-}
 .markdown :deep(.markdown-local-toggle),
 .markdown :deep(.markdown-local-copy) {
   padding: 0;

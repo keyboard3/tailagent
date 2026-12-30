@@ -14,7 +14,7 @@ import DeviceList from "./DeviceList.vue"
 import { deviceKey } from "./devices"
 import { computed, provide, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
-  Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, History, LoaderCircle, Menu,
+  Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, LoaderCircle, Menu,
   Ellipsis, MessageSquare, Monitor, RefreshCw, Settings2, Square, X,
 } from 'lucide-vue-next'
 import { suggestionFor } from './suggestion'
@@ -44,6 +44,7 @@ import CopyConversation from './CopyConversation.vue'
 import { useImmersiveConversation } from './immersive'
 import { mergeLive, usePhoneLive } from './phoneLive'
 import ChatImages from './ChatImages.vue'
+import PictureGallery from './PictureGallery.vue'
 import SentPicture from './SentPicture.vue'
 import SentDiff from './SentDiff.vue'
 import MessageBody from './MessageBody.vue'
@@ -525,10 +526,6 @@ const statusLabels: Record<string, string> = {
 
 function readableError(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback
-}
-function threadTitle(id: string) {
-  const thread = threads.value.find(item => item.id === id)
-  return thread ? titleOf(thread) : '上次会话'
 }
 function localDate(timestamp: number) {
   const date = new Date(timestamp > 1e12 ? timestamp : timestamp * 1000)
@@ -1832,11 +1829,6 @@ onBeforeUnmount(() => {
             :aria-label="(selected.pinned ? '取消置顶当前会话：' : '置顶当前会话：') + titleOf(selected)"
             :waiting="pinning === selectedId" @toggle="togglePin" />
         </CurrentThread>
-        <button v-if="!combinedList && previousId && previousId !== selectedId" class="phone-previous" type="button"
-          :title="threadTitle(previousId)" :disabled="!!action || checking" @click="selectOpened(previousId)">
-          <History :size="17" aria-hidden="true" />
-          <span>回到上次会话<small>{{ threadTitle(previousId) }}</small></span>
-        </button>
       </div>
       <CombinedThreads v-if="combinedList" :selected="selectedId" :scope="scope" :disabled="busy || !!action || checking"
         :list-error="listError" :loading-more="loadingListPage"
@@ -1953,12 +1945,12 @@ onBeforeUnmount(() => {
             <button v-if="shared&&detail?.nextCursor" class="phone-secondary" :disabled="busy||loadingOlder" @click="loadOlder">
               {{ loadingOlder ? '正在读取…' : olderError || '加载更早的消息' }}
             </button>
-            <article v-if="firstMessage && !syncError && !renderedTurns.length && !liveRequests.length" class="phone-message phone-message--user phone-local" aria-label="你的消息">
+            <article v-if="firstMessage && !renderedTurns.length && !liveRequests.length" class="phone-message phone-message--user phone-local" aria-label="你的消息">
               <div class="phone-user-bubble phone-echo">{{ firstMessage }}</div>
               <span class="phone-byline" role="status">已发送，等待回复…</span>
             </article>
             <div v-else-if="loading && !detail && !cachedTurns.length" class="phone-empty">
-              <img class="launch-mark" src="/mark.svg?v=2" alt="" width="44" height="44" style="width:44px;height:44px" /><p role="status">正在读取会话…</p>
+              <span class="launch-spinner" aria-hidden="true"></span><p role="status">正在读取会话…</p>
             </div>
             <div v-else-if="!detail && syncError" class="phone-empty">
               <p>暂时无法打开这段会话。</p>
@@ -1970,6 +1962,7 @@ onBeforeUnmount(() => {
             <section v-for="{ turn, visibleItems, result, hasProcess, collapsed, compactTools, footerAnswer, finished } in transcriptRows" :key="turn.id" class="phone-turn">
               <ChangePreview v-if="!collapsed && turn.id !== pendingReviewId && editsAt(turn,null)" :edits="editsAt(turn,null)!" />
               <template v-for="item in visibleItems" :key="item.id">
+              <PictureGallery>
               <article v-if="!shared || item.text || !item.questions?.length || item.questions.some(q => !replies.get(q.key)?.has(q.title)) || item.images?.length || item.files?.length || item.missingImages" class="phone-message" :data-message="item.id"
                 :data-unread-reply="unreadTarget?.turnId === turn.id && unreadTarget?.itemId === item.id ? '' : undefined"
                 :class="['phone-message--' + item.kind, { 'phone-streaming': activeMessage?.id === item.id }]">
@@ -2021,6 +2014,7 @@ onBeforeUnmount(() => {
                   </template>
                 </ul>
               </article>
+              </PictureGallery>
               <ChangePreview v-if="!collapsed && turn.id !== pendingReviewId && editsAt(turn,item.id)" :edits="editsAt(turn,item.id)!" />
               </template>
               <SharedSteps v-if="shared && turn.steps?.length" :steps="turn.steps" :active="turn.id === activeId" />

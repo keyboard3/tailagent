@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConnectionView from './ConnectionView.vue'
 import PlatformMenu from './PlatformMenu.vue'
 import { activate, aim, navigate, receive, splitCodex, forgetDevice } from './recent'
 import PlatformWorkspace from './PlatformWorkspace.vue'
@@ -36,6 +37,13 @@ const sharedBase=sharedRoot+'/workspace'
 const shared=computed(()=>device?.shared===true||!device&&state.value?.sharedWorkspace===true)
 const workspace=ref<{scope:string;generation:string;available:boolean;host?:string}|undefined>(props.arrival?.workspace)
 const startup=ref('')
+const startupFailed=ref(false)
+function retryStartup(){
+  startupFailed.value=false
+  disconnected.value=false
+  startup.value=''
+  void refresh(true)
+}
 const startupBlockers=ref<Blocker[]>([])
 const sharedReady=ref(!!props.arrival)
 type Status = {
@@ -351,6 +359,7 @@ async function refreshShared(id:number){
     const status=await response.json()
     if(destroyed||id!==read)return
     startupBlockers.value=!status.available&&Array.isArray(status.startup?.blockers)?status.startup.blockers:[]
+    startupFailed.value=!status.available && status.startup?.phase==='failed'
     if(!status.available){
       startup.value=status.startup?.phase==='ready'?'桌面连接已断开，正在重新检查。':
         status.startup?.message||'正在等待 Codex 连接。'
@@ -376,6 +385,8 @@ async function refreshShared(id:number){
   }catch(e){
     if(destroyed||id!==read)return
     sharedReady.value=false
+    startupFailed.value=true
+    startupBlockers.value=[]
     startup.value=e instanceof Error?e.message:'无法连接 Codex。'
   }
 }
@@ -503,22 +514,13 @@ onMounted(async()=>{
 onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updatedTimer);document.removeEventListener('visibilitychange',visibility)})
 </script>
 <template>
-  <main v-if="openingJump" class="control-landing launch-screen" role="status">
-    <img src="/mark.svg?v=2" class="launch-mark" alt="" width="72" height="72" />
-    <strong class="launch-title">TailAgent</strong>
-    <h1>正在打开会话</h1>
-  </main>
+  <ConnectionView v-if="openingJump" title="正在打开会话"/>
   <main v-else-if="device&&!shared&&!state" class="control-landing">
     <Monitor :size="27"/><h1>{{device.name}}</h1>
     <p>{{disconnected?'副端离线、执行端尚未更新或授权已失效。不会自动重发消息。':'正在核对副端连接…'}}</p>
     <button class="mode-alt" @click="emit('home')">返回本机</button><button class="mode-alt" @click="emit('devices')">设备管理</button>
   </main>
-  <main v-else-if="!shared && state?.restoring" class="control-landing launch-screen" role="status">
-    <img src="/mark.svg?v=2" class="launch-mark" alt="" width="72" height="72" />
-    <strong class="launch-title">TailAgent</strong>
-    <h1>正在恢复 Web 主控</h1>
-    <p>正在核对账号和会话归属，桌面任务会继续运行。</p>
-  </main>
+  <ConnectionView v-else-if="!shared && state?.restoring" title="正在恢复 Web 主控" message="正在核对账号和会话归属，桌面任务会继续运行。"/>
   <PlatformWorkspace v-else-if="platform !== 'codex' && platformScope && state?.platforms" :key="platform + platformScope"
     :start-new="newAgent===platform" @agent-started="emit('agent-started')" :name="platform" :scope="platformScope" :api="api" :resume="resume" :remote="!!device" />
   <PhoneWorkspace v-else-if="shared && workspace" :key="workspace.generation+':'+workspace.scope"
@@ -526,24 +528,21 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
     :scope="workspace.scope" :generation="workspace.generation" :base="sharedBase"
     :api="workspaceApi" :start-project="arrival?.project" :resume="resume" :busy="!sharedReady||disconnected" :initial-id="initialId"
     @refresh="refresh()" @selected="id=>phoneSelected=id||undefined" />
-  <main v-else-if="shared || (!device&&!state)" class="control-landing launch-screen" role="status">
-    <img src="/mark.svg?v=2" class="launch-mark" alt="" width="72" height="72" />
-    <strong class="launch-title">TailAgent</strong>
-    <h1>{{ disconnected ? '正在重新连接' : '正在连接 Codex' }}</h1>
-    <p v-if="startup">{{ startup }}</p>
+  <ConnectionView v-else-if="shared || (!device&&!state)"
+    :failed="startupFailed || disconnected" :title="startupFailed || disconnected ? '无法连接 Codex' : '正在连接 Codex'"
+    :message="disconnected ? '暂时无法获取电脑状态。' : startup" @retry="retryStartup">
+    <template #navigation>
+      <button v-if="device?.shared" class="text-button" @click="emit('home')">返回本机</button>
+      <PlatformMenu v-else/>
+    </template>
     <ul v-if="startupBlockers.length" class="handoff-blockers" aria-label="等待原因">
       <li v-for="(item,index) in startupBlockers" :key="index">
         <strong v-if="item.kind==='task'||item.kind==='automation'">{{item.title||'任务进行中'}} {{elapsed(item.elapsedSeconds)}}</strong>
         <span v-else>{{lockDetails(item)}}</span>
       </li>
     </ul>
-    <p v-else-if="startup||disconnected">请在电脑上检查 Codex 登录状态和 Relay 启动日志。</p>
-    <div class="launch-options" :class="{ immediate: startup || disconnected }">
-      <button class="mode-action" @click="refresh(true)">重新检查</button>
-      <button v-if="device?.shared" class="mode-alt" @click="emit('home')">返回本机</button>
-      <PlatformMenu v-else />
-    </div>
-  </main>
+    <template #help>请在电脑上确认 Codex 已登录、Relay 正在运行。如果仍无法连接，请查看 Relay 启动日志。</template>
+  </ConnectionView>
   <RemoteLibrary v-else-if="device&&state&&(state.mode==='desktop'||state.role==='read')" :key="state.generation" :name="device.name"
     :api="api" :initial-thread="remoteThread||initialId" :control="state.role==='control'" :resume="resume"
     :scope="namespace(state.scope||state.generation)" @take="open" @home="emit('home')"
@@ -595,7 +594,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
     正在重新连接。{{ startup }}
     <button @click="refresh(true)">重试</button>
   </div>
-  <div v-else-if="!shared&&(notice&&!waiting||disconnected||error&&!automaticWaiting)&&!dialogOpen" class="owner-toast" role="status">
+  <div v-else-if="!shared&&(device||state)&&(notice&&!waiting||disconnected||error&&!automaticWaiting)&&!dialogOpen" class="owner-toast" role="status">
     {{disconnected?'无法核对主控状态':error||notice}}
     <button v-if="disconnected" @click="refresh()">重试</button><button v-else @click="notice='';error=''" aria-label="关闭提示"><X :size="16"/></button>
   </div>
@@ -697,8 +696,4 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
 .owner-toast {position:fixed;bottom:12px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 24px);box-sizing:border-box;background:var(--raised);padding:8px 14px;border:1px solid var(--line);border-radius:14px;font-size:13px;z-index:20}
 .owner-toast button {flex-shrink:0;border:0;color:var(--green);background:transparent}
 .web-update {bottom:auto;top:calc(8px + env(safe-area-inset-top));pointer-events:none;color:var(--muted)}
-.control-landing.launch-screen { min-height: 100dvh; box-sizing: border-box; }
-.launch-screen h1 { font-size: 14px; font-weight: 400; margin: 8px 0 0; color: var(--muted); }
-.launch-options { display: grid; justify-items: center; gap: 16px; }
-.launch-options:not(.immediate) { position: absolute; top: calc(50% + 88px); animation: startup-help .15s 5s both; }
 </style>

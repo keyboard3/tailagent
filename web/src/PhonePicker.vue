@@ -2,11 +2,12 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { Brain, Check, ChevronDown, Cpu, ListChecks, ShieldCheck, X } from 'lucide-vue-next'
 
-type Model = { id: string; displayName: string; efforts: string[] }
+type Model = { id: string; displayName: string; efforts: string[]; group?: string }
+type Option = { value: string; label: string; group?: string; disabled?: boolean }
 type Kind = 'model' | 'effort' | 'access' | 'sharedAccess' | 'approval' | 'permissions'
 type Permissions = { allowed:boolean; stale:boolean; access?:string; approval?:string; label:string; hint:string; full:boolean; queued:boolean }
-const props = defineProps<{ models: Model[]; model: string; effort: string; disabled: boolean; hasModelAction?: boolean
-  permissions?: Permissions
+const props = defineProps<{ models: Model[]; model: string; effort: string; disabled: boolean; hasModelAction?: boolean; modelOnly?: boolean
+  permissions?: Permissions; effortOptions?: Option[]; hideModel?: boolean
   sharedSettings?: { access: string; approval: string }; settingsRows?: boolean; showAccess?: boolean; fullAccess?: boolean }>()
 const emit = defineEmits<{ model: [value: string]; effort: [value: string]; access: [value: boolean]; sharedAccess: [value: string]; approval: [value: string]
   openingPermissions: []; permissions: [changes: { access?:string; approval?:string; confirmFull?:boolean }] }>()
@@ -19,9 +20,13 @@ const modelName = (model: Model) => model.displayName || model.id
 const effortName = (effort: string) => (efforts[effort] ?? effort) + '思考'
 const currentModel = computed(() => props.models.find(model => model.id === props.model))
 const modelText = computed(() => currentModel.value ? modelName(currentModel.value) : props.model || '模型')
-const effortText = computed(() => props.effort ? effortName(props.effort) : '思考强度')
-const modelDisabled = computed(() => props.disabled || (!props.hasModelAction && !props.models.some(model => model.efforts.length)))
-const effortDisabled = computed(() => props.disabled || !currentModel.value?.efforts.length)
+const effortChoices = computed(() => props.effortOptions ??
+  (currentModel.value?.efforts ?? []).map(value => ({ value, label: effortName(value) })))
+const effortText = computed(() => effortChoices.value.find(option => option.value === props.effort)?.label ??
+  (props.effort && !props.effortOptions ? effortName(props.effort) : '思考强度'))
+const selectableModel = (model: Model) => props.modelOnly || !!props.effortOptions || model.efforts.length > 0
+const modelDisabled = computed(() => props.disabled || props.hideModel || (!props.hasModelAction && !props.models.some(selectableModel)))
+const effortDisabled = computed(() => props.disabled || !effortChoices.value.length)
 
 const panel = ref<HTMLDialogElement>()
 const list = ref<HTMLElement>()
@@ -78,17 +83,31 @@ const selected = computed(() => {
     case 'effort': return props.effort
   }
 })
-const options = computed<{value:string; label:string; disabled?:boolean}[]>(() => {
+const options = computed<Option[]>(() => {
   switch (active.value) {
     case 'access': return accessOptions
     case 'sharedAccess': return sharedAccessOptions
     case 'approval': return approvalOptions
-    case 'model': return props.models.map(model => ({ value: model.id, label: modelName(model), disabled: !model.efforts.length }))
-    case 'effort': return (currentModel.value?.efforts ?? []).map(effort => ({ value: effort, label: effortName(effort) }))
+    case 'model': return props.models.map(model => ({ value: model.id, label: modelName(model), group: model.group, disabled: !selectableModel(model) }))
+    case 'effort': return effortChoices.value
     default: return []
   }
 })
 
+const query = ref('')
+const searchable = computed(() => active.value === 'model' && (props.modelOnly || !!props.effortOptions) && options.value.length >= 10)
+const sections = computed(() => {
+  const term = searchable.value ? query.value.trim().toLowerCase() : ''
+  const results = new Map<string, Option[]>()
+  for (const option of options.value) {
+    const group = option.group ?? ''
+    if (term && ![group, option.label, option.value].some(text => text.toLowerCase().includes(term))) continue
+    if (!results.has(group)) results.set(group, [])
+    results.get(group)!.push(option)
+  }
+  return results
+})
+watch(query, () => { if (list.value) list.value.scrollTop = 0 })
 const usableOptions = () => Array.from(list.value?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])
 
 function focusOption(button: HTMLButtonElement | undefined) {
@@ -105,6 +124,7 @@ async function open(kind: Kind, event: MouseEvent) {
     confirmed.value = false
   }
   opener = event.currentTarget as HTMLButtonElement
+  query.value = ''
   active.value = kind
   await nextTick()
   if (active.value !== kind || !panel.value) return
@@ -176,13 +196,14 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
 </script>
 
 <template>
-  <button class="picker-trigger model-trigger" type="button" :disabled="modelDisabled"
+  <button v-if="!hideModel" class="picker-trigger model-trigger" type="button" :disabled="modelDisabled"
+    :title="modelOnly || effortOptions ? modelText : undefined"
     :aria-label="model ? '模型，' + modelText : '模型'" aria-haspopup="dialog"
     :aria-expanded="active === 'model'" @click="open('model', $event)">
     <template v-if="settingsRows"><Cpu :size="16" />模型</template>
     <span>{{ settingsRows && !model ? '遵循 Codex 设置' : modelText }}</span><ChevronDown :size="13" aria-hidden="true" />
   </button>
-  <button class="picker-trigger effort-trigger" type="button" :disabled="effortDisabled"
+  <button v-if="!modelOnly" class="picker-trigger effort-trigger" type="button" :disabled="effortDisabled"
     :aria-label="effort ? '思考强度，' + effortText : '思考强度'" aria-haspopup="dialog"
     :aria-expanded="active === 'effort'" @click="open('effort', $event)">
     <template v-if="settingsRows"><Brain :size="16" />思考强度</template>
@@ -209,7 +230,7 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
   </button>
 
   <Teleport to="body">
-    <dialog ref="panel" class="picker-sheet" :aria-label="title"
+    <dialog ref="panel" class="picker-sheet" :class="{ searchable }" :aria-label="title"
       @click.self="dismissBackdrop" @close="restoreFocus">
       <header class="picker-header">
         <h2>{{ title }}</h2>
@@ -218,6 +239,8 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
         </button>
       </header>
       <slot v-if="active === 'model'" name="model-action" :close="close" />
+      <input v-if="searchable" v-model="query" type="search" class="model-search"
+        aria-label="搜索模型或供应商" placeholder="搜索模型或供应商" @keydown.down.prevent="focusOption(usableOptions()[0])" />
       <template v-if="active === 'permissions' && permissions">
         <div ref="list" class="picker-options permission-list" @keydown="navigate">
           <p>当前权限：{{ permissions.label }}</p>
@@ -245,11 +268,15 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
         </div>
       </template>
       <div v-else ref="list" class="picker-options" role="group" :aria-label="title" @keydown="navigate">
-        <button v-for="option in options" :key="option.value" class="picker-option" type="button"
-          :aria-pressed="selected === option.value" :disabled="option.disabled" @click="choose(option.value)">
-          <span>{{ option.label }}</span>
-          <Check v-if="selected === option.value" :size="19" aria-hidden="true" />
-        </button>
+        <template v-for="[group, choices] in sections" :key="group">
+          <h3 v-if="group" class="model-group">{{ group }}</h3>
+          <button v-for="option in choices" :key="option.value" class="picker-option" type="button"
+            :aria-pressed="selected === option.value" :disabled="option.disabled" @click="choose(option.value)">
+            <span>{{ option.label }}</span>
+            <Check v-if="selected === option.value" :size="19" aria-hidden="true" />
+          </button>
+        </template>
+        <p v-if="searchable && !sections.size" role="status" class="model-group">没有匹配的模型</p>
       </div>
     </dialog>
   </Teleport>
@@ -280,7 +307,12 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
 .access-choice.elevated, .access-choice.elevated svg, .permission-warning { color: light-dark(#984600, #ffb37e); }
 .permission-list { grid-auto-rows: max-content; }
 .permission-group { display: grid; gap: 4px; }
-.permission-group h3, .permission-list p, .permission-actions p {
+.model-search {
+  flex: none; min-width: 0; margin: 10px 3px 0; padding: 9px 12px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--base); color: inherit; font-size: 16px;
+}
+.model-group { overflow-wrap: anywhere; }
+.model-group, .permission-group h3, .permission-list p, .permission-actions p {
   margin: 8px 12px 4px; font-size: 12px; line-height: 1.5; color: var(--muted); font-weight: 500;
 }
 .permission-warning { display: flex; gap: 9px; align-items: flex-start; padding: 8px 12px; font-size: 14px; line-height: 1.5; }
@@ -315,6 +347,8 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
   box-shadow: 0 -12px 42px #0003;
 }
 .picker-sheet[open] { display: flex; flex-direction: column; }
+.picker-sheet.searchable { block-size: 42rem; }
+.searchable .picker-options { grid-auto-rows: max-content; }
 .picker-sheet::backdrop { background: #080c1259; }
 .picker-header {
   display: flex;

@@ -44,6 +44,7 @@ const steerText='请继续核对计算结果'
 const runId=randomUUID()
 const project = {key:'p'.repeat(43),name:'测试项目',parent:'工作区'}
 let available = false
+let startup = windows ? {phase:'starting',message:'正在检查 Windows 共享连接。'} : {phase:'busy',message:'等待桌面任务结束'}
 let submissions = 0
 let createdId, creationReads = 0
 const gates = Array.from({length:3},()=>Promise.withResolvers())
@@ -67,7 +68,7 @@ try {
         mode:'desktop',host,trusted:true,sharedWorkspace:true,generation:randomUUID()
       }})
       if (path === '/api/shared/status') return await route.fulfill({json:{
-        available,...(!windows && {startup:{phase:'busy',message:'等待桌面任务结束'}})
+        available,startup
       }})
       const prefix = '/api/shared/workspace'
       assert.ok(path.startsWith(prefix),path)
@@ -167,8 +168,18 @@ try {
   await page.addInitScript(key=>localStorage.setItem(key,JSON.stringify({alias:'本地旧名称'})),
     ['mobidesk','phone',host,session.scope,'display',id].join(':'))
   await page.goto(origin)
-  await page.getByText(windows ? '正在等待 Codex 连接。' : '等待桌面任务结束').waitFor()
+  await page.getByText(startup.message).waitFor()
+  const connection = page.locator('.connection-view')
+  await connection.locator('.platform-current').click()
+  await connection.locator('.platform-choices').waitFor()
+  await connection.locator('.platform-current').click()
+  assert.equal(await connection.locator('details, section button').count(),0)
+  startup = {phase:'failed',message:'共享服务不可用'}
+  await connection.getByText(startup.message).waitFor()
+  await connection.locator('summary').click()
+  await connection.getByText(/Relay 启动日志/).waitFor()
   available = true
+  await connection.getByRole('button',{name:'重试'}).click()
   await page.getByText('首屏预览',{exact:true}).first().waitFor()
   fullList.resolve()
   const batch=page.getByRole('button',{name:'全部已读（2）'})

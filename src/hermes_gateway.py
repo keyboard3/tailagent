@@ -244,10 +244,48 @@ def session_info(data, previous=None):
     return info
 
 
+EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent')
+WARNINGS = {
+    'cost': '此模型可能产生较高费用。',
+    'data_policy': '服务商可能使用会话数据训练模型。',
+    'context_cache': '切换模型可能使长上下文缓存失效，增加费用和等待时间。',
+}
+
+
+def picker_inventory(data):
+    # Keep only public route identifiers and capability flags. Provider rows
+    # can also contain endpoint, credential and account information.
+    routes = {}
+    for row in data['providers']:
+        slug = session_info({'provider': row.get('slug')}).get('provider')
+        if not slug or row.get('authenticated') is False:
+            continue
+        unavailable = set(row.get('unavailable_models') or [])
+        for name in row['models']:
+            if not session_info({'model': name}) or name in unavailable:
+                continue
+            caps = (row.get('capabilities') or {}).get(name) or {}
+            levels = []
+            if caps.get('reasoning') is True:
+                declared = caps.get('reasoning_efforts')
+                if caps.get('can_disable_reasoning') is True:
+                    levels.append('none')
+                levels.extend(level for level in EFFORTS[1:-1] if declared is None or level in declared)
+                if caps.get('persistent_reasoning') is True:
+                    levels.append('persistent')
+            routes[slug + '/' + name] = levels
+    return routes
+
+
 class View:
     def __init__(self, snapshot):
         self.sid = snapshot['session_id']
         self.info = session_info(snapshot.get('info'))
+        self.effort = (snapshot.get('info') or {}).get('reasoning_effort')
+        self.routes = {}
+        self.controls = all(type(snapshot.get(k)) is int for k in ('revision', 'execution_generation'))
+        self.confirmation = None
+        self.refresh_settings = False
         self.sub = snapshot['subscription_id']
         self.running = bool(snapshot['running'] or snapshot.get('pending'))
         self.pending = {row.get('admission_id') for row in snapshot.get('pending') or []}
@@ -274,6 +312,105 @@ class View:
         if snapshot.get('replay_epoch') and type(snapshot.get('last_sequence')) is int:
             self.replay = snapshot['replay_epoch'], snapshot['last_sequence']
 
+    def route(self):
+        return self.info.get('provider', '') + '/' + self.info.get('model', '')
+
+    def picker(self):
+        if not self.routes:
+            return {}
+        current = self.route()
+        levels = self.routes.get(current, [])
+        return dict(modelOptions=[dict(value=value, group=value.split('/', 1)[0], label=value.split('/', 1)[1])
+                                  for value in self.routes],
+                    modelValue=current if current in self.routes else '',
+                    effortOptions=[dict(value=e, label=e) for e in levels],
+                    effortValue=self.effort if self.effort in EFFORTS else '')
+
+    async def load_picker(self, g):
+        try:
+            routes = picker_inventory(await asyncio.wait_for(
+                g.rpc('model.options', session_id=self.sid), 6))
+        except Exception:
+            # An older owner or an offline provider must not prevent chat.
+            routes = {}
+        if routes != self.routes:
+            self.routes = routes
+            self.rev += 1
+
+    async def mutate(self, g, method, p):
+        value = p.get('value')
+        revision = p.get('revision')
+        if (not isinstance(value, str) or type(revision) is not int or revision != self.rev
+                or self.running or self.pending or self.mine or self.waiting or self.unconfirmed or self.gap
+                or value not in (self.routes if method == 'model' else self.routes.get(self.route(), []))):
+            return {'conflict': True}
+        pending, self.confirmation = self.confirmation, None
+        if p.get('confirm') is True:
+            if method != 'model' or not pending or pending[:2] != (revision, value):
+                return {'conflict': True}
+            params = pending[2]
+        else:
+            # The local UI revision is not the authority's CAS tuple. Read
+            # both native preconditions together, as Hermes PreparedMutations does.
+            snap = await g.rpc('session.resume', session_id=self.sid, omit_messages=True)
+            if (snap['session_id'] != self.sid or self.rev != revision or snap['running']
+                    or snap.get('pending') or snap.get('prompts')):
+                return {'conflict': True}
+            self.sub = snap['subscription_id']
+            self.event(dict(type='session.info', payload=snap['info']))
+            if self.rev != revision:
+                return {'conflict': True}
+            if method == 'model':
+                provider, model = value.split('/', 1)
+                payload = dict(provider=provider, model=model)
+            else:
+                payload = dict(effort=value)
+            params = dict(session_id=self.sid, request_id=uuid.uuid4().hex,
+                          operation='model' if method == 'model' else 'reasoning', payload=payload,
+                          expected_revision=snap['revision'], expected_generation=snap['execution_generation'])
+        try:
+            receipt = await g.rpc('session.mutate', **params)
+        except Exception as exc:
+            if str(exc) in ('revision_conflict', 'stale_generation', 'session_busy'):
+                return {'conflict': True}
+            if str(exc) in ('model_resolution_failed', 'provider_reauth_required'):
+                # Never forward raw provider diagnostics (account or endpoint details).
+                return {'refusal': str(exc)}
+            raise
+        if receipt.get('status') == 'confirmation_required':
+            if method != 'model' or 'confirm' in params['payload'] or self.rev != revision:
+                return {'conflict': True}
+            warnings = [WARNINGS[w['kind']] for w in receipt['warnings']]
+            if not warnings or not receipt.get('confirm'):
+                raise RuntimeError('unknown guard')
+            params['payload'] = dict(params['payload'], confirm=receipt['confirm'])
+            self.confirmation = revision, value, params
+            return {'confirmationRequired': ''.join(warnings) + '确认切换模型？'}
+        self.refresh_settings = True
+        actual = await self.read_settings(g)
+        if actual is None:
+            return {'conflict': True}
+        if (receipt.get('session_id') != self.sid or receipt.get('operation') != params['operation']
+                or type(receipt.get('revision')) is not int
+                or (method == 'model' and (actual.get('provider'), actual.get('model')) != tuple(value.split('/', 1)))
+                or (method == 'effort' and actual.get('reasoning_effort') != value)):
+            return {'conflict': True}
+        if self.rev == revision:
+            self.rev += 1
+        return dict(sessionId=p['sid'], **self.result(p['sid']))
+
+    async def read_settings(self, g):
+        # A local or external mutation publishes session.updated. Never let
+        # a slower info reply replace a newer event from another viewer.
+        for _ in range(2):
+            before = self.rev
+            actual = await g.rpc('session.info', session_id=self.sid)
+            if before == self.rev:
+                self.event(dict(type='session.info', payload=actual))
+                self.refresh_settings = False
+                return actual
+        return None
+
     def clear_active_tools(self):
         self.tools = {key: value for key, value in self.tools.items() if value[1] != 'running'}
 
@@ -298,9 +435,15 @@ class View:
 
     def event(self, event):
         k, p = event.get('type'), event.get('payload') or {}
+        if k == 'session.updated' and p.get('operation') in ('model', 'reasoning'):
+            self.refresh_settings = True
+            self.rev += 1
+            return
         if k in ('session.info', 'session.usage'):
             fields = session_info(p, self.info)
-            if fields != self.info:
+            effort = p.get('reasoning_effort', self.effort)
+            if fields != self.info or effort != self.effort:
+                self.effort = effort
                 self.info = fields
                 self.rev += 1
         a = event.get('admission_id') or p.get('admission_id')
@@ -385,6 +528,8 @@ class View:
     async def read(self, g):
         if self.gap:
             raise RuntimeError('reconnect')
+        if self.refresh_settings:
+            await self.read_settings(g)
         if time.monotonic() - self.last_check > (2 if self.running else 6):
             self.last_check = time.monotonic()
             revision = self.rev
@@ -483,6 +628,7 @@ class View:
         completed = self.turn.admission if self.turn and self.turn.visible else None
         terminal = self.turn.admission if self.turn and (completed or self.turn.no_answer) else None
         return dict(canonicalSessionId=self.sid, messages=messages, partial=self.partial,
+                    **self.picker(),
                     **({'info': self.info.copy()} if self.info else {}),
                     revision=self.rev, **cursor, **self.progress(),
                     completedAdmission=completed, terminalAdmission=terminal,
@@ -705,8 +851,12 @@ class Gateway:
             self.views[sid].dirty = True
             self.views[sid].last_check = 0
         v = self.views[sid]
-        if method in ('send', 'cancel') and v.sid in self.channels:
+        if method in ('send', 'cancel', 'model', 'effort') and v.sid in self.channels:
             raise ValueError('read-only channel')
+        if method in ('model', 'effort'):
+            return await v.mutate(g, method, p)
+        if method in ('open', 'new') and v.controls and v.sid not in self.channels:
+            await v.load_picker(g)
         if method == 'send':
             try:
                 await v.read(g)

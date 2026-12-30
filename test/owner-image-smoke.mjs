@@ -26,6 +26,7 @@ const threadPath = '/threads/' + thread.id
 const picturePath = '/api/owner' + threadPath + '/images/' + token
 const answerPicture = {token: 'a'.repeat(32), name: '图 1.png', source: 'C:\\Temp\\图 1.png'}
 const progressPicture = {token: 'b'.repeat(32), name: 'step.png', source: '/tmp/step.png'}
+const variants = [2,3].map(i=>({token:String(i).repeat(32),name:'图 '+i+'.png',source:'/tmp/'+i+'.png'}))
 const screenshot = async (page, name) => {
   if (process.env.OWNER_IMAGE_SCREENSHOT) await page.screenshot({path: '.tmp/owner-' + name + '.png'})
 }
@@ -44,7 +45,7 @@ function layoutDetail(entry) {
     const progress = item('progress', '[步骤](/tmp/step.png)')
     progress.assistantPreviews = [progressPicture]
     const answer = item('answer', '[结果](C:/Temp/图%201.png) [说明](C:/Temp/notes.txt)')
-    answer.assistantPreviews = [answerPicture]
+    answer.assistantPreviews = [answerPicture, ...variants]
     const completed = detail.turns[0]
     return {...detail, turns: [{...completed, items: [...completed.items, progress, answer]}]}
   }
@@ -124,7 +125,7 @@ async function scene(browser, entry) {
           assert.ok(keys.some(key => url.href === origin + '/api/owner' + threadPath + '/images/' + key))
           await gate
         } else if (assistant && url.href !== origin + picturePath) {
-          const keys = [answerPicture.token, progressPicture.token]
+          const keys = [answerPicture.token, progressPicture.token, ...variants.map(p=>p.token)]
           assert.ok(keys.some(key => url.href === origin + '/api/owner' + threadPath + '/images/' + key))
           if (url.href.endsWith(answerPicture.token) && temporary) {
             temporary = false
@@ -202,18 +203,25 @@ async function scene(browser, entry) {
     const answer = page.locator('.phone-message--answer')
     const link = answer.getByRole('button', {name: '结果', exact: true})
     const pictures = answer.locator('.assistant-pictures')
-    const thumbnail = pictures.locator('.sent-thumbnail')
+    const thumbnail = pictures.locator('.sent-thumbnail').first()
     const retry = pictures.getByRole('button', {name: '重试加载 · 图 1.png'})
     await retry.click()
     await loadedImage(thumbnail)
     const box = await thumbnail.boundingBox()
-    assert.ok(Math.abs(box.width - (await pictures.boundingBox()).width) <= 1)
+    const third = await pictures.locator('.sent-thumbnail').nth(2).boundingBox()
+    assert.ok(third.x > box.x + box.width && Math.abs(third.y-box.y)<1)
+    await screenshot(page,entry)
+    assert.ok(box.width > 80 && box.width <= 200 && box.height <= 180, JSON.stringify(box))
     assert.ok(await thumbnail.evaluate(el => el.scrollWidth <= el.clientWidth))
     assert.ok(Math.abs(box.x - (await answer.locator('.markdown').boundingBox()).x) <= 1)
     for (const target of [link, thumbnail]) {
       await target.click()
       await dialog.waitFor()
       await loadedImage(dialog)
+      await dialog.getByText('1 / 3').waitFor()
+      await page.keyboard.press('ArrowRight')
+      await dialog.getByText('2 / 3').waitFor()
+      await dialog.getByRole('img',{name:'图 2.png'}).waitFor()
       await button('关闭图片').click()
       await dialog.waitFor({state: 'detached'})
     }
@@ -229,7 +237,7 @@ async function scene(browser, entry) {
     for (const picture of [answerPicture, progressPicture]) assert.ok(!stored.includes(picture.token))
     fail = true
     await page.reload()
-    await pictures.locator('.sent-file').waitFor()
+    await pictures.locator('.sent-file').first().waitFor()
     await link.click()
     await answer.getByRole('button', {name: '复制路径'}).waitFor()
     assert.equal(await dialog.count(), 0)
@@ -265,6 +273,30 @@ async function scene(browser, entry) {
       assert.ok(Math.abs(after[field] - before[field]) <= 1, JSON.stringify({before, after}))
     }
     await screenshot(page, entry)
+    await files.locator('.sent-thumbnail').nth(1).click()
+    await dialog.getByText('2 / 6').waitFor()
+    await page.keyboard.press('ArrowLeft')
+    await dialog.getByText('1 / 6').waitFor()
+    await button('下一张').click()
+    const surface = dialog.locator('.picture-scroll')
+    async function swipe(dx,dy) {
+      const rect = await surface.boundingBox()
+      const x = rect.x + rect.width/2, y = rect.y + rect.height/2
+      await page.mouse.move(x,y)
+      await page.mouse.down()
+      await page.mouse.move(x+dx,y+dy,{steps:6})
+      await page.mouse.up()
+    }
+    await swipe(-110,0)
+    await dialog.getByText('3 / 6').waitFor()
+    await dialog.locator('img').dblclick()
+    await button('适合屏幕').waitFor()
+    await swipe(110,0)
+    await dialog.getByText('3 / 6').waitFor()
+    await button('适合屏幕').click()
+    await swipe(0,105)
+    await dialog.waitFor({state:'detached'})
+    assert.ok(Math.abs((await measure()).top - after.top) <= 1)
     await timeline.evaluate(el => { el.scrollTop = 0 })
     await files.locator('.sent-placeholder').last().waitFor()
     assert.equal((await measure()).height, before.height)

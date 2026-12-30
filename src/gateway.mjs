@@ -434,6 +434,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
   const historyReads = new Map();
   const historyPaths = new WeakMap();
   const historyWatches = new Set();
+  const recentCreations = new Map();
   const imageReads = new Map();
   let modelsRead;
   let sharedModelsRead;
@@ -649,10 +650,27 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     return { thread, scope: 'current', unread: hasUnread(thread, page.readStates) };
   }
 
+  async function freshlyCreatedScope(id) {
+    const created = recentCreations.get(id);
+    if (!created || created.epoch !== sharedEvents.epoch || created.until <= performance.now()) return;
+    const account = await identity(sharedTransport);
+    const index = await readWindowsIndex(windowsIndexHome, account, id).catch(() => null);
+    const entry = index?.get(id);
+    if (!entry) return false;
+    // The shared app-server acknowledged this creation. Its discovery list can lag
+    // behind the exact state DB row while the first turn is already running.
+    const thread = await readThread(id).catch(() => null);
+    if (!thread || thread.source !== entry.source || thread.path !== entry.path ||
+        !await verifiedIndexRows([thread], account) || created.epoch !== sharedEvents.epoch) return false;
+    return { thread, scope: 'current' };
+  }
+
   async function currentScope(id, sharedRead = false) {
     if (sharedRead && windows && windowsIndexHome) {
       const indexed = await indexedReadScope(id);
       if (indexed) return indexed;
+      const created = await freshlyCreatedScope(id);
+      if (created !== undefined) return created;
     }
     // thread/read can load metadata for archived threads. Use the discovery filters for access.
     const match = page => {
@@ -1384,7 +1402,14 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       options: controls.options,
       projects: controls.projects,
       async create(data, verify, generation) {
+        const epoch = sharedEvents.epoch;
         const thread = await controls.create(data, verify, generation);
+        if (windows && windowsIndexHome && sharedEvents.epoch === epoch) {
+          const now = performance.now();
+          for (const [id, entry] of recentCreations) if (entry.until <= now || entry.epoch !== epoch) recentCreations.delete(id);
+          if (recentCreations.size >= 128) recentCreations.delete(recentCreations.keys().next().value);
+          recentCreations.set(thread.id, { epoch, until: now + 10000 });
+        }
         return { thread: sharedSummary({ ...thread, preview: thread.preview || data.text }) };
       },
       action: sharedAction

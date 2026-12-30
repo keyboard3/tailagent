@@ -27,8 +27,8 @@ export function useSentDiffs(epoch: Ref<string>) {
   }
 
   function remember(connection: string, before: View, after: View, text: string, sent: File[]) {
-    const diffs = sent.filter(file => /\.(diff|patch)$/i.test(file.name))
-    if (!diffs.length || epoch.value !== connection || before.id !== after.id || before.partial || after.partial ||
+    const previews = sent.filter(file => /\.(diff|patch)$/i.test(file.name) || /^image\/(png|jpeg|gif|webp)$/.test(file.type))
+    if (!previews.length || epoch.value !== connection || before.id !== after.id || before.partial || after.partial ||
         after.stop === 'unknown' || after.stop === 'not_sent' || !retains(before.messages, after.messages)) return
     const index = before.messages.length
     const message = after.messages[index]
@@ -37,7 +37,7 @@ export function useSentDiffs(epoch: Ref<string>) {
     const display = [text.trim() ? text : '', ...sent.map(file => '附件 · ' + file.name)].filter(Boolean).join('\n')
     if (message.text !== display && !message.text.startsWith(display + '\n\n[Codex Mobile 文件附件]\n')) return
     const files = new Map(sessions.get(after.id)?.files)
-    files.set(index, diffs)
+    files.set(index, previews)
     sessions.set(after.id, { prefix: after.messages.slice(0,index+1), files })
   }
 
@@ -45,5 +45,9 @@ export function useSentDiffs(epoch: Ref<string>) {
     const saved = sessions.get(id)
     return saved?.prefix[index]?.text === text ? saved.files.get(index) : undefined
   }
-  return { reconcile, remember, lookup }
+  return {
+    reconcile, remember,
+    lookup: (...args:Parameters<typeof lookup>)=>lookup(...args)?.filter(file=>/\.(diff|patch)$/i.test(file.name)),
+    images: (...args:Parameters<typeof lookup>)=>lookup(...args)?.filter(file=>! /\.(diff|patch)$/i.test(file.name))
+  }
 }

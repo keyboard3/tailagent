@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { ExternalLink, Grip, Maximize2, PanelTop, RefreshCw, X } from 'lucide-vue-next'
 import { previewUrl } from './previewLink'
+import LinkReader from './LinkReader.vue'
 
 const props = defineProps<{ source?: HTMLElement; hidden?: boolean }>()
 type Point = { x: number; y: number }
@@ -14,6 +15,13 @@ const menuButton = ref<HTMLButtonElement>()
 const preview = ref<Link>()
 const moveButton = ref<HTMLButtonElement>()
 const revision = ref(0)
+const reading = ref(true)
+// Keep public articles local to this conversation, never in persistent storage.
+const articles = new Map<string, { html: string; url: string; expires: number }>()
+function refreshPreview() {
+  if (reading.value && preview.value) articles.delete(preview.value.url.href)
+  revision.value++
+}
 const rect = ref<Bounds>()
 const viewport = ref<Bounds>({ x: 0, y: 0, width: 0, height: 0 })
 const margin = 8
@@ -198,6 +206,7 @@ function openPreview(link: Link | undefined) {
     rect.value = limit({ width, height: Math.min(470, view.height * .52),
       x: view.x + view.width - width - 14, y: view.y + 68 })
   }
+  reading.value = true
   preview.value = link
   dismissMenu()
   void nextTick(() => moveButton.value?.focus({ preventScroll: true }))
@@ -263,15 +272,19 @@ function movementKeys(event: KeyboardEvent, kind: Movement) {
           :title="preview.url.href" @pointerdown="startMovement($event, 'move')" @keydown="movementKeys($event, 'move')">
           <Grip :size="16" /><span>{{ preview.url.host }}</span>
         </button>
-        <button type="button" aria-label="刷新预览" title="刷新预览" @click="revision++"><RefreshCw :size="16" /></button>
+        <button type="button" aria-label="刷新预览" title="刷新预览" @click="refreshPreview"><RefreshCw :size="16" /></button>
         <a :href="preview.url.href" target="_blank" rel="noopener noreferrer" aria-label="在新标签页打开"
           title="在新标签页打开"><ExternalLink :size="16" /></a>
         <button type="button" aria-label="关闭浮窗" title="关闭浮窗" @click="closePreview"><X :size="19" /></button>
       </header>
-      <iframe :key="revision" :src="preview.url.href" :title="'网页预览 ' + preview.url.host"
-        referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
+      <div class="preview-modes" role="group" aria-label="预览方式">
+        <button type="button" :aria-pressed="reading" @click="reading = true">阅读</button>
+        <button type="button" :aria-pressed="!reading" @click="reading = false">原网页</button>
+      </div>
+      <LinkReader v-if="reading" :key="revision + preview.url.href" :url="preview.url.href" :articles="articles" />
+      <iframe v-else :key="revision" :src="preview.url.href" :title="'网页预览 ' + preview.url.host"></iframe>
       <footer>
-        <span>无法嵌入时可在新标签页打开</span>
+        <span>{{ reading ? '公开网页 · 仅显示正文' : '无法嵌入时可在新标签页打开' }}</span>
         <button type="button" class="floating-link-resize" aria-label="调整浮窗大小（方向键）" title="调整浮窗大小"
           @pointerdown="startMovement($event, 'resize')" @keydown="movementKeys($event, 'resize')"><Maximize2 :size="16" /></button>
       </footer>
@@ -291,6 +304,9 @@ function movementKeys(event: KeyboardEvent, kind: Movement) {
   display: flex; align-items: center; flex: none; min-width: 0; padding-inline: 4px;
 }
 .floating-link-window header { border-bottom: 1px solid var(--line); }
+.preview-modes { display:flex; padding: 3px 8px; border-bottom: 1px solid var(--line); }
+.floating-link-window .preview-modes button { min-height: 30px; padding: 0 12px; font-size: 13px; color: var(--muted); }
+.floating-link-window .preview-modes [aria-pressed=true] { color: var(--link); background: var(--control-hover); font-weight: 600; }
 .floating-link-window footer { justify-content: space-between; border-top: 1px solid var(--line); }
 .floating-link-window button, .floating-link-window a, .floating-link-menu button {
   display: flex; align-items: center; justify-content: center; flex: none; gap: 6px; box-sizing: border-box;

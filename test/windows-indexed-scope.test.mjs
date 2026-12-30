@@ -7,9 +7,10 @@ import test from 'node:test';
 import { createGateway } from '../src/gateway.mjs';
 import { createSharedWorkspace } from '../src/shared-workspace.mjs';
 
-async function fixture(t) {
+async function fixture(t, create = false) {
   const { DatabaseSync } = await import('node:sqlite');
-  const home = await mkdtemp(join(await realpath(tmpdir()), 'indexed-scope-'));
+  if (create) await mkdir('.tmp', { recursive: true });
+  const home = await mkdtemp(join(await realpath(create ? '.tmp' : tmpdir()), 'indexed-scope-'));
   const id = randomUUID();
   const path = join(home, '.codex', 'sessions', '2026', '12', '21', 'rollout-2026-12-21T10-20-30-' + id + '.jsonl');
   await mkdir(dirname(path), { recursive: true });
@@ -22,16 +23,16 @@ async function fixture(t) {
     payload: { id, creator_user_id: 'user', creator_account_id: 'account', ...overrides } }) + '\n');
   await header();
   const account = { userId: 'user', accountId: 'account', sessionId: 'session' };
-  const thread = { id, path, source: 'vscode', ephemeral: false };
+  const thread = { id, path, source: 'vscode', ephemeral: false, ...(create && { cwd: home, status: { type: 'idle' } }) };
   const options = { indexed: thread, direct: [], fallback: [] };
   const calls = [];
   const gateway = createGateway({
     windows: true, windowsIndexHome: home, sharedAvailable: async () => true,
-    identity: async () => account, sharedGuard: async () => ({ ok: false }),
+    identity: async () => account, sharedGuard: async () => ({ ok: create }),
     transport: {
       close() {},
       async request(method, params) {
-        if (options.list && method === 'project/list') return { data: [], nextCursor: null };
+        if ((options.list || create) && method === 'project/list') return { data: [], nextCursor: null };
         if (method === 'thread/list') {
           assert.equal(params.currentAccountOnly, true);
           assert.equal(params.archived, false);
@@ -49,6 +50,7 @@ async function fixture(t) {
           }
           if (params.useStateDbOnly) {
             calls.push('index');
+            if (create && !params.includedThreadIds) return { data: [thread], nextCursor: null };
             assert.deepEqual(params.includedThreadIds, [id]);
             assert.ok(params.limit > 1);
             if (options.unsupported) throw Object.assign(Error(), { rpcCode: -32602 });
@@ -59,6 +61,11 @@ async function fixture(t) {
           return { data: options[key], nextCursor: null };
         }
         calls.push(method);
+        if (method === 'thread/start' && create) {
+          assert.equal(params.cwd, home);
+          return { thread };
+        }
+        if (method === 'turn/start' && create) return { turn: { id: randomUUID() } };
         if (method === 'thread/read') return { thread };
         if (method === 'thread/turns/list') {
           if (options.switchAccount) account.accountId = 'other';
@@ -75,8 +82,26 @@ async function fixture(t) {
   const read = (suffix = '') => request('/threads/' + id + suffix, undefined, { method: 'GET', generation });
   const list = suffix => request('/threads' + suffix, undefined, { method: 'GET', generation });
   const badges = ticket => request('/unread?ticket=' + ticket, undefined, { method: 'GET', generation });
-  return { db, header, calls, read, options, thread, gateway, list, badges };
+  return { db, header, calls, read, options, thread, gateway, list, badges, generation };
 }
+
+test('a confirmed Windows creation uses its exact account index when the list has not caught up', async t => {
+  const { db, header, calls, read, options, gateway, generation } = await fixture(t, true);
+  const { projects } = await gateway.shared.projects();
+  const projectKey = projects.find(project => !project.temporary).key;
+  await gateway.shared.create({ clientId: randomUUID(), text: 'first', projectKey }, async () => {}, generation);
+  options.indexed = {};
+  calls.length = 0;
+  await read();
+  assert.deepEqual(calls.splice(0), ['index', 'thread/read', 'thread/turns/list', 'thread/read']);
+  await header({ creator_account_id: 'other' });
+  await assert.rejects(read(), { statusCode: 404 });
+  assert.deepEqual(calls.splice(0), ['index', 'thread/read']);
+  await header();
+  db.exec('UPDATE threads SET archived=1');
+  await assert.rejects(read(), { statusCode: 404 });
+  assert.deepEqual(calls.splice(0), ['index']);
+});
 
 test('Windows list publishes its cursor before badge lookup and verifies the exact candidate', async t => {
   const { list, calls, options, thread, badges, header } = await fixture(t);

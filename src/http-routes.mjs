@@ -8,6 +8,7 @@ import {validControl} from './windows-controller.mjs';
 import {browserBridge} from './collaboration.mjs';
 import {managementRequest} from './maintenance.mjs';
 import {isWebAsset} from './web-assets.mjs';
+import {serveReader} from './reader.mjs';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const unknown = {state:'unknown',message:'已记录此请求，请核对会话。消息仍可能稍后执行。'};
@@ -203,6 +204,12 @@ export function createRoutes({gateway,owner,workspace,startup,maintenance,record
             return json(res,error.statusCode,{state:'rejected',message:error.publicMessage})
           return fail(error.publicMessage?error.statusCode:503,error.publicMessage||'暂时无法确认主控服务、登录账号或会话状态，请在本机检查。')
         }
+      }
+      if (path==='/api/reader' && !diagnostics) {
+        if (req.method!=='GET') return fail(405,'操作不可用。');
+        if (h['x-mobile-request']!=='1' || linkHeader!==undefined || (remote && !(await identify(req))?.key))
+          return fail(403,'请使用本站工作区。');
+        return await serveReader(req,res,searchParams.get('url'));
       }
       const pushRoute=path==='/api/push'
       const webPush=pushRoute&&h['x-owner-generation']!==undefined

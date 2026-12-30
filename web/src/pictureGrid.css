@@ -1,0 +1,18 @@
+.picture-grid.picture-grid, .sent-files.assistant-pictures.picture-grid {
+  display:grid;
+  grid-template-columns:repeat(var(--picture-columns,2),minmax(0,1fr));
+  gap:8px;
+  width:min(100%,var(--picture-width,480px));
+  margin:8px 0 0;
+  padding:0;
+  list-style:none;
+  justify-content:start;
+}
+.picture-grid:has(> :only-child) { --picture-columns:1; --picture-width:320px }
+.picture-grid:has(> :nth-child(3)) { --picture-columns:3; --picture-width:600px }
+.assistant-pictures.picture-grid > .sent-picture, .picture-grid > .chat-thumbnail { min-width:0; width:100%; height:clamp(100px,20dvh,180px); background:var(--control); border-radius:12px }
+.picture-grid > :is(.sent-picture,.chat-thumbnail):only-child { height:clamp(140px,30dvh,260px) }
+.picture-grid > .sent-picture .sent-thumbnail { width:100%; height:100%; border-radius:12px }
+.picture-grid > .sent-file { min-width:0; overflow-wrap:anywhere }
+:is(.phone-message--user,.user-message) .chat-pictures.picture-grid { display:flex; flex-wrap:wrap; justify-content:flex-end; width:auto }
+:is(.phone-message--user,.user-message) .chat-pictures.picture-grid > .chat-thumbnail { width:72px; height:72px }

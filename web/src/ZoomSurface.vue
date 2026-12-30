@@ -4,7 +4,8 @@ import { ref, watch } from 'vue'
 // Resize the actual SVG/image viewport so the browser paints at the new
 // resolution. A transformed thumbnail can stay rasterized on mobile.
 const zoom = defineModel<boolean>('zoom', {required:true})
-const emit = defineEmits<{dismiss:[]}>()
+const props = defineProps<{gallery?:boolean}>()
+const emit = defineEmits<{dismiss:[]; navigate:[step:number]}>()
 const surface = ref<HTMLElement>()
 type Point = {x:number; y:number}
 const pointers = new Map<number, Point>()
@@ -16,6 +17,7 @@ let lastTap:Point | undefined
 let lastTime = 0
 let moved = false
 let background = false
+let multi = false
 function reset() {
   const el = surface.value
   const picture = el?.firstElementChild as HTMLElement | undefined
@@ -32,7 +34,17 @@ function down(e:PointerEvent) {
   pointers.set(e.pointerId,point(e))
   start = point(e)
   moved = pointers.size > 1
+  multi = moved
+  if (multi) clearDrag()
+  if (multi) lastTap = undefined
   background = e.target === surface.value
+}
+function clearDrag() {
+  surface.value?.style.removeProperty('translate')
+}
+function cancel(e:PointerEvent) {
+  pointers.delete(e.pointerId)
+  clearDrag()
 }
 function resize(ratio:number, from:Point, to:Point) {
   const el = surface.value!
@@ -63,6 +75,11 @@ function move(e:PointerEvent) {
   moved = true
   pointers.set(e.pointerId,after)
   if (pointers.size === 1) {
+    if (props.gallery && !zoom.value && !multi && surface.value) {
+      const dx=after.x-start.x, dy=after.y-start.y
+      surface.value.style.translate = Math.abs(dx)>Math.abs(dy) ? dx+'px 0' : '0 '+Math.max(0,dy)+'px'
+      return
+    }
     surface.value?.scrollBy(before.x-after.x,before.y-after.y)
     return
   }
@@ -70,7 +87,29 @@ function move(e:PointerEvent) {
   resize(distance(after,other)/Math.max(1,distance(before,other)), middle(before,other), middle(after,other))
 }
 function up(e:PointerEvent) {
-  if (!pointers.delete(e.pointerId) || moved || !start) return
+  clearDrag()
+  if (!pointers.delete(e.pointerId) || !start || multi) return
+  if (props.gallery) {
+    const dx = e.clientX-start.x, dy = e.clientY-start.y
+    if (moved || Math.hypot(dx,dy)>8) {
+      lastTap = undefined
+      if (zoom.value) return
+      if (Math.abs(dx)>48 && Math.abs(dx)>Math.abs(dy)*1.3) emit('navigate',dx<0?1:-1)
+      else if (dy>72 && dy>Math.abs(dx)*1.3) emit('dismiss')
+      return
+    }
+    if (background) return emit('dismiss')
+    if (lastTap && performance.now()-lastTime<350 && distance(lastTap,start)<32) {
+      if (zoom.value) { zoom.value=false; reset() }
+      else resize(2.5,start,start)
+      lastTap=undefined
+    } else {
+      lastTap=start
+      lastTime=performance.now()
+    }
+    return
+  }
+  if (moved) return
   const now = performance.now()
   if (lastTap && now-lastTime < 350 && distance(lastTap,start)<32) {
     zoom.value = false
@@ -93,8 +132,8 @@ function wheel(e:WheelEvent) {
 
 <template>
   <div ref="surface" class="zoom-surface" @pointerdown="down" @pointermove="move"
-    @pointerup="up" @lostpointercapture="pointers.delete($event.pointerId)"
-    @pointercancel="pointers.delete($event.pointerId)" @dragstart.prevent @wheel="wheel">
+    @pointerup="up" @lostpointercapture="cancel"
+    @pointercancel="cancel" @dragstart.prevent @wheel="wheel">
     <slot />
   </div>
 </template>
