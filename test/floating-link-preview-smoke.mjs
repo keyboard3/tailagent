@@ -106,8 +106,55 @@ try {
     await link.scrollIntoViewIfNeeded()
     const menu = page.getByRole('button', { name: '浮窗显示' })
     const direct = page.getByRole('button', { name: '浮窗', exact: true })
+    const reader = page.getByRole('article', { name: '网页正文' })
+    const endpoint = origin + '/api/reader?*'
+    await page.route(endpoint, route => {
+      if (route.request().headers()['x-reader-image'] === '1') {
+        assert.equal(new URL(route.request().url()).searchParams.get('url'), 'https://example.org/docs/test.gif')
+        return route.fulfill({contentType: 'image/gif', body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64')})
+      }
+      return route.fulfill({json: {
+      url: 'https://example.org/docs/start',
+      html: '<nav>排除导航</nav><main><h1>文档标题</h1><img src="test.gif" onload="throw Error()"><p>正文<a href="./more">更多</a></p><script>throw Error()</script><a href="javascript:alert(1)">危险</a><pre>code</pre></main>'
+      }})
+    })
     if (mobile) await direct.tap()
     else await direct.click()
+    await reader.getByText('文档标题').waitFor()
+    await reader.locator('img[src^="blob:"]').evaluate(img => img.decode())
+    assert.equal(await reader.locator('[onload]').count(), 0)
+    // Chrome reports the fixture's handler during inert template parsing.
+    if (String(errors[0]).startsWith('Executing inline event handler violates')) errors.shift()
+    assert.equal(await reader.locator('a').count(), 1)
+    assert.equal(await reader.locator('a').getAttribute('href'), 'https://example.org/docs/more')
+    assert.equal(await reader.locator('script,nav').count(), 0)
+    await page.unroute(endpoint)
+    const refreshReader = page.getByRole('button', { name: '刷新预览' })
+    if (process.env.TEST_MDN) {
+      for (const [path, title] of [
+        ['HTTP/Reference/Headers/X-Frame-Options', 'X-Frame-Options'],
+        ['HTTP/Reference/Headers/Content-Security-Policy/frame-ancestors', 'frame-ancestors'],
+        ['Progressive_web_apps/Manifest/Reference/display', 'display']
+      ]) {
+        const url = 'https://developer.mozilla.org/en-US/docs/Web/' + path
+        await page.route(endpoint, route => route.continue({url: origin + '/api/reader?url=' + encodeURIComponent(url)}), {times: 1})
+        const started = Date.now()
+        await refreshReader.click()
+        await reader.locator('h1').filter({hasText: title}).waitFor({timeout: 20000})
+        const first = Date.now() - started
+        assert.ok((await reader.innerText()).length > 500)
+        assert.ok(await reader.locator('pre').count())
+        assert.ok(await reader.locator('a[href^="https://"]').count())
+        await page.getByRole('button', { name: '关闭浮窗' }).click()
+        const reopened = Date.now()
+        await direct.click()
+        await reader.locator('h1').filter({hasText: title}).waitFor()
+        console.log('PASS MDN', mobile ? 'touch' : 'desktop', title, first, Date.now() - reopened)
+      }
+    }
+    await refreshReader.click()
+    await page.getByText(/无法读取公开正文/).waitFor()
+    await page.getByRole('button', { name: '原网页' }).click()
     await page.frameLocator('.floating-link-window iframe').getByText('预览已加载').waitFor()
     await page.getByRole('button', { name: '关闭浮窗' }).click()
     await page.locator('.floating-link-window').waitFor({ state: 'detached' })
@@ -128,6 +175,9 @@ try {
     }
     const panel = page.getByRole('region', { name: '网页浮窗' })
     const frame = panel.frameLocator('iframe')
+    await panel.getByRole('button', { name: '原网页' }).click()
+    assert.equal(await panel.locator('iframe').getAttribute('sandbox'), null)
+    assert.equal(await panel.locator('iframe').getAttribute('referrerpolicy'), null)
     await frame.getByRole('heading', { name: '预览已加载' }).waitFor()
     const original = await panel.boundingBox()
     await drag(page, cdp, panel.getByRole('button', { name: /移动浮窗/ }), -38, 46)

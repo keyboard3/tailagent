@@ -3,6 +3,7 @@ import {createServer} from 'node:http'
 import {createWebAssets,isWebAsset} from './web-assets.mjs'
 import {createServeIdentity} from './owner-identity.mjs'
 import {createPlatforms} from './platforms.mjs'
+import {serveReader} from '../../src/reader.mjs'
 
 import {parsePlatformUpload} from './platform-upload.mjs'
 
@@ -22,7 +23,7 @@ export function createCompanion({host,identify=createServeIdentity(host),platfor
     res.setHeader('X-Content-Type-Options','nosniff')
     res.setHeader('Referrer-Policy','no-referrer')
     res.setHeader('Cross-Origin-Resource-Policy','same-origin')
-    res.setHeader('Content-Security-Policy',"default-src 'self'; object-src 'none'; base-uri 'none'; frame-src https: http:; frame-ancestors 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'")
+    res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-src https: http:; frame-ancestors 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'")
     function json(status,body){
       if(res.destroyed||res.headersSent)return
       res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'})
@@ -40,11 +41,13 @@ export function createCompanion({host,identify=createServeIdentity(host),platfor
       const multipart=write&&contentType==='multipart/form-data'
       if(write&&(h.origin!==origin||(!multipart&&contentType!=='application/json')))return deny()
       const match=route.exec(path)||(!write&&activity.exec(path))
+      const reader=method==='GET'&&path.split('?',1)[0]==='/api/reader'
       const asset=!write&&isWebAsset(path)&&path!=='/sw.js'
-      if(!match&&!asset)return json(404,{message:'没有这个入口。'})
-      if(match&&h['x-mobile-request']!=='1')return deny()
+      if(!match&&!reader&&!asset)return json(404,{message:'没有这个入口。'})
+      if((match||reader)&&h['x-mobile-request']!=='1')return deny()
       const who=await identify(req,write)
       if(!who?.key)return deny()
+      if(reader)return await serveReader(req,res,new URL(path,origin).searchParams.get('url'))
       if(asset){
         const {status,headers,body}=await assets(path,h['accept-encoding'])
         if(status!==200)return json(404,{message:'请重新打开页面。'})
