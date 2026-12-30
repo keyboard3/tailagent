@@ -335,6 +335,7 @@ test('handoff reuses its initial Desktop inspection and checks the instance afte
 test('desk messages require explicit route, last turn, same account, no queue and exact client echo',async t=>{
   const f=await fixture(t)
   await f.action('desktop')
+  await assert.rejects(f.action('resume',{clientId:randomUUID()}),/桌面托管会话不支持继续执行/)
   await assert.rejects(f.action('send',{text:'wrong',clientId:randomUUID()}))
   f.status='inProgress'
   assert.equal((await f.detail()).desktop.canSend,false)

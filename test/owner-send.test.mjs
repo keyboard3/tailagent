@@ -6,7 +6,7 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {createOwnerSession} from '../src/owner-session.mjs'
 
-async function fixture(t,{cold=false,lock,change,queue=false,malformed=false}={}){
+async function fixture(t,{cold=false,lock,change,queue=false,malformed=false,status='completed'}={}){
   const dir=await mkdtemp(join(tmpdir(),'relay-send-'))
   t.after(()=>rm(dir,{recursive:true,force:true}))
   const id=randomUUID(),head=randomUUID(),prior=randomUUID(),calls=[]
@@ -20,7 +20,7 @@ async function fixture(t,{cold=false,lock,change,queue=false,malformed=false}={}
       if(malformed)return {data:[],nextCursor:'more'}
       if(change==='closed'&&checks===2)s.event('thread/closed',{threadId:id})
       if(change==='late'&&checks===2)await writeFile(join(dir,'pending-'+id),randomUUID())
-      return {data:[{id:change==='head'&&checks===2?randomUUID():head,status:'completed',items:[]}]}
+      return {data:[{id:change==='head'&&checks===2?randomUUID():head,status,items:[]}]}
     }
     if(method==='thread/queue/list')return {data:queue&&checks===2?[{}]:[]}
     if(method==='thread/resume'){loaded=true;return {thread:{id}}}
@@ -50,6 +50,45 @@ test('detail exposes only the context measurement for this thread and head turn'
   assert.deepEqual((await s.detail(id,false)).contextUsage,{used:85,size:200})
   s.event('thread/compacted',{threadId:id,turnId:head})
   assert.equal((await s.detail(id,false)).contextUsage,undefined)
+})
+test('resume starts an empty turn only for the latest interrupted idle Web session',async t=>{
+  for(const cold of [true,false]){
+    const f=await fixture(t,{cold,status:'interrupted'})
+    const clientId=randomUUID()
+    const data={action:'resume',clientId,expectedTurnId:f.head}
+    assert.equal((await f.s.action(f.id,data)).state,'accepted')
+    const starts=f.calls.filter(([method])=>method==='turn/start')
+    assert.equal(starts.length,1)
+    assert.deepEqual(starts[0][1],{threadId:f.id,clientUserMessageId:clientId,input:[]})
+    await assert.rejects(f.s.action(f.id,data))
+    assert.equal(f.calls.filter(([method])=>method==='turn/start').length,1)
+  }
+})
+test('resume rejects other terminal states, stale heads, ownership changes and message content',async t=>{
+  for(const options of [{status:'completed'},{status:'failed'},{status:'inProgress'},
+    {status:'interrupted',change:'head'},{status:'interrupted',lock:[12]},
+    {status:'interrupted',queue:true},{status:'interrupted',change:'account'}]){
+    const f=await fixture(t,options)
+    await assert.rejects(f.s.action(f.id,{action:'resume',clientId:randomUUID(),expectedTurnId:f.head}))
+    assert.ok(!f.calls.some(([method])=>method==='turn/start'))
+  }
+  for(const extra of [{text:'continue'},{files:[]},{review:true},{desktop:true},{expectedTurnId:null},{clientId:'invalid'}]){
+    const f=await fixture(t,{status:'interrupted'})
+    await assert.rejects(f.s.action(f.id,{action:'resume',clientId:randomUUID(),expectedTurnId:f.head,...extra}))
+    assert.ok(!f.calls.some(([method])=>method==='turn/start'))
+  }
+})
+test('a lost resume acknowledgement retains the receipt and never starts another turn',async t=>{
+  const f=await fixture(t,{status:'interrupted'})
+  const request=f.client.request
+  f.client.request=async(method,params)=>{
+    const result=await request(method,params)
+    if(method==='turn/start')throw Object.assign(new Error('lost acknowledgement'),{dispatched:true})
+    return result
+  }
+  await assert.rejects(f.s.action(f.id,{action:'resume',clientId:randomUUID(),expectedTurnId:f.head}),{uncertain:true})
+  await assert.rejects(f.s.action(f.id,{action:'resume',clientId:randomUUID(),expectedTurnId:f.head}))
+  assert.equal(f.calls.filter(([method])=>method==='turn/start').length,1)
 })
 
 test('transcript reads older turns once, in order, without writing or returning progress',async t=>{

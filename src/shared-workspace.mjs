@@ -181,7 +181,8 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       if (action === 'edit') requireState(id && body.confirmReplace === true && files === undefined &&
         typeof body.editItemId === 'string' && !!body.editItemId, '请确认替换最后一轮纯文本消息。', 400);
       requireState(!body.desktop && !body.accessMode && !body.review && !body.reviewOf, '此操作暂不可用。', 400);
-      requireState(typeof text === 'string' && (text.trim() || files?.length), '请填写消息或添加附件。', 400);
+      if (action === 'resume') requireState(id && text === undefined && files === undefined, '无效继续请求。', 400);
+      else requireState(typeof text === 'string' && (text.trim() || files?.length), '请填写消息或添加附件。', 400);
       if (files !== undefined) validateFiles(files);
     } catch (error) {
       if (id) return { state: 'rejected', message: error.message };
@@ -202,7 +203,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       if (id) {
         outcome = await gateway.send(id, {
           text, files, clientId, expectedTurnId, ...(action === 'edit' ? {sharedAction:'edit', editItemId:body.editItemId}
-            : {sharedAction:action === 'send' ? 'start' : 'steer'})
+            : {sharedAction:action === 'send' ? 'start' : action === 'resume' ? 'resume' : 'steer'})
         }, verify);
       } else {
         const { thread } = await shared.create({
@@ -335,7 +336,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     if (action === 'rename') return gateway.rename(id, body.name, verify);
     if (action === 'pin') return gateway.pin(id, body.pinned, verify);
     requireState(typeof turnId === 'string' && uuid.test(turnId), '当前轮次已变化，请刷新会话。');
-    if (action === 'send' || action === 'steer' || action === 'edit') return submit(id, body, scope, verify);
+    if (action === 'send' || action === 'steer' || action === 'edit' || action === 'resume') return submit(id, body, scope, verify);
     if (action === 'interrupt') return gateway.interrupt(id, turnId, verify);
     if (action === 'settings') {
       requireState(body.version, '会话设置尚未同步，请刷新后重试。');

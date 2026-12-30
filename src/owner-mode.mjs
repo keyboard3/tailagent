@@ -630,7 +630,7 @@ export function createOwnerMode({sharedWorkspace=false,host=createOwnerHost(),ga
       const allowed=control&&(data===undefined
         ? /^\/(?:verification\/[\w-]{43}|threads(?:\/[a-f0-9-]{36}(?:\/live)?)?|models|projects|account|(?:creations|verification-result)\/[a-f0-9-]{36})$/.test(path)||browserToolsRoute.test(path)
         : path==='/threads'||path==='/projects'||readReceipt.test(path)||
-          thread&&['send','steer','interrupt','answer','pin','rename','settings','review'].includes(data.action)||
+          thread&&['send','resume','steer','interrupt','answer','pin','rename','settings','review'].includes(data.action)||
           path==='/take'&&data.automatic===true||path==='/release'||path==='/cancel'||path==='/recheck')
       const platformPoll=data===undefined&&/^[/]platforms[/](hermes|deepseek)[/]activity$/.test(path)
       const external=control&&!Object.hasOwn(data??{},'files')&&(platformPoll||/^\/platforms(?:\/(?:hermes|deepseek)(?:\/[\w-]{43}(?:\/\d{1,12})?)?)?$/.test(path))

@@ -401,7 +401,14 @@ test('binds shared requests to a turn and rejects invalid control actions',async
   assert.equal((await post(randomUUID(),{'x-shared-turn':'steer/invalid'})).status,400);
   assert.equal((await control('interrupt')).status,200);
   assert.equal((await control('resume')).status,400);
-  assert.deepEqual(calls,[[id,'steer',turn],[id,'interrupt',turn]]);
+  const resume = clientId => fetch(origin+path+'/messages',{
+    method:'POST',headers:{origin,'content-type':'application/json','x-mobile-request':'1','x-shared-turn':'resume/'+turn},
+    body:JSON.stringify({clientId})});
+  const clientId=randomUUID();
+  assert.equal((await post(randomUUID(),{'x-shared-turn':'resume/'+turn})).status,400);
+  assert.equal((await (await resume(clientId)).json()).state,'accepted');
+  assert.equal((await (await resume(clientId)).json()).state,'unknown');
+  assert.deepEqual(calls,[[id,'steer',turn],[id,'interrupt',turn],[id,'resume',turn]]);
 });
 
 test('shared creation requires same origin and deduplicates concurrent submissions', async t => {

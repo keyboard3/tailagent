@@ -211,6 +211,23 @@ test('shared submission passes only explicit shared action and never retries unk
   await assert.rejects(call('/threads/' + id, { ...body, action: 'desktop' }), { statusCode: 404 });
 });
 
+test('shared resume accepts an empty request and retains submission deduplication', async t => {
+  const { gateway, call, id, turnId } = await fixture(t);
+  const body = { action: 'resume', clientId: randomUUID(), expectedTurnId: turnId };
+  const calls = [];
+  gateway.send = async (threadId, data, verify) => {
+    await verify();
+    calls.push([threadId, data]);
+    return { state: 'accepted' };
+  };
+  assert.equal((await call('/threads/' + id, body)).state, 'accepted');
+  assert.equal((await call('/threads/' + id, body)).state, 'unknown');
+  assert.deepEqual(calls, [[id, { text: undefined, files: undefined, clientId: body.clientId,
+    expectedTurnId: turnId, sharedAction: 'resume' }]]);
+  assert.equal((await call('/threads/' + id, { ...body, clientId: randomUUID(), text: 'continue' })).state, 'rejected');
+  assert.equal(calls.length, 1);
+});
+
 test('fast lists skip unread lookup while full lists retain the latest unread reply', async t => {
   const { call, shared, id, turnId, itemId } = await fixture(t);
   const replies = shared.pageReplies;
