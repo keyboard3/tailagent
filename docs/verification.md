@@ -1,6 +1,6 @@
 # TailAgent testing and verification
 
-[Roadmap](../README.md#roadmap) · [Live checks (Chinese)](live-acceptance.md) · [简体中文](verification.zh-CN.md)
+[README](../README.md) · [Live checks (Chinese)](live-acceptance.md) · [简体中文](verification.zh-CN.md)
 
 ## Local tests
 
@@ -20,7 +20,7 @@ Use `npm.cmd run doctor` on Windows for the local desktop check. On macOS, `npm 
 
 ## Verification on 2026-12-28
 
-Both Windows endpoints matched an independent build. Nine browser regression suites passed. The Mac service worker matched that build, but its entry JavaScript and CSS differed. Run `node scripts/check-live-build.mjs dist` on each computer to compare the running web app with its expected build. See the [results and Mac checks](live-acceptance.md#安装进度).
+These historical checks at `0b64fe2` predate the Windows shared workspace. Both Windows endpoints matched an independent build. Nine browser regression suites passed. The Mac service worker matched that build, but its entry JavaScript and CSS differed. Run `node scripts/check-live-build.mjs dist` on each computer to compare the running web app with its expected build. See the [results and Mac checks](live-acceptance.md#安装进度).
 
 ### R1 · Unified inbox
 
@@ -46,6 +46,8 @@ R5 passed an offline install from the lockfile, a build and 16 focused tests in 
 
 The R6 [round trip](../test/collaboration-roundtrip.test.mjs) uses two local HTTP listeners with simulated OS, Git and Codex behavior to test device access, one-time approval, read-only creation and reporting. [Failure cases](../test/collaboration.test.mjs) cover revision drift, lost receipts, expiry and partial replies. The [mobile UI test](../test/collaboration-smoke.mjs) covers drafts, approval and plain-text reports. Follow the [live checklist](collaboration.md#验收) to verify a real Safari issue on two computers.
 
+At the time, candidates for later work included Claude Code support, browser and app window previews, and remote control with separate authorization.
+
 ## Reading space in an earlier build
 
 These screenshots and the animation document an earlier layout. See the [README](../README.md) for the current interface.
@@ -66,4 +68,4 @@ The screenshots and animation use fictional conversations and may show the earli
 
 ## Maintaining the roadmap
 
-When an iteration starts, gets blocked or passes verification, update the date, status and next step in both READMEs in the same change. Record blockers and link to test results or a release when verified. Iteration numbers give the delivery order. Release dates are still open.
+When an iteration starts, gets blocked or passes verification, update the date, status and next step in both versions of this document in the same change. Record blockers and link to test results or a release when verified. Iteration numbers give the delivery order. Release dates are still open.

@@ -20,7 +20,7 @@
 - `/opt/homebrew/bin/tailscale`
 - `/usr/local/bin/tailscale`
 
-Windows 的前台 Serve 需要 10443 空闲，且不能已有其他路由代理本机 4327。Mac 可复用与[配置步骤](../README.zh-CN.md#macos)完全一致的专用 HTTPS 路由。不要重置其他服务的路由。
+Windows 的前台 Serve 需要 10443 空闲，且不能已有其他路由代理本机 4327。Mac 可复用与[配置步骤](#配置手机访问)完全一致的专用 HTTPS 路由。不要重置其他服务的路由。
 
 ## Codex 共享工作区
 
@@ -127,6 +127,44 @@ Windows 和 Mac 的桌面应用与 Relay 使用同一 App Server。Windows 沿�
 
 已注册 Windows 登录任务时，在安装根目录运行 `.\scripts\restart-windows-manager.ps1 -EnsureRunning` 检查或恢复服务。日常重启用 `.\scripts\restart-windows-manager.ps1`。若显示 `PENDING`，先核对状态，避免重复重启。详见 [Windows 管理器说明](../WINDOWS.md#windows-管理器与系统更新)。
 
-## 可选的 macOS 登录自启
+## macOS 共享启动与手机访问
 
-参阅[macOS 共享登录自启](../README.zh-CN.md#macos)。已有共享连接时，单独启动 Relay 可以复用连接。旧版仅启动网页的登录项无法建立共享连接。
+Mac 的 Codex 工作区要求 Desktop 和 Relay 连接同一个官方 App Server。连接或写锁无法核实时暂停写入，保留原有锁。已有共享连接时可运行 `npm start`，手动启动 Relay 不会退出桌面。旧版仅绑定机器的推送订阅需在当前账号下重新开启。
+
+在本机或通过同账号验证的直连网页中，可从侧栏新建共享会话，也可在会话空闲时点击输入框下方的模型，调整模型、思考强度、执行权限和审批策略。未修改的设置沿用桌面配置。完全访问需要额外确认。运行时可在网页处理命令、文件变更和本轮权限请求。涉及秘密输入或无法完整展示的请求请在 Desktop 处理。
+
+### 首次建立共享连接与登录自启
+
+需要手机访问时，安装前先看[如何设置 HTTPS 主机名](#配置手机访问)。构建后，在固定安装目录以当前用户运行 `npm run shared:install`。下次登录时先启动官方服务和网页，网页显示连接进度。**若 ChatGPT.app 已独立运行，程序会等任务空闲后自动请求退出整个应用，再指定共享连接重新打开，其他窗口也可能关闭。** 已正确连接时直接复用。安装保留原 Relay 环境，可指定 `MOBILE_TAILNET_HOST` 和 `MOBILE_RELAY_PORT`（默认 4327，已有转发到 4329 时设置为 4329）。安装不会更改 Tailscale 路由。
+
+- 首次安装且没有加载旧登录服务时，停止手动运行的 Relay 后可运行 `npm run shared:start` 立即执行上述启动流程。
+- `npm run shared:status` 分别显示本脚本是否已安装和实时连接状态。正常连接显示 `shared`。日志和备份位于 `~/Library/Application Support/TailAgent/shared/`。
+- 更新 Node 或移动目录后重新安装。运行 `npm run shared:uninstall` 可还原安装前的登录配置。安装和卸载均不终止当前会话，注销再登录后生效。请在注销后再删除安装目录。
+
+### 配置手机访问
+
+先按[快速开始](../README.zh-CN.md#快速开始)限制私网权限并检查端口。手机访问需要 Tailscale CLI、`jq` 和配置 [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) 的权限。手动启动网页时使用以下命令。若使用登录自启，将命令末尾的 `npm start` 换成 `npm run shared:install`，再按上节启动，不要同时启动两个 Relay。
+
+```sh
+MOBILE_TAILNET_HOST="$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")'):10443" npm start
+```
+
+另开终端。若 10443 空闲，运行以下命令。若已有专用 HTTPS 根路由指向 `http://127.0.0.1:4327`，只需核对状态。
+
+```sh
+tailscale serve --bg --https=10443 http://127.0.0.1:4327
+tailscale serve status
+```
+
+Mac 的 Serve 路由在网页退出后仍然保留。要关闭该入口，运行 `tailscale serve --https=10443 off`，并单独停止网页进程。
+
+## 移动客户端
+
+| 使用方式 | 如何开始 |
+| --- | --- |
+| 手机浏览器 | [打开私网地址](#连接排查)，无需编译移动端。 |
+| 主屏幕网页应用（PWA） | 在浏览器里将网页添加到主屏幕，可选开启[网页通知](#windows-与-mac-的系统通知)。 |
+| iPhone · iOS 16.2+ | 在 Mac 上[用 Xcode 构建并安装](../mobile/README.zh-CN.md#ios)。连接 Mac 上的 Relay 还可开启 [Codex 通知和实时活动](../mobile/README.zh-CN.md#ios-任务通知与实时活动)。 |
+| Android 8.0+ | 用 Android Studio 或 Gradle [打包调试 APK](../mobile/README.zh-CN.md#android)。目前使用 WebView，尚未接入原生推送。 |
+
+两个 App 都加载 Relay 提供的私网网页。**`npm run build` 只构建网页。** 网页改动在电脑端更新即可，原生代码改动需要重新打包 App。签名、安装、首次连接和常见问题见[移动端指南](../mobile/README.zh-CN.md)。

@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md) · [简体中文](guide.zh-CN.md)
 
-[Connection checks](#connection-checks) · [Handoff](#codex-handoff) · [Inbox](#respond-to-requests) · [Review](#review-results) · [Notifications](#windows-and-mac-notifications) · [Assistants](#local-assistants-experimental) · [Attachments](#images-and-documents) · [Updates](#updates-and-rollback)
+[Connection checks](#connection-checks) · [Shared workspace](#codex-shared-workspace) · [Inbox](#respond-to-requests) · [Review](#review-results) · [Notifications](#windows-and-mac-notifications) · [Assistants](#local-assistants-experimental) · [Attachments](#images-and-documents) · [Updates](#updates-and-rollback)
 
 ## Connection checks
 
@@ -20,9 +20,15 @@ If `tailscale` works in your shell but the panel cannot find it, check its locat
 - `/opt/homebrew/bin/tailscale`
 - `/usr/local/bin/tailscale`
 
-Windows starts Serve in the foreground. Port 10443 must be free and no other route may already proxy local port 4327. On Mac you can reuse a dedicated HTTPS route that matches the [setup instructions](../README.md#macos) exactly. Leave unrelated routes intact.
+Windows starts Serve in the foreground. Port 10443 must be free and no other route may already proxy local port 4327. On Mac you can reuse a dedicated HTTPS route that matches the [setup instructions](#configure-phone-access) exactly. Leave unrelated routes intact.
+
+## Codex shared workspace
+
+On Windows and Mac, Desktop and Relay connect to the same App Server. Follow the [quick start](../README.md#quick-start) for your host. Once connected, open or create a thread locally or over a verified same-account direct connection. Continue in Desktop without handing the thread back. If the connection drops or a write is uncertain, check the thread in Desktop before resending.
 
 ## Codex handoff
+
+The following handoff steps apply only to legacy Web control.
 
 1. In the sidebar, select **接管电脑** from the host's loopback page or a verified Tailscale browser on the same account. TailAgent verifies that tasks are idle and requests a normal desktop shutdown. Web control starts only after the app exits and session write locks clear. If the handoff stalls, check **查看交接** and leave the write locks intact.
 2. In **Web 主控** (Web control), direct browsers share the workspace and read status. Running threads appear above unread replies, then pinned threads. A reply is marked read when it comes into view. Drafts stay in each browser.
@@ -141,11 +147,55 @@ For managed updates, record the installed revision and enable the optional manag
 
 For a registered Windows login task, run `.\scripts\restart-windows-manager.ps1 -EnsureRunning` from the installation root to check or recover the service. Use `.\scripts\restart-windows-manager.ps1` for a planned restart. If the result is `PENDING`, check status before retrying. See [Windows supervisor instructions](../WINDOWS.md#windows-管理器与系统更新).
 
+## macOS shared startup and phone access
+
+The Mac workspace requires Desktop and Relay to share the bundled App Server. Writes pause when the connection or writer lock cannot be verified. With an existing shared connection, run `npm start`. Manual Relay startup leaves Desktop running. Re-enable notifications for the current account if your previous subscription was machine-only.
+
+On a local or verified same-account direct connection, create shared chats from the sidebar. While a chat is idle, select the model below the composer to change the model, reasoning effort, sandbox or approval policy. Unchanged settings follow Desktop. Full access requires explicit confirmation. Review commands, file changes and turn-scoped permissions in the browser. Handle secret inputs and incomplete requests in Desktop.
+
+### First shared connection and login startup
+
+For phone access, [set the HTTPS hostname](#configure-phone-access) when installing. After building, run `npm run shared:install` as the current user from a stable installation directory. At the next graphical login, the official server and Relay start first. **If ChatGPT.app is running independently, the launcher waits for idle tasks, requests a normal quit of the entire app and reopens it with the shared connection. Other windows may close.** An existing verified connection is reused. Set `MOBILE_TAILNET_HOST` and `MOBILE_RELAY_PORT` during installation as needed. The default port is 4327. Match your existing proxy port. The installer leaves Tailscale routes untouched.
+
+- For a fresh installation with no existing jobs loaded, stop any manual Relay and run `npm run shared:start` to run this startup sequence immediately.
+- `npm run shared:status` reports installation and live connection separately. Look for `shared`. Logs and backups live in `~/Library/Application Support/TailAgent/shared/`.
+- Reinstall after moving the checkout or changing Node paths. Run `npm run shared:uninstall` to restore prior login jobs. Installation and removal leave running sessions alone and take effect on logout and login. Keep the directory until logout.
+
+### Configure phone access
+
+First restrict private access and check the port as described in the [quick start](../README.md#quick-start). For phone access, install the Tailscale CLI and `jq` and make sure you can configure [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve). For manual startup, use the command below. For login startup, replace `npm start` with `npm run shared:install` and follow the startup steps above. Run only one Relay.
+
+```sh
+MOBILE_TAILNET_HOST="$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")'):10443" npm start
+```
+
+In a second terminal, run the following commands if 10443 is free. If a dedicated HTTPS root route already points to `http://127.0.0.1:4327` on that port, just check its status.
+
+```sh
+tailscale serve --bg --https=10443 http://127.0.0.1:4327
+tailscale serve status
+```
+
+On Mac, the route persists after the web app exits. Run `tailscale serve --https=10443 off` to remove that route and stop the web process separately.
+
+## Mobile apps
+
+| On your phone | How to get started |
+| --- | --- |
+| Browser | [Open the private URL](#connection-checks). No mobile build required. |
+| Home Screen web app (PWA) | Add the page to your Home Screen from the browser. [Web notifications](#windows-and-mac-notifications) are optional. |
+| iPhone · iOS 16.2+ | [Build and run in Xcode on a Mac](../mobile/README.md#ios). A Mac Relay also supports [Codex alerts and Live Activities](../mobile/README.md#ios-notifications). |
+| Android 8.0+ | [Build a debug APK](../mobile/README.md#android) with Android Studio or Gradle. The WebView app has no native push support. |
+
+Both apps load the same private page from Relay. **`npm run build` builds the web UI only.** Deploy web changes on the host. Rebuild the app when its native code changes. See the [mobile guide](../mobile/README.md) for signing, installation, first connection and troubleshooting.
+
 ## Optional macOS LaunchAgent
+
+This older web-only login job cannot establish a shared connection. Use it only if you already have one and do not use the shared login job.
 
 For an unmanaged installation, stop the manually started server after building. Copy the [example](local.tailagent.web.plist.example) to `~/Library/LaunchAgents/local.tailagent.web.plist`. Replace the two placeholders with the absolute Node executable path (`node -p process.execPath`) and the project directory (`pwd`). Update the Node path if you remove that runtime.
 
-The example is loopback-only. For private remote access, first complete the [Tailscale setup](../README.md#macos). Add an `EnvironmentVariables` dictionary with the same literal `MOBILE_TAILNET_HOST` value used for manual startup. Shell substitutions do not run inside a plist.
+The example is loopback-only. For private remote access, first complete the [Tailscale setup](#configure-phone-access). Add an `EnvironmentVariables` dictionary with the same literal `MOBILE_TAILNET_HOST` value used for manual startup. Shell substitutions do not run inside a plist.
 
 ```sh
 plutil -lint ~/Library/LaunchAgents/local.tailagent.web.plist

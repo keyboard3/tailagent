@@ -1,6 +1,6 @@
 # TailAgent 测试与验收
 
-[迭代计划](../README.zh-CN.md#迭代计划) · [真机验收记录](live-acceptance.md) · [English](verification.md)
+[返回首页](../README.zh-CN.md) · [真机验收记录](live-acceptance.md) · [English](verification.md)
 
 ## 本地验证
 
@@ -19,6 +19,8 @@ npm run test:upload
 Windows 使用 `npm.cmd run doctor` 检查桌面连接。macOS 使用 `npm run test:live` 检查本机桌面和守护进程。报告问题时请去掉真实会话内容、私网域名、账号信息及本机路径。
 
 ## 2026-12-28 验收进度
+
+以下为 `0b64fe2` 的历史记录，早于 Windows 共享工作区。
 
 Windows 的本机和私网入口均与独立构建一致，9 组浏览器回归通过。Mac 的通知脚本与该构建一致，入口 JS 和 CSS 有差异。请在各自电脑上运行 `node scripts/check-live-build.mjs dist`，将运行中的网页与预期构建比对。详见[验收记录与 Mac 本机核验步骤](live-acceptance.md#安装进度)。
 
@@ -46,6 +48,8 @@ R5 在 Windows 隔离目录用锁定依赖离线安装并构建，16 项专项�
 
 R6 的[双端回传测试](../test/collaboration-roundtrip.test.mjs)在两个本地 HTTP 服务间完成授权、单次审批、只读创建和报告回传，模拟了 Git、Codex 和操作系统。[异常测试](../test/collaboration.test.mjs)覆盖版本漂移、回执丢失、过期和非最终答复。[手机界面测试](../test/collaboration-smoke.mjs)验证草稿、审批和纯文本报告。按[验收说明](collaboration.md#验收)继续真实双机测试。
 
+当时的后续候选包括 Claude Code 接入、浏览器和应用窗口预览，以及单独授权的远程操作。
+
 ## 早期版本的阅读区对比
 
 以下截图和动图记录了早期版本的布局。当前界面见[首页](../README.zh-CN.md)。
@@ -66,4 +70,4 @@ R6 的[双端回传测试](../test/collaboration-roundtrip.test.mjs)在两个本
 
 ## 维护迭代计划
 
-迭代开始、受阻或通过验收时，在同一次变更中更新两份 README 的日期、状态和下一步。受阻时写明原因，通过验收后附测试记录或版本链接。迭代编号表示交付顺序，发布日期另行确定。
+迭代开始、受阻或通过验收时，在同一次变更中更新本页中英文版 的日期、状态和下一步。受阻时写明原因，通过验收后附测试记录或版本链接。迭代编号表示交付顺序，发布日期另行确定。
