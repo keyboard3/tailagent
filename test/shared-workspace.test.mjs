@@ -610,7 +610,7 @@ test('conversation link lookup rechecks generation before returning a summary', 
   await assert.rejects(call(path), {statusCode:409});
 });
 
-test('shared lists filter executions before pagination and merge native unread state for pins and chats', async t => {
+test('shared lists include native exec pins without adding executions to recent chats or unread notifications', async t => {
   const { createGateway } = await import('../src/gateway.mjs');
   const { records, account } = await fixture(t);
   const row = (source, pinned = false) => ({
@@ -633,9 +633,10 @@ test('shared lists filter executions before pagination and merge native unread s
       assert.equal(method, 'thread/list');
       const target = params.includedThreadIds?.[0];
       if (target) return { data: [unread, pinned, exec, missing, read].filter(r => r.id === target), readStates: states, nextCursor: null };
-      sources.push(params.sourceKinds);
+      sources.push([!!params.sectionId, params.sourceKinds]);
       // Also check the defensive filter when a server ignores sourceKinds.
-      const data = params.sectionId ? [exec, pinned] : params.cursor ? [exec, unread] : [read, missing, exec, archived];
+      const data = params.sectionId ? [exec, pinned, row('exec'), { ...row('exec', true), attachedToThreadId: pinned.id }]
+        : params.cursor ? [exec, unread] : [read, missing, exec, archived];
       return { data, readStates: states, nextCursor: params.sectionId || params.cursor ? null : 'next' };
     }
   };
@@ -646,13 +647,14 @@ test('shared lists filter executions before pagination and merge native unread s
   const { generation } = await request('/status', undefined, { method: 'GET' });
   const list = (path = '/threads') => request(path, undefined, { method: 'GET', generation });
   const first = await list();
-  assert.deepEqual(first.threads.map(r => r.id), [pinned.id, read.id, missing.id]);
-  assert.deepEqual(first.threads.map(r => !!r.unreadReply), [true, false, false]);
+  assert.deepEqual(first.threads.map(r => r.id), [exec.id, pinned.id, read.id, missing.id]);
+  assert.deepEqual(first.threads.map(r => !!r.unreadReply), [false, true, false, false]);
   assert.equal(first.nextCursor, 'next');
   const next = await list('/threads?cursor=next');
   assert.deepEqual(next.threads.map(r => r.id), [unread.id]);
   assert.ok(next.threads[0].unreadReply);
-  assert.deepEqual(sources, Array(3).fill(['vscode', 'cli']));
+  assert.equal(first.threads[0].pinned, true);
+  assert.deepEqual(sources, [[false, ['vscode', 'cli']], [true, ['vscode', 'cli', 'exec']], [false, ['vscode', 'cli']]]);
   assert.deepEqual(turns, [pinned.id, unread.id]);
   states[unread.id].firstUnread = null;
   assert.equal((await list('/threads?cursor=next')).threads[0].unreadReply, undefined);
@@ -662,7 +664,7 @@ test('shared lists filter executions before pagination and merge native unread s
   const { scope } = await request.notificationStatus();
   assert.equal(await request.unreadTurn(scope, unread.id), undefined);
   assert.equal(await request.unreadTurn(scope, pinned.id), 'turn');
-  const receipt = await request('/threads/' + pinned.id + '/read', first.threads[0].unreadReply,
+  const receipt = await request('/threads/' + pinned.id + '/read', first.threads[1].unreadReply,
     { method:'POST', generation });
   assert.equal(receipt.cleared, true);
   assert.equal(await request.unreadTurn(scope, pinned.id), undefined);

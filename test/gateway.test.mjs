@@ -1237,6 +1237,53 @@ test('workspace merges subscribed tool starts with history without exposing priv
   assert.doesNotMatch(JSON.stringify(done),/private-call|PRIVATE_CODE|PRIVATE_RESULT/);
 });
 
+test('shared idle pin requires control, current authorization and a stable idle target', async t => {
+  let allowed = false;
+  const { gateway, modes, calls } = await fixture(t, { sharedGuard: async () => ({ ok: allowed }) });
+  const idle = { ...seed, status: { type: 'idle' } };
+  const verify = async () => {};
+  modes.listings = [idle];
+  await assert.rejects(gateway.pin(id, true, verify), { statusCode: 409 });
+  allowed = true;
+  await assert.rejects(gateway.pin(id, true, async () => { throw Error('revoked'); }), /revoked/);
+  for (const patch of [{status:{type:'active'}}, {status:{type:'systemError'}},
+    {attachedToThreadId:secondId}, {section:customSection}]) {
+    modes.listings = [idle];
+    await assert.rejects(gateway.pin(id, true, async () => {
+      modes.listings = [{ ...idle, ...patch }];
+    }), { statusCode: 409 });
+    await assert.rejects(gateway.pin(id, true, verify), { statusCode: 409 });
+  }
+  assert.equal(moves(calls).length, 0);
+  modes.listings = [idle];
+  assert.deepEqual(await gateway.pin(id, true, verify), { state:'confirmed', pinned:true });
+  assert.deepEqual(moves(calls).map(c => c.params), [{threadId:id, sectionId:pinnedSection.id}]);
+  modes.listings = [{ ...idle, status:{type:'active'}, section:pinnedSection }];
+  await assert.rejects(gateway.pin(id, false, verify), {statusCode:409});
+  assert.equal(moves(calls).length, 1);
+});
+
+test('shared exec pin supports history and guarded sends, and leaves the list when unpinned', async t => {
+  const { gateway, modes, calls } = await fixture(t, { sharedGuard: async () => ({ ok: true }) });
+  const pin = { ...seed, source: 'exec', section: pinnedSection };
+  modes.pins = modes.listings = [pin];
+  modes.thread = { ...pin, status: { type: 'idle' }, canAcceptDirectInput: true };
+  const list = () => gateway.list(null, { chatsOnly: true });
+  assert.deepEqual((await list()).threads.map(row => row.id), [id]);
+  const verify = async () => {};
+  const history = await gateway.history(id, null, { currentOnly: true, verify });
+  assert.deepEqual(history.shared, { turnId: latest.id, active: false });
+  const message = { ...input, sharedAction: 'start', expectedTurnId: latest.id };
+  assert.equal((await gateway.send(id, message, verify)).state, 'accepted');
+  assert.equal(calls.filter(c => c.method === 'turn/start').length, 1);
+  modes.listings = modes.pins = [modes.thread];
+  assert.equal((await list()).threads[0].canPin, true);
+  assert.deepEqual(await gateway.pin(id, false, verify), { state: 'confirmed', pinned: false });
+  assert.deepEqual(moves(calls).map(c => c.params), [{ threadId: id, sectionId: null }]);
+  modes.pins = [];
+  assert.deepEqual((await list()).threads, []);
+});
+
 test('shared Desktop resumes idle history, sends, steers and stops without queue or wake', async t => {
   const { gateway, modes, calls, wakes } = await fixture(t, {
     guard: async () => ({ ok: false }), sharedGuard: async () => ({ ok: true })

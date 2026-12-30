@@ -152,6 +152,8 @@ function desktopSummary(thread) {
 // Only current-account workspace responses may derive titles from preview text.
 function sharedSummary(thread) {
   const summary = desktopSummary(thread);
+  if (thread.attachedToThreadId != null) summary.canPin = false;
+  else if (thread.status?.type === 'idle') summary.canPin = isPinEligible(thread) && sectionPinState(thread.section) !== undefined;
   if (Number.isSafeInteger(thread.createdAt)) summary.createdAt = thread.createdAt;
   summary.title = sharedTitle(thread.name, thread.preview);
   if (Number.isSafeInteger(thread.recencyAt)) summary.recencyAt = thread.recencyAt;
@@ -595,7 +597,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
   async function previewList(account) {
     const [page, pins, projects] = await Promise.all([
       threadPage({ chatsOnly: true, useStateDbOnly: true }),
-      pinnedThreads(true, undefined, chatSources),
+      sharedPins(),
       loadProjects(modelTransport).catch(() => null)
     ]);
     const recent = page.data.filter(t => isOrdinary(t) && chatSources.includes(t.source));
@@ -608,7 +610,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
   // Replay the index from its own head. Discovery cursors never enter this
   // chain, and no raw index cursor is returned to a discovery caller.
   async function indexExtension(account, depth) {
-    const pins = await pinnedThreads(true, undefined, chatSources);
+    const pins = await sharedPins();
     const evidence = [...pins.threads];
     const prefix = [];
     const seen = new Set();
@@ -673,16 +675,22 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     throw failure(503, unavailable);
   }
 
-  async function pinnedThreads(currentAccountOnly, id, sources = sourceKinds) {
+  // Only native pins opt standalone exec threads into shared chat discovery.
+  async function sharedPins() {
+    const pins = await pinnedThreads(true);
+    return { ...pins, threads: pins.threads.filter(t => t.source !== 'exec' || t.attachedToThreadId == null) };
+  }
+
+  async function pinnedThreads(currentAccountOnly, id) {
     const limit = id ? 1 : 100;
     const response = await query('thread/list', {
-      limit, currentAccountOnly, archived: false, sourceKinds: sources,
+      limit, currentAccountOnly, archived: false, sourceKinds,
       sectionId: pinnedSection, sortKey: 'section_position', useStateDbOnly: true, modelProviders: [],
       ...(id ? { includedThreadIds: [id] } : {})
     });
     const { data, nextCursor } = checkedPage(response, null, limit);
     if (id && nextCursor !== null) throw failure(502, unavailable);
-    const threads = data.filter(thread => isOrdinary(thread) && sources.includes(thread.source) && sectionPinState(thread.section) === true);
+    const threads = data.filter(thread => isOrdinary(thread) && sectionPinState(thread.section) === true);
     return { threads, nextCursor, readStates: response.readStates };
   }
 
@@ -740,11 +748,14 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     return thread;
   }
 
-  async function readMovablePinState(id) {
+  async function readMovablePinState(id, shared) {
     const thread = await readPinThread(id);
     const state = sectionPinState(thread.section);
     if (state === undefined) throw failure(409, '无法确认会话分组，或会话已属于其他分组。');
-    if (thread.status?.type !== 'notLoaded') throw failure(409, '无法确认会话处于未加载状态。');
+    if (shared && (thread.attachedToThreadId != null || sending.has(id))) throw failure(409, '当前会话暂时无法更新置顶。');
+    if (thread.status?.type !== 'notLoaded' && !(shared && thread.status?.type === 'idle')) {
+      throw failure(409, '会话正在使用或状态未确认，请稍后再更新置顶。');
+    }
     return state;
   }
 
@@ -1426,7 +1437,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       const sources = chatsOnly ? chatSources : sourceKinds;
       const reading = threadPage({ cursor: inputCursor(cursor), useStateDbOnly: stateOnly || undefined, chatsOnly });
       const extras = chatsOnly && !cursor ? Promise.all([
-        skipPins ? null : pinnedThreads(true, undefined, chatSources).catch(() => null),
+        skipPins ? null : sharedPins().catch(() => null),
         loadProjects(modelTransport).catch(() => null)
       ]) : null;
       const page = await reading;
@@ -1499,12 +1510,13 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       if (movingSections.size >= 16) throw failure(503, unavailable);
       movingSections.add(id);
       try {
-        if (await readMovablePinState(id) === pinned) return { state: 'confirmed', pinned };
-        const restriction = verify ? (await sharedGuard(id)).ok ? '' : unavailable : await verifyDesktop(id);
+        const shared = typeof verify === 'function';
+        if (await readMovablePinState(id, shared) === pinned) return { state: 'confirmed', pinned };
+        const restriction = shared ? (await sharedGuard(id)).ok ? '' : unavailable : await verifyDesktop(id);
         if (restriction) throw failure(409, restriction);
-        // Recheck after the guard. The server move does not accept an expected section.
-        if (await readMovablePinState(id) === pinned) return { state: 'confirmed', pinned };
         await verify?.();
+        // Recheck runtime and section after authorization. Move has no expected-state parameter.
+        if (await readMovablePinState(id, shared) === pinned) return { state: 'confirmed', pinned };
 
         try {
           await (verify ? sharedTransport : transport).request('thread/section/move', { threadId: id, sectionId: pinned ? pinnedSection : null });
@@ -1590,7 +1602,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
             typeof text !== 'string' || (!files?.length && !text.trim()) || Buffer.byteLength(text) > 64 * 1024)) {
         throw failure(400, '消息 ID 或正文无效。');
       }
-      if (sending.has(id)) throw failure(409, busy);
+      if (sending.has(id) || (verify && movingSections.has(id))) throw failure(409, busy);
       if (sending.size >= 16) throw failure(503, unavailable);
       sending.add(id);
       let upload;
