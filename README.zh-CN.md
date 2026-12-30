@@ -1,6 +1,6 @@
-# TailAgent
+# TailAgent — Codex 网页版与手机客户端
 
-**在手机上跟进电脑里的 Codex、Hermes 和 DeepSeek Harness 会话。**
+**支持 OpenAI Codex、Hermes Agent 和 DeepSeek Harness 的自托管 Web 与移动客户端。**
 
 TailAgent 在你的 Windows 电脑或 Mac 上运行。通过 Tailscale 私网，用手机浏览器、主屏幕网页应用或自行构建的 iOS、Android 客户端连接。助手和项目留在原电脑上，远程使用时请保持电脑联网并避免休眠。
 
@@ -73,9 +73,9 @@ npm run doctor
 
 | 助手与模式 | 会话能力 | 待答与审批 |
 | --- | --- | --- |
-| Codex · 共享工作区 | 新建、续聊、追加指令、打断、查看执行过程 | 在手机处理受支持的问题和审批 |
-| Hermes（实验） | 桌面网关支持续聊、加载历史和查看工具摘要，可回退到 ACP | 网关报告等待时，提示到 Hermes 处理 |
-| DeepSeek Harness（实验） | 按项目浏览，通过 ACP 续聊，历史预览取决于本机日志和运行环境 | 不从 ACP 推断待办 |
+| Codex Web UI 与手机 App · 共享工作区 | 新建、续聊、追加指令、打断、查看执行过程 | 在手机处理受支持的问题和审批 |
+| Hermes Agent Web UI（实验） | 桌面网关支持续聊、加载历史和查看工具摘要，可回退到 ACP | 网关报告等待时，提示到 Hermes 处理 |
+| DeepSeek Harness Web UI（实验） | 按项目浏览，通过 ACP 续聊，历史预览取决于本机日志和运行环境 | 不从 ACP 推断待办 |
 
 工具权限和费用沿用各助手的本机配置。[平台切换与限制](docs/guide.zh-CN.md#本机平台切换实验)
 

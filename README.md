@@ -1,6 +1,6 @@
-# TailAgent
+# TailAgent — Codex Web UI & Mobile App
 
-**Follow Codex, Hermes and DeepSeek Harness conversations from your phone.**
+**A self-hosted web and mobile client for OpenAI Codex, Hermes Agent and DeepSeek Harness.**
 
 Run TailAgent on your Windows PC or Mac. Connect over your private Tailscale network from a mobile browser, a Home Screen web app or a self-built iOS or Android app. Your assistants and projects stay on your computer. Keep it awake and online.
 
@@ -73,9 +73,9 @@ npm run doctor
 
 | Assistant and mode | Conversations | Questions and approvals |
 | --- | --- | --- |
-| Codex · Shared workspace | Start, resume, steer, interrupt and inspect execution steps | Respond to supported requests on your phone |
-| Hermes (experimental) | Resume, load history and see tool summaries through the desktop gateway, with ACP fallback | When the gateway reports a wait, respond in Hermes |
-| DeepSeek Harness (experimental) | Browse by project and resume via ACP. History previews depend on local logs and runtime support. | No pending requests inferred from ACP |
+| Codex Web UI & Mobile App · Shared workspace | Start, resume, steer, interrupt and inspect execution steps | Respond to supported requests on your phone |
+| Hermes Agent Web UI (experimental) | Resume, load history and see tool summaries through the desktop gateway, with ACP fallback | When the gateway reports a wait, respond in Hermes |
+| DeepSeek Harness Web UI (experimental) | Browse by project and resume via ACP. History previews depend on local logs and runtime support. | No pending requests inferred from ACP |
 
 Each assistant uses its own local permissions and billing settings. [Assistant setup and limits](docs/guide.md#local-assistants-experimental)
 
