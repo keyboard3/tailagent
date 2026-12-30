@@ -330,7 +330,7 @@ async function api(path:string,body?:Record<string,unknown>,generation?:string):
       }else if(path!=='/status'&&!busy.value&&(res.status===403||res.status===409))void refresh()
       const threadWrite=/^\/threads\/[0-9a-f-]{36}$/.test(path)&&(body?.action==='send'||body?.action==='steer')
       if(data?.state==='rejected'&&(threadWrite||(generation&&path==='/threads')||(!path.startsWith('/platforms/')&&requestBody instanceof FormData)))return data
-      throw new Error(data.message||'请刷新后核对控制状态。')
+      throw Object.assign(new Error(data.message||'请刷新后核对控制状态。'), {status:res.status})
     }
     if (data?.state === 'accepted' && (body?.action === 'send' || body?.action === 'steer')) {
       const times = /^prepare;dur=([\d.]+), dispatch;dur=([\d.]+)(?:,|$)/.exec(res.headers.get('Server-Timing') ?? '')

@@ -45,6 +45,8 @@ const runId=randomUUID()
 const project = {key:'p'.repeat(43),name:'测试项目',parent:'工作区'}
 let available = false
 let submissions = 0
+let createdId, creationReads = 0
+const gates = Array.from({length:3},()=>Promise.withResolvers())
 const fullList = Promise.withResolvers()
 try {
   const page = await browser.newPage({...devices['iPhone 13']})
@@ -75,6 +77,8 @@ try {
       // Exercise snapshot progress updates without an open streaming connection.
       if (req.method() === 'GET' && threads.some(row => target === '/threads/'+row.id+'/live'))
         return await route.fulfill({status:204})
+      const summary = threads.find(row => target === '/threads/'+row.id+'/summary')
+      if (req.method() === 'GET' && summary) return await route.fulfill({json:{thread:summary}})
       if (req.method() === 'POST') {
         if(target.endsWith('/read')){
           const row=unread.find(r=>target==='/threads/'+r.id+'/read')
@@ -117,6 +121,7 @@ try {
         assert.equal(req.postDataJSON().confirmFull,true)
         submissions++
         const threadId = randomUUID()
+        createdId = threadId
         threads.unshift({id:threadId,title:'新会话',updatedAt:Date.now()/1000})
         return await route.fulfill({json:{state:'accepted',threadId}})
       }
@@ -125,6 +130,16 @@ try {
         await fullList.promise
       }
       const row = threads.find(t=>target==='/threads/'+t.id)
+      if (createdId && row?.id === createdId) {
+        creationReads++
+        if (creationReads >= 2 && creationReads <= 4) await gates[creationReads-2].promise
+        if (creationReads === 1 || creationReads === 3)
+          return await route.fulfill({status:404,json:{message:'找不到当前可访问的会话。'}})
+        if (creationReads === 2) return await route.fulfill({json:{
+          activeId:runId,requests:[],settings:{},turns:[{id:runId,status:'inProgress',
+            items:[{id:'user',kind:'user',text:'创建测试会话'}]}]
+        }})
+      }
       if(row?.id===id && running)return await route.fulfill({json:{
         turns:[{id:runId,status:'inProgress',edits,activity:{total:1,thinking:!commandProgress,groups:[{kind:'command',total:1,running:0,failed:0}]},
           steps:[{after:null,kind:'list',state:'done',count:1},{after:'a',kind:'search',state:'done',count:2},{after:'a',kind:'command',state:'done',count:3},{after:'p',kind:'read',file:'activity.ts',state:'done',count:1},...toolSteps(toolStatus),...(commandProgress ? [{after:'p',kind:'command',state:'done',count:2}] : [])],
@@ -325,6 +340,14 @@ try {
   await page.getByRole('checkbox',{name:/完全访问/}).check()
   assert.equal(await page.getByLabel('新会话草稿').inputValue(),'创建测试会话')
   await page.getByLabel('创建并发送').click()
+  const echo = page.locator('.phone-echo').filter({hasText:'创建测试会话'})
+  for (let i=0;i<2;i++) {
+    await echo.waitFor()
+    assert.equal(await page.getByText(/暂时无法打开这段会话|找不到当前可访问的会话/).count(),0)
+    gates[i*2].resolve()
+    await echo.waitFor({state:'hidden'})
+    if (!i) gates[1].resolve()
+  }
   await page.getByText('新会话的答复').waitFor()
   assert.equal(submissions,1)
   if (!windows) {
@@ -346,6 +369,7 @@ try {
   console.log(host+' workspace smoke passed')
 } finally {
   fullList.resolve()
+  gates.forEach(gate=>gate.resolve())
   await browser.close()
   if (errors.length) throw errors[0]
 }

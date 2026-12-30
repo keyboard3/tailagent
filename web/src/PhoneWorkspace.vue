@@ -203,6 +203,9 @@ const detail = ref<Detail>()
 const recentTurns = new Map<string, Turn[]>()
 const cachedTurns = shallowRef<Turn[]>([])
 const firstMessage = ref('')
+let firstDetailUntil = 0
+let creationEcho = ''
+let retryCreation = false
 const draft = ref(restore('draft', selectedId.value))
 const needsReview = ref(false)
 const reviewDraft = ref('')
@@ -889,8 +892,14 @@ async function readThread(id: string, read: number, preview = false): Promise<bo
     if (result.turns.length) recentTurns.set(id, result.turns)
     if (recentTurns.size > 5) recentTurns.delete(recentTurns.keys().next().value!)
     detail.value = result
+    retryCreation = false
     if (pendingVisit === id) rememberVisit(id)
     if (result.turns.length) firstMessage.value = ''
+    if (result.turns.some(turn =>
+      turn.status === 'completed' || turn.status === 'failed' || turn.status === 'interrupted')) {
+      firstDetailUntil = 0
+      creationEcho = ''
+    }
     if (!result.desktop) reclaimWaiting.value = false
     syncError.value = ''
     if(!props.busy)rechecking.value=false
@@ -949,6 +958,16 @@ async function readThread(id: string, read: number, preview = false): Promise<bo
       cachedTurns.value = []
       recentTurns.delete(id)
       if (shared) detail.value = undefined
+      // Discovery can lag even after the first successful read. Only show the
+      // local message while access is unverified, never cached server content.
+      retryCreation = shared && performance.now() < firstDetailUntil &&
+        error instanceof Error && 'status' in error && error.status === 404 &&
+        error.message === '找不到当前可访问的会话。' && !syncError.value
+      if (retryCreation) {
+        firstMessage.value = creationEcho
+        return false
+      }
+      if (shared) firstMessage.value = ''
       syncError.value = readableError(error, '无法同步会话。')
     }
     return false
@@ -1038,6 +1057,9 @@ function composeNew(key = '', rows: Thread[] = []) {
   chrome.reset()
   firstOutput = undefined
   selectedId.value = ''
+  retryCreation = false
+  creationEcho = ''
+  firstDetailUntil = 0
   pending.value = null
   loading.value = false
   checking.value = false
@@ -1061,7 +1083,13 @@ function created(id: string, message: string) {
   catch { pinError.value = '浏览器无法保存新会话置顶。' }
   selectOpened(id)
   if(combinedList.value)feed?.refresh()
-  if (selectedId.value === id) firstMessage.value = message
+  if (selectedId.value === id) {
+    firstMessage.value = message
+    if (shared) {
+      creationEcho = message
+      firstDetailUntil = performance.now() + 12000
+    }
+  }
   void readList(true)
 }
 const linkPanel = ref<HTMLDialogElement>()
@@ -1154,6 +1182,9 @@ function select(id: string, target?:RequestTarget, opened = false) {
   firstOutput = undefined
   selectedId.value = id
   firstMessage.value = ''
+  retryCreation = false
+  creationEcho = ''
+  firstDetailUntil = 0
   answerHolds.value=savedHolds()
   emit('selected', id)
   store('selected', id)
@@ -1781,7 +1812,7 @@ onMounted(() => {
   timer = window.setInterval(() => {
     if (document.hidden || props.busy || action.value || checking.value) return
     ++pollCount
-    const fast = shared ? !!activeId.value :
+    const fast = shared ? retryCreation || !!activeId.value || performance.now() < firstDetailUntil :
       desktop.value && (activeId.value || pending.value?.queued || latestTurn.value?.status === 'unknown')
     const full = pollCount % 15 === 0
     if (fast || shared && pending.value?.accepted && !activeId.value || (pollCount % 3 === 0 && (desktop.value || pending.value?.queued || !connected.value)) || full)
