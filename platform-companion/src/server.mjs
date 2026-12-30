@@ -22,7 +22,7 @@ export function createCompanion({host,identify=createServeIdentity(host),platfor
     res.setHeader('X-Content-Type-Options','nosniff')
     res.setHeader('Referrer-Policy','no-referrer')
     res.setHeader('Cross-Origin-Resource-Policy','same-origin')
-    res.setHeader('Content-Security-Policy',"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'")
+    res.setHeader('Content-Security-Policy',"default-src 'self'; object-src 'none'; base-uri 'none'; frame-src https: http:; frame-ancestors 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'")
     function json(status,body){
       if(res.destroyed||res.headersSent)return
       res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'})

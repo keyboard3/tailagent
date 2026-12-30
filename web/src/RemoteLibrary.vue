@@ -5,6 +5,7 @@ import { ArrowLeft, ChevronRight, Folder, Pin, RefreshCw } from 'lucide-vue-next
 import { projectLabel, titleOf, type Thread, type Turn } from './thread'
 import PlatformMenu from './PlatformMenu.vue'
 import MessageBody from './MessageBody.vue'
+import FloatingLinkPreview from './FloatingLinkPreview.vue'
 import CopyAnswer from './CopyAnswer.vue'
 import QuickSwitch from './QuickSwitch.vue'
 import { takeVisitTarget, visit } from './recent'
@@ -135,6 +136,7 @@ onBeforeUnmount(()=>{++seq;clearInterval(timer)})
     <footer class="remote-tools">
       <QuickSwitch :current="selected" :items="rows" :ready="!openingInitial&&!loading&&!error" @select="loadOpened"/>
     </footer>
+    <FloatingLinkPreview v-if="selected" :key="selected" :source="library" />
   </main>
 </template>
 <style scoped>

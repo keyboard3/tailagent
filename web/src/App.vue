@@ -22,6 +22,7 @@ import AttachmentFile from './AttachmentFile.vue'
 import AttachmentDiff from './AttachmentDiff.vue'
 import { attachmentLimit, attachmentsMaxBytes, isClipboardImage, prepareAttachment } from './attachments'
 import MessageBody from './MessageBody.vue'
+import FloatingLinkPreview from './FloatingLinkPreview.vue'
 import CopyAnswer from './CopyAnswer.vue'
 import ChatImages from './ChatImages.vue'
 import ConnectionStatus from './ConnectionStatus.vue'
@@ -2274,6 +2275,7 @@ onBeforeUnmount(() => {
         <p v-if="handoffLoading" role="status">正在核对并打开刚才的会话…</p>
         <p v-else>在最近会话里选择一项，继续桌面端的工作。</p>
       </div>
+      <FloatingLinkPreview v-if="selected" :key="selected.id" :source="timeline" :hidden="drawerOpen" />
     </main>
   </div>
 </template>

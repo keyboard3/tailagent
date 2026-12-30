@@ -18,6 +18,7 @@ import QuickSwitch from './QuickSwitch.vue'
 import { activate } from './recent'
 import { type External, names, localGet, localSet } from './platform'
 import MessageBody from './MessageBody.vue'
+import FloatingLinkPreview from '../../../web/src/FloatingLinkPreview.vue'
 import { parseMessage } from './markdown'
 import { platformSuggestion } from '../../../web/src/platformSuggestion'
 import PlatformSteps from '../../../web/src/PlatformSteps.vue'
@@ -782,6 +783,7 @@ onBeforeUnmount(()=>{
         </form>
         <div v-if="current?.channel && model && !small" class="composer-caption">{{ model }}</div>
       </footer>
+      <FloatingLinkPreview v-if="current" :key="current.id" :source="timeline" :hidden="small && drawer" />
     </main>
   </div>
 </template>

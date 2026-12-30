@@ -37,7 +37,7 @@ export function createRoutes({gateway,owner,workspace,startup,maintenance,record
     res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Cross-Origin-Resource-Policy','same-origin');
-    res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'");
+    res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-src https: http:; frame-ancestors 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'");
     let ownerMultipart=false;
     const fail = (code,message) => json(res,code,ownerMultipart?{state:'rejected',message}:{message});
     const h=req.headers;

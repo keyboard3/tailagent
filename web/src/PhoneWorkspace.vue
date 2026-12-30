@@ -44,6 +44,7 @@ import ChatImages from './ChatImages.vue'
 import SentPicture from './SentPicture.vue'
 import SentDiff from './SentDiff.vue'
 import MessageBody from './MessageBody.vue'
+import FloatingLinkPreview from './FloatingLinkPreview.vue'
 import AnswerActions from './AnswerActions.vue'
 import CopyAnswer from './CopyAnswer.vue'
 import { projectLabel, questionReplies, questionReply, type QuestionChoice, titleOf, type Thread, type ThreadSettings, type Turn, type UnreadReply } from './thread'
@@ -2217,6 +2218,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </template>
+      <FloatingLinkPreview v-if="selectedId && !creating" :key="selectedId" :source="timeline" :hidden="drawerOpen" />
     </main>
   </div>
 </template>

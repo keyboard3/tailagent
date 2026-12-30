@@ -24,6 +24,7 @@ import { activate, takeVisitTarget, visit } from './recent'
 import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import { type External, names, localGet, localSet } from './platform'
 import MessageBody from './MessageBody.vue'
+import FloatingLinkPreview from './FloatingLinkPreview.vue'
 import { parseMessage } from './markdown'
 import { platformSuggestion } from './platformSuggestion'
 import AnswerActions from './AnswerActions.vue'
@@ -826,6 +827,7 @@ onBeforeUnmount(()=>{
         </form>
         <div v-if="current?.channel && model && !small" class="composer-caption">{{ model }}</div>
       </footer>
+      <FloatingLinkPreview v-if="current" :key="current.id" :source="timeline" :hidden="small && drawer" />
     </main>
   </div>
 </template>
