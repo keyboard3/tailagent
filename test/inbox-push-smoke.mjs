@@ -60,6 +60,12 @@ const server = createServer(async (request, response) => {
       calls.push({ channel, action: body.action })
       if (body.action === 'subscribe') binding = channel
       if (body.action === 'unsubscribe') binding = undefined
+      if (body.action === 'test') {
+        assert.equal(binding, channel)
+        assert.ok(!('seen' in body))
+        if (channel === 'desktop') return json(response, { reason: 'network', message: endpoint }, 503)
+        return json(response, { sent: true })
+      }
       return json(response, { subscribed: binding === channel })
     }
     if (request.method !== 'GET') writes.push(path)
@@ -142,10 +148,16 @@ try {
   await openAccount()
   assert.ok((await phoneGet).ok())
   await ownerSettings.getByText(/锁屏可接收待答和待审批提醒/).waitFor()
+  const phoneTestButton = button(ownerSettings, '发送测试通知')
+  assert.equal(await phoneTestButton.count(), 0)
   const ownerSubscribe = waitForPush(page, 'subscribe')
   await button(ownerSettings, '开启系统通知').tap()
   assert.deepEqual(await (await ownerSubscribe).json(), { subscribed: true })
   await ownerSettings.getByText('此设备已开启待办通知。').waitFor()
+  const phoneTest = waitForPush(page, 'test')
+  await phoneTestButton.tap()
+  assert.deepEqual(await (await phoneTest).json(), { sent: true })
+  await ownerSettings.getByRole('status').filter({ hasText: '推送服务已接受测试通知' }).waitFor()
 
   mode = 'desktop'
   const desktopSync = waitForPush(page, 'sync')
@@ -159,6 +171,12 @@ try {
   await page.locator('.push-enable').tap()
   assert.deepEqual(await (await desktopSubscribe).json(), { subscribed: true })
   assert.equal(binding, 'desktop')
+  const desktopTest = waitForPush(page, 'test')
+  await page.locator('.push-test').tap()
+  assert.equal((await desktopTest).status(), 503)
+  const desktopTestStatus = page.locator('#push-status').filter({ hasText: '暂时无法连接推送服务' })
+  await desktopTestStatus.waitFor()
+  assert.ok(!(await desktopTestStatus.innerText()).includes(endpoint))
 
   mode = 'phone'
   const phoneSync = waitForPush(page, 'sync')
@@ -170,6 +188,7 @@ try {
   assert.deepEqual(await (await unsubscribe).json(), { subscribed: false })
   assert.equal(binding, undefined)
   assert.equal(await page.evaluate(() => localStorage.getItem('mock-inbox-subscription')), null)
+  assert.equal(await phoneTestButton.count(), 0)
   await button(ownerSettings, '关闭账号与用量').tap()
 
   await button(page, '快速切换会话').tap()

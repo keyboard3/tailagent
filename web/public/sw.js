@@ -20,6 +20,24 @@ async function windows() {
 self.addEventListener('push', event => {
   let data
   try { data = event.data?.json() } catch { return }
+  if (data?.kind === 'test') {
+    event.waitUntil(self.registration.showNotification('TailAgent 测试通知', {
+      body: '这台设备可以接收通知。', icon: '/icon-192.png?v=2', tag: 'tailagent-test',
+    }))
+    return
+  }
+  const taskTitle = new Map([
+    ['longRunning', '任务仍在运行'],
+    ['failed', '任务失败'],
+    ['interrupted', '任务已中断'],
+  ]).get(data?.kind)
+  if (taskTitle && typeof data.threadId === 'string' && threadIdPattern.test(data.threadId)) {
+    event.waitUntil(self.registration.showNotification(taskTitle, {
+      icon: '/icon-192.png?v=2', tag: 'task-' + data.threadId, renotify: true,
+      data: { threadId: data.threadId },
+    }))
+    return
+  }
   if (data?.kind !== undefined || data?.eventId !== undefined) {
     const title = inboxTitles.get(data.kind)
     const { eventId } = data

@@ -274,8 +274,10 @@ export function createRoutes({gateway,owner,workspace,startup,maintenance,record
         catch { return fail(400,'通知请求无效。'); }
         try {
           const result=await push.handle(input,channel);
+          if (result.sent===true) return json(res,200,{subscribed:true,sent:true});
           return json(res,200,{subscribed:result.subscribed===true});
         } catch (error) {
+          if (error.pushReason) return json(res,error.statusCode,{reason:error.pushReason,message:'测试通知发送失败。'});
           if (error.reason==='provider') return json(res,400,{reason:'provider',message:'暂不支持该推送服务。'});
           return fail([400,403,409,429].includes(error.statusCode)?error.statusCode:503,'通知设置未能保存。');
         }

@@ -6,7 +6,7 @@ const storageKey = 'codex-mobile:push:v1'
 const tagPrefix = 'reply-'
 
 type Status = 'checking' | 'on' | 'off' | 'repair'
-type Action = 'subscribe' | 'sync' | 'unsubscribe'
+type Action = 'subscribe' | 'sync' | 'unsubscribe' | 'test'
 type Identity = { turnId: string; itemId: string }
 
 function readSetting() {
@@ -59,6 +59,23 @@ function activationError(cause: unknown, registering: boolean, host: string) {
   return name === 'AbortError'
     ? `${allowed}浏览器中止了推送注册，未提供可识别的原因（P2-abort）。`
     : `${allowed}浏览器未能建立推送订阅（P2-device）。`
+}
+
+function testError(cause: unknown, host: string) {
+  if (cause instanceof PushRequestError) {
+    switch (cause.reason) {
+      case 'expired': return '设备订阅已过期，请关闭系统通知后重新开启。'
+      case 'provider': return '此浏览器的推送服务暂不支持。'
+      case 'network': return `${host}暂时无法连接推送服务，请检查出站网络后重试。`
+      case 'limited': return '发送测试通知过于频繁，请稍后再试。'
+      case 'unbound': return '当前设备的通知订阅未绑定，请关闭系统通知后重新开启。'
+      case 'rejected': return '推送服务拒绝了测试通知，请稍后再试。'
+      case 'proxy': return `${host}的推送代理配置有误，请检查代理设置后重试。`
+    }
+    if (cause.status === 403) return `${host}拒绝了测试通知请求，请核对当前账号和连接后重试。`
+    return `测试通知发送失败（HTTP ${cause.status}），请稍后再试。`
+  }
+  return `未能确认测试通知已发送，请检查与${host}的连接后重试。`
 }
 
 async function activeRegistration() {
@@ -132,6 +149,8 @@ export function usePush(options: {
   const status = ref<Status>(enabled.value ? 'checking' : 'off')
   const busy = ref(false)
   const error = ref('')
+  const testing = ref(false)
+  const testMessage = ref('')
   const preparation = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
   let registration: ServiceWorkerRegistration | undefined
   let serverKey: Uint8Array<ArrayBuffer> | undefined
@@ -151,7 +170,7 @@ export function usePush(options: {
     }))
   })
   const seen = computed(() => snapshot.value.slice(0, 24))
-  const message = computed(() => {
+  const settingMessage = computed(() => {
     if (!supported) return '当前环境不支持系统通知。iPhone 或 iPad 可从主屏幕上的应用图标打开后再试。'
     if (error.value) return error.value
     if (busy.value) return closing.value ? '正在关闭系统通知…' : '正在开启系统通知…'
@@ -165,6 +184,9 @@ export function usePush(options: {
   })
   const showEnable = computed(() => supported && !closing.value && (status.value === 'off' || status.value === 'repair'))
   const showDisable = computed(() => supported && (closing.value || (enabled.value && !busy.value)))
+  const showTest = computed(() => supported && enabled.value && status.value === 'on')
+  const message = computed(() => showTest.value && testMessage.value
+    ? `${settingMessage.value} ${testMessage.value}` : settingMessage.value)
 
   function saveSetting(value?: 'on' | 'closing') {
     enabled.value = value === 'on'
@@ -174,12 +196,34 @@ export function usePush(options: {
     } catch { /* Use the setting in memory for this page. */ }
   }
 
-  function post(action: Action, current: PushSubscription, rows?: typeof seen.value) {
-    return pushRequest<{ subscribed: boolean }>({
+  function post<T = { subscribed: boolean }>(action: Action, current: PushSubscription, rows?: typeof seen.value) {
+    return pushRequest<T>({
       method: 'POST',
       headers: { ...options.headers, 'Content-Type': 'application/json', 'X-Mobile-Request': '1' },
       body: JSON.stringify({ action, subscription: current.toJSON(), seen: rows }),
     })
+  }
+
+  async function sendTest() {
+    if (!showTest.value || busy.value || testing.value || !subscription) return
+    if (Notification.permission !== 'granted') {
+      testMessage.value = '系统通知权限已关闭。请在浏览器或系统设置中允许通知后重试。'
+      return
+    }
+    const current = subscription
+    testing.value = true
+    testMessage.value = '正在发送测试通知…'
+    try {
+      const result = await post<{ sent: boolean }>('test', current)
+      if (result.sent !== true) throw new Error('Push test was not accepted')
+      if (current === subscription && showTest.value) {
+        testMessage.value = '推送服务已接受测试通知，请查看此设备的通知中心。'
+      }
+    } catch (cause) {
+      if (current === subscription && showTest.value) testMessage.value = testError(cause, host)
+    } finally {
+      testing.value = false
+    }
   }
 
   async function prepare() {
@@ -271,7 +315,7 @@ export function usePush(options: {
   }
 
   async function disable() {
-    if (busy.value) return
+    if (busy.value || testing.value) return
     busy.value = true
     closing.value = true
     saveSetting('closing')
@@ -429,6 +473,7 @@ export function usePush(options: {
     checkCurrentMode()
     void prepare()
   })
+  watch(showTest, visible => { if (!visible) testMessage.value = '' })
   if (replyFeed) watch([seen, replyFeed.feedRevision], () => { requestSync(); requestSurfaceUpdate() })
   onMounted(() => {
     mounted = true
@@ -448,5 +493,5 @@ export function usePush(options: {
     document.removeEventListener('visibilitychange', checkCurrentMode)
   })
 
-  return { busy, message, preparation, showEnable, showDisable, enable, disable }
+  return { busy, message, preparation, showEnable, showDisable, showTest, testing, enable, disable, sendTest }
 }

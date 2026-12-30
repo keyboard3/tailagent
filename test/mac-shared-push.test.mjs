@@ -18,7 +18,7 @@ test('shared notifications stay scoped, deduplicate both clients and stop on uns
   const sent = [];
   const account = { userId: 'u', accountId: 'a', sessionId: 'session' };
   const id = randomUUID();
-  const item = { thread: { id }, turnId: 'desktop', itemId: 'first', at: Date.now() + 1000 };
+  const item = { thread: { id }, turnId: 'desktop', itemId: 'first', at: 0 };
   let attention;
   let reads = 0;
   let switchDuringRead = false;
@@ -49,6 +49,8 @@ test('shared notifications stay scoped, deduplicate both clients and stop on uns
     assert.ok(condition());
   };
   await handle('subscribe');
+  // Windows may spend more than a second protecting the initial state.
+  item.at = Date.now() + 1;
   await until(() => sent.length === 1 && reads >= 3);
   service.close();
   service = await start();

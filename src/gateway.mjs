@@ -1,7 +1,7 @@
 import { worktreeChanges } from './worktree-changes.mjs';
 import { worktreeInfo } from './worktree.mjs';
 import { readWindowsIndex } from './windows-index.mjs';
-import { readWindowsHeader, readContextUsage } from './windows-rollout.mjs';
+import { readWindowsHeader, readWindowsEvent, readContextUsage } from './windows-rollout.mjs';
 import { hashProjectKey, sharedTitle, temporaryDirectory } from './shared-display.mjs';
 import { sharedSteps } from './shared-steps.mjs';
 import { desktopActivity } from './owner-activity.mjs';
@@ -53,6 +53,13 @@ const imagePageLimit = 64;
 const replyTurnLimit = 4;
 const replyPageLimit = 3;
 const taskListPageLimit = 3;
+const taskNoticeWindow = 24 * 60 * 60_000;
+const firstLongRunningNotice = 10 * 60_000;
+const longRunningNoticeInterval = 30 * 60_000;
+
+function taskTime(seconds, now) {
+  return Number.isSafeInteger(seconds) && seconds > 0 && seconds * 1000 <= now ? seconds * 1000 : undefined;
+}
 
 function failure(statusCode, message) {
   return Object.assign(new Error(message), { statusCode });
@@ -957,6 +964,93 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
 
   const tasks = createTaskFeed({ listThreads: listTaskThreads, readTurn: readTaskTurn });
 
+  function createTaskNotifications() {
+    let activeTurns = new Map();
+    let terminalTurns = new Map();
+    let pending;
+
+    async function refresh() {
+      const { data, readStates } = await notificationPage();
+      const now = Date.now();
+      const active = new Map();
+      const terminal = new Map();
+      const events = [];
+      const distinct = new Map(data.filter(t => isOrdinary(t) && chatSources.includes(t.source) &&
+        t.attachedToThreadId == null).map(t => [t.id, t]));
+      const rows = distinct.values();
+      await Promise.all(Array.from({ length: 2 }, async () => {
+        for (const thread of rows) {
+          const { id, status } = thread;
+          const updatedAt = taskTime(thread.updatedAt, now);
+          const previous = activeTurns.get(id);
+          const running = status?.type === 'active' && Array.isArray(status.activeFlags) &&
+            activeStatus(status.activeFlags) === 'running';
+          const ended = ['idle', 'notLoaded'].includes(status?.type) && updatedAt >= now - taskNoticeWindow;
+          if (status?.type === 'active' && previous) active.set(id, previous);
+          if (!running && !ended) continue;
+          const key = JSON.stringify([status.type, updatedAt, readStates?.[id]?.revision]);
+          const cached = terminalTurns.get(id);
+          if (ended && cached?.key === key && cached.until > now) {
+            terminal.set(id, cached);
+            if (cached.event?.at >= now - taskNoticeWindow) events.push(cached.event);
+            continue;
+          }
+          const page = await turnPage(id, null, 1, taskHistoryTransport, 'summary').catch(() => null);
+          const turn = page?.data[0];
+          if (!turn?.id.trim() || turn.hidden || turn.restricted) continue;
+          if (running && turn.status === 'inProgress') {
+            const startedAt = taskTime(turn.startedAt, now) ??
+              (previous?.turnId === turn.id ? previous.startedAt : now);
+            active.set(id, { turnId: turn.id, startedAt });
+            const firstDue = startedAt + firstLongRunningNotice;
+            if (now >= firstDue) {
+              const slot = Math.floor((now - firstDue) / longRunningNoticeInterval);
+              events.push({ threadId: id, turnId: turn.id, kind: 'longRunning',
+                slot, at: firstDue + slot * longRunningNoticeInterval });
+            }
+          } else if (ended) {
+            let event;
+            let at = taskTime(turn.completedAt, now);
+            if (turn.status === 'interrupted' && at === undefined) {
+              // Unloaded history can reconstruct unfinished work as interrupted.
+              const record = thread.path && await readWindowsEvent({
+                home: dirname(dirname(rolloutRoot)), path: thread.path, id
+              });
+              if (record?.type !== 'turn_aborted' || record.turnId !== turn.id) continue;
+              at = updatedAt;
+            }
+            if (turn.status === 'failed' || turn.status === 'interrupted') {
+              at ??= updatedAt;
+              event = { threadId: id, turnId: turn.id, kind: turn.status, at };
+              if (at >= now - taskNoticeWindow) events.push(event);
+            }
+            if (turn.status !== 'inProgress' && updatedAt < now - 2000) {
+              terminal.set(id, { key, until: now + 60_000, event });
+            }
+          }
+        }
+      }));
+      activeTurns = active;
+      terminalTurns = terminal;
+      events.sort((a, b) => b.at - a.at || a.threadId.localeCompare(b.threadId));
+      return { events };
+    }
+
+    return function taskNotifications() {
+      pending ??= refresh().finally(() => { pending = undefined; });
+      return pending;
+    };
+  }
+
+  const notificationPage = () => threadPage({ limit: 50, useStateDbOnly: true, chatsOnly: true }, modelTransport);
+  const taskNotifications = createTaskNotifications();
+  let sharedTaskFeed;
+  async function sharedTaskNotifications() {
+    const key = JSON.stringify([await identity(sharedTransport), sharedEvents.epoch]);
+    if (sharedTaskFeed?.key !== key) sharedTaskFeed = { key, read: createTaskNotifications() };
+    return sharedTaskFeed.read();
+  }
+
   async function queuePage(id, limit = 1) {
     const response = await query('thread/queue/list', { threadId: id, limit });
     return checkedPage(response, null, limit);
@@ -1372,9 +1466,10 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
         return thread && thread.attachedToThreadId == null ? sharedSummary(thread) : null;
       },
       replies: sharedReplies,
+      taskNotifications: sharedTaskNotifications,
       // 只采用当前账号已有的会话名称，不从首条消息或工作目录生成推送标题。
       async notificationThreads() {
-        const page = await threadPage({ limit: 50, useStateDbOnly: true, chatsOnly: true }, modelTransport);
+        const page = await notificationPage();
         return {
           threads: page.data.filter(t => isOrdinary(t) && chatSources.includes(t.source) && t.attachedToThreadId == null)
             .map(t => ({
@@ -1417,6 +1512,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     recheckSubscriptions: Boolean(allowedPins),
     replies,
     tasks,
+    taskNotifications,
     models: readModels,
     async projects() {
       const { projects } = await loadProjects();

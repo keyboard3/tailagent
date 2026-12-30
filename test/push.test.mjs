@@ -74,8 +74,45 @@ async function fixture(t, send) {
     previousVersion = version;
     return previousState;
   };
-  return { parent, root, state, sent, start, persisted, readState };
+  return { parent, root, state, sent, start, persisted, readState, gateway };
 }
+
+test('test push requires a bound subscription and reports provider outcomes', async t => {
+  let code = 201;
+  const { start, state, sent } = await fixture(t, () => ({statusCode: code}));
+  const service = await start();
+  const device = subscription('test');
+  const send = () => service.handle({action:'test', subscription:device});
+  await assert.rejects(send(), {pushReason:'unbound'});
+  await service.handle({action:'subscribe', subscription:device});
+  assert.equal((await send()).sent, true);
+  assert.deepEqual(sent[0].payload, {kind:'test'});
+  await assert.rejects(send(), {pushReason:'limited'});
+  for (const [status, pushReason] of [[undefined,'network'], [403,'rejected'], [410,'expired']]) {
+    state.now += 11000;
+    code = status;
+    await assert.rejects(send(), {pushReason});
+  }
+  await assert.rejects(send(), {pushReason:'unbound'});
+});
+
+test('task notices are private, deduplicated by slot and separate from replies', async t => {
+  const { start, state, gateway, sent, persisted } = await fixture(t);
+  const threadId = '12345678-aaaa-bbbb-cccc-123456789012';
+  const events = [];
+  gateway.taskNotifications = async () => ({events});
+  const service = await start();
+  await service.handle({action:'subscribe', subscription:subscription('task')});
+  events.push({threadId,turnId:'old',kind:'failed',at:state.now});
+  state.now += 1000;
+  for (const [slot,kind] of ['longRunning','longRunning','interrupted','failed'].entries()) {
+    events.push({threadId,turnId:'private',kind,at:state.now,slot});
+    await until(async () => (await persisted()).devices[0].taskSeen?.length === slot+1);
+    assert.deepEqual(sent[slot].payload,{kind,threadId});
+  }
+  assert.equal(sent.length,4);
+  assert.deepEqual((await persisted()).devices[0].recent,[]);
+});
 
 test('validates requests, bounds devices, and keeps push state private', async t => {
   const { parent, root, state, start, persisted, readState } = await fixture(t);

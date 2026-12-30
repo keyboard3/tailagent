@@ -3,7 +3,7 @@ import { toRef } from 'vue'
 import { usePush } from './usePush'
 
 const props = defineProps<{ scope?:string; generation: string; host?: string; open: boolean }>()
-const { busy, message, preparation, showEnable, showDisable, enable, disable } = usePush({
+const { busy, message, preparation, showEnable, showDisable, showTest, testing, enable, disable, sendTest } = usePush({
   settingsOpen: toRef(props, 'open'),
   headers: { ...(props.scope ? {'X-Mobile-Scope':props.scope} : {'X-Owner-Generation': props.generation}), 'X-Mobile-Request': '1' },
   host: props.host,
@@ -15,13 +15,15 @@ const { busy, message, preparation, showEnable, showDisable, enable, disable } =
     <h3 id="inbox-push-title">系统通知</h3>
     <p>锁屏可接收待答和待审批提醒。点击通知查看站内待办。通知不可用时也可查看站内待办。</p>
     <p id="inbox-push-status" role="status">{{ message }}</p>
-    <div v-if="showEnable || showDisable" class="inbox-push-actions">
+    <div v-if="showEnable || showDisable || showTest" class="inbox-push-actions">
       <button v-if="showEnable" class="phone-secondary" type="button" aria-describedby="inbox-push-status"
         :disabled="busy || preparation === 'loading'" @click="enable">
         {{ preparation === 'failed' ? '重试准备通知' : '开启系统通知' }}
       </button>
+      <button v-if="showTest" class="phone-secondary" type="button" aria-describedby="inbox-push-status"
+        :disabled="busy || testing" @click="sendTest">发送测试通知</button>
       <button v-if="showDisable" class="phone-secondary" type="button" aria-describedby="inbox-push-status"
-        :disabled="busy" @click="disable">关闭此设备的系统通知</button>
+        :disabled="busy || testing" @click="disable">关闭此设备的系统通知</button>
     </div>
   </section>
 </template>

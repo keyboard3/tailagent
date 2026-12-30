@@ -558,7 +558,7 @@ export function createWindowsBrowser(connection,{
 
   function forScope(scope,options) {
     if (!valid(scope)) throw changed();
-    return Object.fromEntries(['projects','projectThreads','list','history','image','tasks','replies','models','pin','rename','send','control','controls']
+    return Object.fromEntries(['projects','projectThreads','list','history','image','tasks','replies','taskNotifications','models','pin','rename','send','control','controls']
       .map(action=>[action,(...args)=>run(scope,action,args,options)]));
   }
   function checkHandoff(){

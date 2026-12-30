@@ -484,6 +484,7 @@ watch([notificationReply, feedRevision], openNotificationReply, { flush: 'post' 
 const {
   busy: pushBusy, message: pushMessage, preparation: pushPreparation,
   showEnable: showPushEnable, showDisable: showPushDisable, enable: enablePush, disable: disablePush,
+  showTest: showPushTest, testing: pushTesting, sendTest: sendPushTest,
 } = usePush({
   settingsOpen,
   headers: scope ? { 'X-Mobile-Scope': scope } : undefined,
@@ -2045,8 +2046,10 @@ onBeforeUnmount(() => {
                 :disabled="pushBusy || pushPreparation === 'loading'" @click="enablePush">
                 {{ pushPreparation === 'failed' ? '重试准备通知' : '开启系统通知' }}
               </button>
+              <button v-if="showPushTest" class="text-button push-test" type="button" aria-describedby="push-status"
+                :disabled="pushBusy || pushTesting" @click="sendPushTest">发送测试通知</button>
               <button v-if="showPushDisable" class="text-button push-disable" type="button" aria-describedby="push-status"
-                :disabled="pushBusy" @click="disablePush">关闭系统通知</button>
+                :disabled="pushBusy || pushTesting" @click="disablePush">关闭系统通知</button>
             </div>
           </div>
           <button class="text-button" type="button" @click="clearDrafts"><Trash2 :size="16" /> {{ scope ? '清除当前账号的全部草稿' : '清除此设备的全部草稿' }}</button>
