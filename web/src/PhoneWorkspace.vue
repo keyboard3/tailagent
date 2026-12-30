@@ -1840,7 +1840,7 @@ onBeforeUnmount(() => {
     <ConversationLinkDialog v-if="shared" ref="linkPanel" />
 
     <div ref="phoneTop"  class="phone-top" :inert="immersive">
-      <header class="phone-header">
+      <header class="phone-header session-header">
         <button ref="menuButton" class="phone-icon phone-menu" type="button" aria-label="最近会话"
           aria-controls="phone-navigation" :aria-expanded="drawerOpen" @click="toggleDrawer">
           <X v-if="drawerOpen" :size="21" /><Menu v-else :size="21" />

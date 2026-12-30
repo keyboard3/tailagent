@@ -508,4 +508,18 @@
 @media (max-width: 700px) {
   .execution-host { max-width: 20vw; font-size: 11px; }
   .execution-host svg { display: none; }
+
+  /* Keep title actions together when device or session controls crowd the header. */
+  .session-header:has(.execution-host, .tree-trigger, .phone-request-link, .phone-latest) {
+    flex-wrap: wrap;
+    row-gap: 0;
+    padding-block-end: 1px;
+
+    &::after { content: ""; order: 1; flex-basis: 100%; }
+    > .execution-host { order: 2; min-width: 0; max-width: none; flex: 1; padding-left: 12px; font-size: 12px; }
+    > .execution-host svg { display: block; }
+    > :is(.phone-latest, .phone-request-link, .tree-trigger, .phone-sync, .phone-release) { order: 3; }
+    > .phone-sync { margin-inline-start: auto; }
+    > .workspace-heading h1 { font-size: 15px; }
+  }
 }
