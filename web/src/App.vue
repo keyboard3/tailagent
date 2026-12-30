@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import JumpToLatest from './JumpToLatest.vue'
 import { editsAt, showPinAction } from './thread'
 import ResumeButton from './ResumeButton.vue'
 import PlatformMenu from './PlatformMenu.vue'
@@ -11,7 +12,7 @@ import ChangePreview from './ChangePreview.vue'
 import { activate, takeVisitTarget, visit } from './recent'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
-  ArrowDown, ArrowUp, Bell, Box, Check, ChevronDown, ChevronRight, ChevronUp, CircleHelp, FileText, Folder, FolderOpen, List, Monitor,
+  ArrowUp, Bell, Box, Check, ChevronDown, ChevronRight, ChevronUp, CircleHelp, FileText, Folder, FolderOpen, List, Monitor,
   LoaderCircle, LockKeyhole, Menu, Pin, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings,
   ListChecks, SquarePen, Trash2, WifiOff, X,
 } from 'lucide-vue-next'
@@ -2211,15 +2212,10 @@ onBeforeUnmount(() => {
               {{ activeStatus === '进行中' ? '正在处理…' : activeStatus }}
             </p>
           </div>
+          <JumpToLatest :key="selected.id" :message="turns.at(-1)?.items.at(-1)?.id" @follow="scrollToBottom" />
         </div>
 
         <footer ref="composerRegion" class="composer-region">
-          <div v-if="slideToBottom || browsingQuestions"
-            class="timeline-navigation" role="group" aria-label="消息导航">
-            <button v-if="slideToBottom || browsingQuestions" class="jump-button text-button" type="button" @click="scrollToBottom">
-              <ArrowDown :size="15" aria-hidden="true" /> 查看最新
-            </button>
-          </div>
           <div class="composer-wrap">
             <UpdateNotice v-if="showUpdate && !drawerOpen && (narrowLayout || !settingsOpen)"
               :warning="updateWarning" :busy="updating" @update="update" @dismiss="dismiss" />

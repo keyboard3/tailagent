@@ -49,7 +49,7 @@ async function scene(companion,mobile){
       if(data.action==='open')return await reply({...row,running:isHermes,desktop:isHermes,revision:1,partial:false,
         historyCursor:isHermes&&row===rows[0]?'page2':undefined,
         messages:isHermes?[body('answer',row===rows[0]?'当前回复':'另一会话')]:
-          [body('user','之前的问题'),body('answer','之前的回答')]})
+          [body('answer','较早的消息。'.repeat(3000)),body('user','之前的问题'),body('answer','之前的回答')]})
       assert.equal(data.action,'older')
       assert.equal(id,rows[0].id)
       if(++attempts===1)return await reply({message:'请重试'},503)
@@ -80,6 +80,21 @@ async function scene(companion,mobile){
     await items.first().click()
     await page.getByText('之前的回答',{exact:true}).waitFor()
     assert.equal(await page.getByText('之前的问题',{exact:true}).count(),1)
+    const timeline=page.locator('.ext-timeline'),jump=page.locator('.jump-button')
+    await timeline.evaluate(el=>{el.scrollTop=0})
+    await jump.waitFor()
+    const bounds=await timeline.boundingBox(),arrow=await jump.boundingBox()
+    assert.equal(arrow.width,40)
+    assert.ok(arrow.x>bounds.x+bounds.width-90 && arrow.y>bounds.y+bounds.height-90)
+    await timeline.evaluate(el=>{el.scrollTop=100})
+    await page.locator('.jump-button.bright').waitFor()
+    await page.locator('.jump-button:not(.bright)').waitFor()
+    await jump.click()
+    await page.waitForFunction(()=>{
+      const el=document.querySelector('.ext-timeline')
+      return el.scrollHeight-el.clientHeight-el.scrollTop<3
+    })
+    await jump.waitFor({state:'hidden'})
     if(mobile)await enter('会话列表')
     removed=true
     await enter('刷新会话')

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import JumpToLatest from './JumpToLatest.vue'
 import ConversationLinkDialog from './ConversationLinkDialog.vue'
 import WorktreeChanges from './WorktreeChanges.vue'
 import { editsAt, showPinAction } from './thread'
@@ -14,7 +15,7 @@ import DeviceList from "./DeviceList.vue"
 import { deviceKey } from "./devices"
 import { computed, provide, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
-  Check, ChevronRight, Folder, Plus, ArrowDown, ArrowUp, SquarePen, Pin, FileText, LoaderCircle, Menu,
+  Check, ChevronRight, Folder, Plus, ArrowUp, SquarePen, Pin, FileText, LoaderCircle, Menu,
   Ellipsis, MessageSquare, Monitor, RefreshCw, Settings2, Square, X,
 } from 'lucide-vue-next'
 import { suggestionFor } from './suggestion'
@@ -1854,9 +1855,6 @@ onBeforeUnmount(() => {
           <button v-if="liveRequests.length" class="phone-request-link" type="button" @click="showRequests">
             {{ liveRequests.length }} 项待处理
           </button>
-          <button v-else-if="!followLatest" class="phone-latest" type="button" aria-label="最新消息" @click="follow">
-            <ArrowDown :size="16" aria-hidden="true" /><span>最新消息</span>
-          </button>
           <WorktreeChanges v-if="detail?.worktree" :key="[base, selectedId, detail.worktree.name, detail.worktree.branch].join(':')"
             :tree="detail.worktree" @dock="diffWidth = $event" :api="api" :path="threadPath(selectedId) + '/changes'"
             :revision="activeId || latestTurn?.id + ':' + latestTurn?.status" />
@@ -2179,6 +2177,7 @@ onBeforeUnmount(() => {
               </article>
             </section>
           </div>
+          <JumpToLatest :key="selectedId" :message="renderedTurns.at(-1)?.items.at(-1)?.id" @follow="follow" />
         </div>
 
         <div ref="composerRegion" class="phone-composer-region" :inert="immersive">

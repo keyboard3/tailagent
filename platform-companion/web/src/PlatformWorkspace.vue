@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import JumpToLatest from '../../../web/src/JumpToLatest.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Menu, ArrowDown, SquarePen, RefreshCw, ChevronLeft, X, LoaderCircle, Unplug, Folder, CircleUserRound } from 'lucide-vue-next'
+import { Menu, SquarePen, RefreshCw, ChevronLeft, X, LoaderCircle, Unplug, Folder, CircleUserRound } from 'lucide-vue-next'
 import WorkspaceHeading from '../../../web/src/WorkspaceHeading.vue'
 import PlatformThreadList from '../../../web/src/PlatformThreadList.vue'
 import CurrentThread from '../../../web/src/CurrentThread.vue'
@@ -786,7 +787,6 @@ onBeforeUnmount(()=>{
             {{ history.loading ? '正在加载…' : '重新加载早期消息' }}
           </button>
         </div>
-        <button v-if="!latest" class="phone-icon" aria-label="最新消息" @click="follow"><ArrowDown :size="17"/></button>
         <button class="phone-icon" aria-label="刷新正文" :disabled="unavailable" @click="refresh(true)"><RefreshCw :size="16"/></button>
       </header>
       <div ref="timeline" class="ext-timeline" @scroll.passive="onScroll"
@@ -829,6 +829,7 @@ onBeforeUnmount(()=>{
             <p v-if="current.notice" role="status">{{ current.notice }}</p>
           </template>
         </div>
+        <JumpToLatest :key="current?.id" :message="transcript.at(-1)?.index" @follow="follow" />
       </div>
       <footer class="phone-composer-wrap" ref="footer" :inert="immersive">
         <p v-if="error" role="alert">{{ error }}<button class="phone-more" v-if="current" type="button" :disabled="unavailable" @click="enter(current.id)">重新核对</button><button class="phone-more" v-else @click="openList"><ChevronLeft :size="16"/>返回列表</button></p>
