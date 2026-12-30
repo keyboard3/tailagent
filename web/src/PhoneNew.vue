@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import ProjectSearch, { matchingProjects } from './ProjectSearch.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowUp, Check, ChevronDown, Folder, LoaderCircle, RefreshCw, Search, X } from 'lucide-vue-next'
+import { ArrowUp, Check, ChevronDown, Folder, LoaderCircle, RefreshCw, X } from 'lucide-vue-next'
 import PhonePicker from './PhonePicker.vue'
 import { composerKeys } from './composer'
 import OwnerAttachments from './OwnerAttachments.vue'
 import type { OwnerAttachmentDraft } from './useOwnerAttachments'
-import { ArrowLeft, FolderPlus, FolderOpen, MessageCircle, ChevronRight } from 'lucide-vue-next'
+import { ArrowLeft, FolderOpen, MessageCircle, ChevronRight } from 'lucide-vue-next'
 
 type Project = { groupKey?: string; key: string; name: string; parent: string; source: string; temporary?: boolean }
 type FolderChoice = { key:string; name:string; root:boolean }
@@ -42,11 +43,10 @@ const effort = ref(props.restore('new-effort'))
 const choices = ref<Project[]>([])
 const temporary = ref<Project>()
 const manage = ref(false)
-const mode = ref<'add'|'create'>()
+const mode = ref(false)
 const folders = ref<FolderChoice[]>([])
 const trail = ref<FolderChoice[]>([])
 const here = computed(() => trail.value.at(-1))
-const folderName = ref('')
 const projectError = ref('')
 const working = ref(false)
 const limited = ref(false)
@@ -56,18 +56,18 @@ function choose(p:Project) {
   sheet.value?.close()
 }
 function reset() {
-  mode.value = undefined
-  projectError.value = search.value = folderName.value = ''
+  mode.value = false
+  projectError.value = search.value = ''
   trail.value = []
   folders.value = []
 }
-async function browse(action:'add'|'create', path:FolderChoice[] = []) {
+async function browse(path:FolderChoice[] = []) {
   if (working.value) return
   working.value = true
   projectError.value = ''
   try {
     const result = await props.api('/projects',{action:'browse',key:path.at(-1)?.key})
-    mode.value = action
+    mode.value = true
     trail.value = path
     folders.value = result.folders
     limited.value = !!result.limited
@@ -76,11 +76,11 @@ async function browse(action:'add'|'create', path:FolderChoice[] = []) {
   finally { working.value = false }
 }
 async function register() {
-  if (working.value || !mode.value || !here.value) return
+  if (working.value || !mode.value || !here.value || here.value.root || search.value.trim()) return
   working.value = true
   projectError.value = ''
   try {
-    const {project:p} = await props.api('/projects',{action:mode.value,key:here.value.key,...(mode.value==='create'?{name:folderName.value.trim()}:{})})
+    const {project:p} = await props.api('/projects',{action:'add',key:here.value.key})
     choices.value = [p,...choices.value.filter(row => row.key !== p.key)]
     choose(p)
   } catch(e) { projectError.value = e instanceof Error ? e.message : '未能添加项目，请刷新列表' }
@@ -88,6 +88,7 @@ async function register() {
 }
 const sheet = ref<HTMLDialogElement>()
 const search = ref('')
+const visibleFolders = computed(() => matchingProjects(folders.value,search.value))
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
@@ -95,7 +96,7 @@ const locked = computed(() => props.busy || saving.value || !!pending.value)
 const hasContent = computed(() => !!text.value.trim() || props.attachments.state.items.length > 0)
 const preview = computed(() => [text.value, pendingFiles.value].filter(Boolean).join('\n'))
 const current = computed(() => temporary.value?.key === project.value ? temporary.value : choices.value.find(p => p.key === project.value))
-const filtered = computed(() => choices.value.filter(p => (p.name + ' ' + p.parent).toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())))
+const filtered = computed(() => matchingProjects(choices.value,search.value))
 let gone = false
 let timer = 0, attempts = 0
 watch(text, value => props.store('new-text', value), { flush: 'sync' })
@@ -280,38 +281,36 @@ defineExpose({canReload:()=>!useDefaultPermissions.value&&!working.value&&!loadi
     <dialog ref="sheet" class="project-sheet" aria-label="选择工作项目" @cancel="working && $event.preventDefault()" @click.self="!working && sheet?.close()">
       <div>
         <header>
-          <button v-if="mode" class="phone-icon" aria-label="上一级" :disabled="working" @click="trail.length ? browse(mode,trail.slice(0,-1)) : reset()"><ArrowLeft :size="18"/></button>
-          <strong>{{ mode==='add'?'添加已有项目':mode==='create'?'创建新项目':'选择项目' }}</strong>
+          <button v-if="mode" class="phone-icon" aria-label="上一级" :disabled="working" @click="trail.length ? browse(trail.slice(0,-1)) : reset()"><ArrowLeft :size="18"/></button>
+          <strong>{{ mode?'添加已有项目':'选择项目' }}</strong>
           <LoaderCircle v-if="working" class="phone-spin" :size="16"/>
           <button class="phone-icon" aria-label="关闭项目面板" :disabled="working" @click="sheet?.close()"><X :size="19" /></button>
         </header>
         <p v-if="projectError" role="alert">{{ projectError }}</p>
+        <ProjectSearch v-if="mode || choices.length" v-model="search" :folder="mode" :disabled="working" />
         <template v-if="mode">
           <p class="crumb">{{ trail.map(x=>x.name).join(' / ') || '选择电脑上的目录' }}</p>
-          <form v-if="here" @submit.prevent="register">
-            <label v-if="mode==='create'" class="phone-search"><FolderPlus :size="16"/><input v-model="folderName" aria-label="项目名称" maxlength="120" placeholder="输入新项目名称" /></label>
-            <button v-if="mode==='create'||!here.root" class="confirm" :disabled="working||(mode==='create'&&!folderName.trim())">{{ mode==='create'?'在这里创建并选用':'将此文件夹添加为项目' }}</button>
-          </form>
+          <button v-if="here && !here.root && !search.trim()" type="button" class="confirm"
+            :disabled="working" @click="register">将此文件夹添加为项目</button>
           <div class="project-list">
-            <button v-for="dir in folders" :key="dir.key" :disabled="working" @click="browse(mode,[...trail,dir])"><Folder :size="18"/><span>{{dir.name}}</span><ChevronRight :size="16"/></button>
-            <p v-if="!folders.length">{{ here?'没有更多子目录':'没有可浏览的开发目录，请在电脑上配置 TAILAGENT_PROJECT_ROOTS。' }}</p>
+            <button v-for="dir in visibleFolders" :key="dir.key" :disabled="working" @click="browse([...trail,dir])"><Folder :size="18"/><span>{{dir.name}}</span><ChevronRight :size="16"/></button>
+            <p v-if="search.trim() && !visibleFolders.length" role="status">没有匹配的文件夹</p>
+            <p v-else-if="!folders.length">{{ here?'没有更多子目录':'没有可浏览的开发目录，请在电脑上配置 TAILAGENT_PROJECT_ROOTS。' }}</p>
             <p v-if="limited">只显示前 500 个目录。</p>
           </div>
         </template>
         <template v-else>
-        <div v-if="manage" class="project-list actions">
-          <button :disabled="working" @click="browse('add')"><FolderOpen :size="18"/>添加已有项目</button>
-          <button :disabled="working" @click="browse('create')"><FolderPlus :size="18"/>创建新项目</button>
+        <div v-if="manage && !search.trim()" class="project-list actions">
+          <button :disabled="working" @click="browse()"><FolderOpen :size="18"/>添加已有项目</button>
           <button v-if="temporary" :disabled="working" @click="choose(temporary)"><MessageCircle :size="18"/><span>临时会话<small>不关联项目，保留聊天记录</small></span></button>
         </div>
         <p v-if="choices.length" class="crumb">最近使用和已添加的项目</p>
-        <label v-if="choices.length > 5" class="phone-search"><Search :size="16" /><input v-model="search" type="search" placeholder="搜索项目" /></label>
         <div class="project-list">
           <button v-for="p in filtered" :key="p.key" type="button" :aria-pressed="p.key === project"
             :disabled="working" @click="choose(p)">
             <Folder :size="18"/><span>{{ p.name }}<small>{{ p.parent }} / {{ p.name }}</small></span><Check v-if="p.key === project" :size="18" />
           </button>
-          <p v-if="!filtered.length && search">没有匹配的项目</p>
+          <p v-if="!filtered.length && search.trim()">没有匹配的项目</p>
         </div>
         </template>
       </div>
@@ -341,7 +340,7 @@ defineExpose({canReload:()=>!useDefaultPermissions.value&&!working.value&&!loadi
 .project-sheet header { justify-content: space-between; padding-left: 8px; }
 .project-list { margin-top: 10px; overflow: auto; max-height: 52dvh; }
 .project-sheet>div { display:flex; flex-direction:column; max-height:77dvh; box-sizing:border-box; }
-.project-sheet header,.actions,.project-sheet form,.project-sheet label { flex-shrink:0 }
+.project-sheet header,.actions,.project-sheet .confirm { flex-shrink:0 }
 .actions { background:var(--raised);border-radius:16px;max-height:none }
 .actions svg,.project-sheet header strong {color:var(--green)}
 .project-sheet header strong {flex:1}

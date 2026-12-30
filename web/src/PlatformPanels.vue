@@ -1,12 +1,13 @@
 <script lang="ts">
 export type Capabilities = {projects:boolean; transport:'gateway'|'acp'; account:boolean}
 export type SessionInfo = {model?:string; provider?:string; totalTokens?:number; contextUsed?:number; contextSize?:number}
-export type ProjectRequest = {action:'browse'|'add'|'create'; key?:string; name?:string}
+export type ProjectRequest = {action:'browse'|'add'; key?:string}
 </script>
 
 <script setup lang="ts">
+import ProjectSearch, { matchingProjects } from './ProjectSearch.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ArrowLeft, Check, ChevronRight, Folder, FolderOpen, FolderPlus, LoaderCircle, X } from 'lucide-vue-next'
+import { ArrowLeft, Check, ChevronRight, Folder, FolderOpen, LoaderCircle, X } from 'lucide-vue-next'
 
 type Project = {key:string; name:string}
 type FolderChoice = Project & {root:boolean}
@@ -19,22 +20,24 @@ const emit = defineEmits<{close:[]; start:[key:string]}>()
 const dialog = ref<HTMLDialogElement>()
 const busy = ref(false)
 const error = ref('')
-const mode = ref<'add'|'create'>()
+const mode = ref(false)
 const trail = ref<FolderChoice[]>([])
 const here = computed(()=>trail.value.at(-1))
 const folders = ref<FolderChoice[]>([])
 const limited = ref(false)
-const folderName = ref('')
+const search = ref('')
+const visibleFolders = computed(() => matchingProjects(folders.value,search.value))
 const recent = ref<(Project & {parent:string})[]>([])
+const filtered = computed(() => matchingProjects(recent.value,search.value))
 const selected = ref<Project>()
 const title = computed(()=>props.panel==='account' ? props.platform+' 账号与用量' :
-  mode.value==='add'?'添加已有项目':mode.value==='create'?'创建新项目':'选择项目')
+  mode.value?'添加已有项目':'选择项目')
 
 function reset(){
-  mode.value=undefined
+  mode.value = false
   trail.value=[]
   folders.value=[]
-  folderName.value=error.value=''
+  search.value=error.value=''
 }
 watch(()=>props.panel,panel=>{
   if(!panel){dialog.value?.close();return}
@@ -51,7 +54,7 @@ function dismissBackdrop(event:MouseEvent){
 function validProject(p?:Project):p is Project {
   return !!p&&typeof p.key==='string'&&!!p.key&&typeof p.name==='string'&&!!p.name.trim()
 }
-async function browse(action:'add'|'create',path:FolderChoice[]=[]){
+async function browse(path:FolderChoice[]=[]){
   if(busy.value||props.disabled)return
   busy.value=true
   error.value=''
@@ -60,30 +63,29 @@ async function browse(action:'add'|'create',path:FolderChoice[]=[]){
     const result=await props.request({action:'browse',...(key?{key}:{})})
     if(!Array.isArray(result.folders)||!result.folders.every(dir=>validProject(dir)&&typeof dir.root==='boolean'))
       throw Error('未收到完整的目录列表，请重试。')
-    mode.value=action
+    mode.value = true
     trail.value=path
     folders.value=result.folders
     limited.value=result.limited===true
-    folderName.value=''
+    search.value=''
   }catch(e){error.value=e instanceof Error?e.message:'无法读取目录，请重试。'}
   finally{busy.value=false}
 }
 async function register(){
-  const action=mode.value, dir=here.value, name=folderName.value.trim()
-  if(busy.value||props.disabled||!action||!dir||(action==='add'?dir.root:!name))return
+  const dir=here.value
+  if(busy.value||props.disabled||!mode.value||!dir||dir.root||search.value.trim())return
   busy.value=true
   error.value=''
   try{
-    const {project}=await props.request({action,key:dir.key,...(action==='create'?{name}:{})})
+    const {project}=await props.request({action:'add',key:dir.key})
     if(!validProject(project))throw Error('未能确认项目，请重新浏览目录。')
-    const parents=action==='create'?trail.value:trail.value.slice(0,-1)
+    const parents=trail.value.slice(0,-1)
     const parent=parents.map(p=>p.name).join(' / ')
     selected.value=project
     recent.value=[{...project,parent},...recent.value.filter(p=>p.key!==project.key)].slice(0,12)
     reset()
   }catch(e){
     error.value=e instanceof Error?e.message:'未能确认项目，请重新浏览目录。'
-    if(action==='create')error.value+=' 请核对目录后再创建。'
   }finally{busy.value=false}
 }
 function start(){
@@ -110,12 +112,14 @@ const info = computed(()=>{
       @cancel="busy && $event.preventDefault()" @click.self="dismissBackdrop">
       <header>
         <button v-if="mode" type="button" aria-label="上一级" :disabled="busy"
-          @click="here ? browse(mode,trail.slice(0,-1)) : reset()"><ArrowLeft :size="18"/></button>
+          @click="here ? browse(trail.slice(0,-1)) : reset()"><ArrowLeft :size="18"/></button>
         <h2>{{ title }}</h2>
         <LoaderCircle v-if="busy" class="spinning" :size="17" aria-label="正在处理"/>
         <button type="button" :aria-label="panel==='account'?'关闭账号与用量':'关闭项目面板'"
           :disabled="busy" autofocus @click="dialog?.close()"><X :size="19"/></button>
       </header>
+      <ProjectSearch v-if="panel==='projects' && (mode || recent.length)" v-model="search"
+        :disabled="busy||disabled" :folder="mode" @update:model-value="selected=undefined" />
       <div class="content">
         <template v-if="panel==='account'">
           <dl>
@@ -140,29 +144,23 @@ const info = computed(()=>{
           <p v-if="error" role="alert">{{ error }}</p>
           <template v-if="mode">
             <p>{{ trail.map(dir=>dir.name).join(' / ') || '选择电脑上的目录' }}</p>
-            <form v-if="here && (mode==='create'||!here.root)" @submit.prevent="register">
-              <input v-if="mode==='create'" v-model="folderName" aria-label="项目名称" placeholder="输入新项目名称"
-                maxlength="120" :disabled="busy||disabled" />
-              <button type="submit" class="confirm" :disabled="busy||disabled||(mode==='create'&&!folderName.trim())">
-                {{ mode==='create'?'在这里创建并选用':'将此文件夹添加为项目' }}
-              </button>
-            </form>
-            <button v-for="dir in folders" :key="dir.key" type="button" class="row" :disabled="busy||disabled"
-              @click="browse(mode,[...trail,dir])">
+            <button v-if="here && !here.root && !search.trim()" type="button" class="confirm"
+              :disabled="busy||disabled" @click="register">将此文件夹添加为项目</button>
+            <button v-for="dir in visibleFolders" :key="dir.key" type="button" class="row" :disabled="busy||disabled"
+              @click="browse([...trail,dir])">
               <Folder :size="18"/><span dir="auto">{{ dir.name }}</span><ChevronRight :size="16"/>
             </button>
-            <p v-if="!folders.length">{{ here?'没有更多子目录':'没有可浏览的开发目录，请在电脑上配置 TAILAGENT_PROJECT_ROOTS。' }}</p>
+            <p v-if="search.trim() && !visibleFolders.length" role="status">没有匹配的文件夹</p>
+            <p v-else-if="!folders.length">{{ here?'没有更多子目录':'没有可浏览的开发目录，请在电脑上配置 TAILAGENT_PROJECT_ROOTS。' }}</p>
             <p v-if="limited">目录较多，仅显示部分结果。</p>
           </template>
           <template v-else>
-            <button type="button" class="row" :disabled="busy||disabled" @click="browse('add')">
+            <button v-if="!search.trim()" type="button" class="row" :disabled="busy||disabled" @click="browse()">
               <FolderOpen :size="18"/><span>添加已有项目</span><ChevronRight :size="16"/>
             </button>
-            <button type="button" class="row" :disabled="busy||disabled" @click="browse('create')">
-              <FolderPlus :size="18"/><span>创建新项目</span><ChevronRight :size="16"/>
-            </button>
-            <h3 v-if="recent.length">本次连接已选项目</h3>
-            <button v-for="project in recent" :key="project.key" type="button" class="row"
+            <p v-if="search.trim() && !filtered.length" role="status">没有匹配的项目</p>
+            <h3 v-if="filtered.length">本次连接已选项目</h3>
+            <button v-for="project in filtered" :key="project.key" type="button" class="row"
               :aria-pressed="selected?.key===project.key" :disabled="busy||disabled" @click="selected=project">
               <Folder :size="18"/><span dir="auto">{{ project.name }}<small>{{ project.parent }}</small></span>
               <Check v-if="selected?.key===project.key" :size="18"/>
@@ -204,9 +202,7 @@ p[role=alert] { color:var(--ink); background:var(--control-active); padding:10px
 .row { width:100%; text-align:start; }
 .row span { flex:1; min-width:0; }
 .row small { display:block; }
-form { display:grid; gap:10px; margin:10px 0; }
-input { width:100%; min-width:0; font-size:16px; padding:11px; border:1px solid var(--line);
-  border-radius:12px; color:inherit; background:var(--control); }
+.content .confirm { width:100%; margin:10px 0; }
 .confirm, .confirm:not(:disabled):hover { color:var(--base); background:var(--green); }
 dl { margin:0; font-size:14px; }
 dl div { justify-content:space-between; align-items:baseline; padding:9px 0; border-bottom:1px solid var(--line); }

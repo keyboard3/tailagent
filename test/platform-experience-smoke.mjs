@@ -10,7 +10,6 @@ const epoch='fixture-epoch'
 const root={key:'r'.repeat(43),name:'work',root:true}
 const folder={key:'f'.repeat(43),name:'已有目录',root:false}
 const added={key:'a'.repeat(43),name:folder.name}
-const created={key:'c'.repeat(43),name:'新项目'}
 const info={model:'demo-model',provider:'demo-provider',totalTokens:12345,contextUsed:0,contextSize:64000}
 const modelOptions=[
   {value:'["provider","flash"]',label:'DeepSeek Flash'},
@@ -230,17 +229,13 @@ async function scene(browser,companion,mobile,name,preview=false){
         assert.deepEqual(data,{action:'add',epoch,key:folder.key})
         return await reply({project:added})
       }
-      if(data.action==='create'){
-        assert.deepEqual(data,{action:'create',epoch,key:root.key,name:created.name})
-        return await reply({project:created})
-      }
       assert.equal(data.action,'new')
-      const project=[added,created,undefined][selected.length]
+      const project=[added,added,undefined][selected.length]
       assert.deepEqual(data,{action:'new',epoch,...(project?{projectKey:project.key}:{})})
       selected.push(project?.key)
       const row={id:String(selected.length).repeat(43),title:'会话 '+selected.length,project:project?.name,running:false}
       rows.push(row)
-      const view={...row,revision:1,desktop,attachments:true,messages:[],...(project===added?{info}:{})}
+      const view={...row,revision:1,desktop,attachments:true,messages:[],...(selected.length===1?{info}:{})}
       if(!project)Object.assign(view,{modelOptions:[...modelOptions,...Array.from({length:10},(_,i)=>({
         group:'demo',label:'demo '+i,value:'demo-'+i}))],modelValue:modelOptions[0].value,
         effortOptions:[{value:'low',label:'低思考'},{value:'high',label:'高思考'}],effortValue:'low'})
@@ -279,7 +274,19 @@ async function scene(browser,companion,mobile,name,preview=false){
     await button('选择项目').click()
     await panelButton('添加已有项目').click()
     await panelButton(root.name).click()
+    await panelButton(folder.name).waitFor()
+    assert.equal(await panel.getByText('创建新项目').count(),0)
+    const query=panel.getByLabel('搜索当前目录')
+    await query.fill('不存在')
+    await query.press('Enter')
+    await panel.getByText('没有匹配的文件夹').waitFor()
+    assert.equal(await panelButton(folder.name).count(),0)
+    await query.fill('已有')
     await panelButton(folder.name).click()
+    await panelButton('将此文件夹添加为项目').waitFor()
+    await query.fill('不存在')
+    assert.equal(await panelButton('将此文件夹添加为项目').count(),0)
+    await panel.getByLabel('清空搜索').click()
     await panelButton('将此文件夹添加为项目').click()
     await panelButton('在所选项目中新建会话').click()
     await page.getByLabel('平台消息').waitFor()
@@ -287,10 +294,11 @@ async function scene(browser,companion,mobile,name,preview=false){
     await account({模型:info.model,供应商:info.provider,会话总用量:'12,345 tokens',
       上下文已用:'0 tokens',上下文容量:'64,000 tokens'})
     await button('选择项目').click()
-    await panelButton('创建新项目').click()
-    await panelButton(root.name).click()
-    await panel.getByLabel('项目名称').fill(created.name)
-    await panelButton('在这里创建并选用').click()
+    const search=panel.getByLabel('搜索项目')
+    await search.fill('无此项目')
+    await panel.getByText('没有匹配的项目').waitFor()
+    await search.fill('已有')
+    await panel.getByRole('button',{name:/已有目录/}).click()
     await panelButton('在所选项目中新建会话').click()
     await page.getByLabel('平台消息').waitFor()
     await list()
@@ -345,7 +353,7 @@ async function scene(browser,companion,mobile,name,preview=false){
       await page.locator('.quick-row').filter({hasText:'另一平台的历史会话'}).waitFor()
       await button('关闭常用会话').click()
     }
-    assert.deepEqual(selected,[added.key,created.key,undefined])
+    assert.deepEqual(selected,[added.key,added.key,undefined])
     assert.equal(switches,1)
     assert.equal(sends,3)
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
