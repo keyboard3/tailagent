@@ -12,6 +12,7 @@ import RemoteLibrary from './RemoteLibrary.vue'
 import type { Device } from './devices'
 import { takeWorkspaceResume, useWorkspaceUpdates } from './updates'
 import type { SharedArrival } from './sharedNavigation'
+import { fetchSharedList } from './sharedList'
 const props=defineProps<{ newAgent?:External; arrival?: SharedArrival; localAlias?:string; device?:Device;initialPlatform?:Platform;handoffThread?:string}>()
 const emit=defineEmits<{'agent-started':[];devices:[];home:[];restricted:[value:boolean];selection:[id:string];control:[]}>()
 const device=props.device
@@ -311,8 +312,12 @@ async function api(path:string,body?:Record<string,unknown>,generation?:string):
   const abort=new AbortController()
   const timer=setTimeout(()=>abort.abort(),body?65000:35000)
   try{
-    const res=await fetch((generation?sharedBase:base)+path,{method:body?'POST':'GET',cache:'no-store',credentials:'same-origin',
-      redirect:'error',headers,body:requestBody,signal:abort.signal})
+    const listScope=!body && (path==='/threads'||path==='/threads?fast=1'||path.startsWith('/threads?cursor=')||path.startsWith('/unread?ticket=')) && workspace.value?.scope
+    const res=generation && listScope
+      ? await fetchSharedList(sharedBase,listScope,generation,path,abort.signal)
+      : await fetch((generation?sharedBase:base)+path,{method:body?'POST':'GET',cache:'no-store',credentials:'same-origin',
+        redirect:'error',headers,body:requestBody,signal:abort.signal})
+    if(generation && listScope && (workspace.value?.generation!==generation||workspace.value.scope!==listScope))throw Error('工作区已切换。')
     if((path==='/status'||generation)&&(res.status===403||res.status===401))workspace.value=undefined
     const data=await res.json()
     if(!res.ok){

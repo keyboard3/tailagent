@@ -31,6 +31,7 @@ import ChangePreview from './ChangePreview.vue'
 import TaskReview, { type Review } from './TaskReview.vue'
 import { activate, incomingRequest, takeVisitTarget, visit, type RequestTarget } from './recent'
 import { activityKey, sameHead, type ThreadPage } from './activity'
+import { invalidateSharedList, resolveUnread } from './sharedList'
 import PinButton from './PinButton.vue'
 import CurrentThread from './CurrentThread.vue'
 import PinnedThreadRow from './PinnedThreadRow.vue'
@@ -754,6 +755,7 @@ async function readList(force = false, refresh = false, extend = false) {
         listLoading.value = false
       }
     }
+    if (shared && props.base && (force || refresh)) invalidateSharedList(props.base, props.scope, props.generation)
     const head = await props.api('/threads') as ThreadPage
     if (destroyed || revision !== listRevision) return
     const result = { ...head }
@@ -762,6 +764,14 @@ async function readList(force = false, refresh = false, extend = false) {
       // Some servers keep the same cursor even when a chat moves across the boundary.
       const unchanged = previous && sameHead(previous, head)
       const pages = [head]
+      const hydrate = (page: ThreadPage) => resolveUnread(page, sourceThreads.value, props.api,
+        () => !destroyed && (revision === listRevision || loadedPages.includes(page)),
+        () => {
+          if (!loadedPages.includes(page)) return
+          sourceThreads.value = [...sourceThreads.value]
+          feed?.rememberPages(props.scope, props.generation, loadedPages)
+        }, row => filterReceipt(row.id, row))
+      void hydrate(head)
       if (unchanged && (!force || extend)) pages.push(...loadedPages.slice(1))
       // Rebuild from the new cursor chain. Allow one more page for a displaced tail
       // when the user had reached the end. Never commit a partial or superseded read.
@@ -775,6 +785,7 @@ async function readList(force = false, refresh = false, extend = false) {
         if (page.nextCursor && seen.has(page.nextCursor)) throw Error('会话分页重复，请刷新。')
         seen.add(page.nextCursor)
         pages.push(page)
+        void hydrate(page)
       }
       const rows = new Map<string, Thread>()
       for (const page of pages) {
@@ -1629,6 +1640,7 @@ function filterReceipt(id: string, snapshot: { unreadReply?: UnreadReply }) {
 }
 function applyRead(id: string, reply: UnreadReply) {
   receipts.add(replyKey(id, reply))
+  feed?.acknowledge(props.scope, props.generation, id, reply)
   const thread = sourceThreads.value.find(t => t.id === id)
   if (thread && sameReply(thread.unreadReply, reply)) delete thread.unreadReply
   if (id === selectedId.value && detail.value && sameReply(detail.value.unreadReply, reply)) {

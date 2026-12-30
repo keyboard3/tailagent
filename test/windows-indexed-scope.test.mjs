@@ -31,9 +31,20 @@ async function fixture(t) {
     transport: {
       close() {},
       async request(method, params) {
+        if (options.list && method === 'project/list') return { data: [], nextCursor: null };
         if (method === 'thread/list') {
           assert.equal(params.currentAccountOnly, true);
           assert.equal(params.archived, false);
+          if (options.list) {
+            if (params.sectionId) return { data: options.pins ?? [], nextCursor: null };
+            calls.push(params.includedThreadIds ? (params.useStateDbOnly ? 'verify' : 'direct') : params.useStateDbOnly ? 'preview' : 'discovery');
+            if (params.useStateDbOnly && options.unsupported) throw Error('unsupported');
+            if (params.useStateDbOnly && options.pages) {
+              return { ...options.pages.get(params.cursor), readStates: options.states };
+            }
+            return { data: params.useStateDbOnly ? options.list : options.fallback, readStates: options.states,
+              nextCursor: params.useStateDbOnly ? 'index' : 'normal' };
+          }
           if (params.useStateDbOnly) {
             calls.push('index');
             assert.deepEqual(params.includedThreadIds, [id]);
@@ -49,6 +60,7 @@ async function fixture(t) {
         if (method === 'thread/read') return { thread };
         if (method === 'thread/turns/list') {
           if (options.switchAccount) account.accountId = 'other';
+          if (options.turn) return { data: [options.turn], nextCursor: null };
           return { data: [], nextCursor: null };
         }
         assert.fail(method);
@@ -59,8 +71,92 @@ async function fixture(t) {
   const request = createSharedWorkspace({ gateway, records: home });
   const { generation } = await request('/status', undefined, { method: 'GET' });
   const read = (suffix = '') => request('/threads/' + id + suffix, undefined, { method: 'GET', generation });
-  return { db, header, calls, read, options, thread, gateway };
+  const list = suffix => request('/threads' + suffix, undefined, { method: 'GET', generation });
+  const badges = ticket => request('/unread?ticket=' + ticket, undefined, { method: 'GET', generation });
+  return { db, header, calls, read, options, thread, gateway, list, badges };
 }
+
+test('Windows list publishes its cursor before badge lookup and verifies the exact candidate', async t => {
+  const { list, calls, options, thread, badges, header } = await fixture(t);
+  options.list = options.fallback = [thread];
+  options.states = { [thread.id]: { firstUnread: { type: 'turn', turnId: 'first' } } };
+  options.turn = { id: 'latest', status: 'completed', completedAt: 1,
+    items: [{ type: 'agentMessage', id: 'answer', text: 'hello', phase: 'final_answer' }] };
+  const page = await list('?cursor=older&deferUnread=1');
+  assert.equal(page.nextCursor, 'normal');
+  assert.deepEqual(page.unreadPending, [thread.id]);
+  assert.equal(page.threads[0].unreadReply, undefined);
+  assert.deepEqual(calls.splice(0), ['discovery']);
+  await assert.rejects(badges(randomUUID()), { statusCode: 404 });
+  const [a,b] = await Promise.all([badges(page.unreadTicket), badges(page.unreadTicket)]);
+  assert.deepEqual(a, b);
+  assert.deepEqual(a.threads, [{ id: thread.id, unreadReply: { turnId: 'latest', itemId: 'answer' } }]);
+  assert.deepEqual(calls.splice(0), ['verify', 'thread/turns/list']);
+  await header({ creator_account_id: 'other' });
+  await badges(page.unreadTicket);
+  assert.deepEqual(calls.splice(0), ['verify', 'direct', 'thread/turns/list']);
+  options.states = {};
+  assert.equal((await badges(page.unreadTicket)).threads[0].unreadReply, undefined);
+  assert.equal((await list('?deferUnread=1')).unreadTicket, undefined);
+  options.states[thread.id] = { firstUnread: { type: 'turn', turnId: 'first' } };
+  options.switchAccount = true;
+  await assert.rejects(badges(page.unreadTicket), { statusCode: 409 });
+});
+
+test('badge verification walks one independent index chain for older candidates', async t => {
+  const { db, thread, options, calls, list, badges } = await fixture(t);
+  const id = randomUUID();
+  const path = thread.path.replace(thread.id, id);
+  await writeFile(path, JSON.stringify({ type: 'session_meta',
+    payload: { id, creator_user_id: 'user', creator_account_id: 'account' } }) + '\n');
+  db.prepare('INSERT INTO threads VALUES (?,?,?,?,?,0,NULL)').run(id, path, 'vscode', 'user', 'account');
+  options.list = options.fallback = [thread, { ...thread, id, path }];
+  options.states = Object.fromEntries(options.list.map(row => [row.id, { firstUnread: { turnId: 't' } }]));
+  options.pages = new Map([[null, { data: [], nextCursor: 'only-index' }],
+    ['only-index', { data: options.list, nextCursor: null }]]);
+  const page = await list('?cursor=older&deferUnread=1');
+  options.states[id].firstUnread = null;
+  await badges(page.unreadTicket);
+  assert.deepEqual(calls, ['discovery', 'preview', 'preview', 'thread/turns/list']);
+});
+
+test('only a Windows preview uses verified index rows, separately from full discovery', async t => {
+  const { list, calls, options, thread, header } = await fixture(t);
+  options.list = [{ ...thread, name: 'preview' }];
+  options.fallback = [{ ...thread, name: 'full' }];
+  const [preview, full] = await Promise.all([list('?fast=1'), list('')]);
+  assert.equal(preview.threads[0].title, 'preview');
+  assert.equal(preview.nextCursor, null);
+  assert.equal(full.threads[0].title, 'full');
+  assert.equal(full.nextCursor, 'normal');
+  assert.deepEqual(calls.splice(0).sort(), ['discovery', 'preview']);
+  await list('?fast=1&cursor=page2');
+  assert.deepEqual(calls.splice(0), ['discovery']);
+  await header({ creator_account_id: 'other' });
+  assert.equal((await list('?fast=1')).threads[0].title, 'full');
+  assert.deepEqual(calls.splice(0), ['preview', 'discovery']);
+  await header();
+  options.unsupported = true;
+  assert.equal((await list('?fast=1')).threads[0].title, 'full');
+});
+
+test('Windows previews verify pinned rows too, including both copies of a duplicate', async t => {
+  const { list, calls, options, thread, db } = await fixture(t);
+  const pin = { ...thread, name: 'pin', section: { id: '01984de2-8f74-7c91-a3b2-5c5e937cf318' } };
+  options.list = [{ ...thread, name: 'recent' }];
+  options.pins = [pin];
+  assert.deepEqual((await list('?fast=1')).threads.map(row => row.title), ['pin']);
+  assert.deepEqual(calls.splice(0), ['preview']);
+  for (const change of [{ path: 'wrong' }, { id: randomUUID() }]) {
+    options.pins = [{ ...pin, ...change }];
+    assert.deepEqual((await list('?fast=1')).threads, []);
+    assert.deepEqual(calls.splice(0), ['preview', 'discovery']);
+  }
+  options.pins = [];
+  db.exec('UPDATE threads SET archived=1');
+  assert.deepEqual((await list('?fast=1')).threads, []);
+  assert.deepEqual(calls, ['preview', 'discovery']);
+});
 
 test('Windows shared reads verify an exact indexed row and recheck the session after reading', async t => {
   const { read, calls, options, thread, gateway } = await fixture(t);

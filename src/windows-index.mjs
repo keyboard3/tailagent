@@ -20,6 +20,8 @@ export function readHistoryIndex(home,id) {
 }
 
 async function readIndex(home,id,creator) {
+  const ids = Array.isArray(id) ? id : id == null ? [] : [id];
+  if (Array.isArray(id) && !ids.length) return new Map();
   const {DatabaseSync} = await import('node:sqlite');
   const root = join(home,'.codex');
   await verify(root,true);
@@ -37,8 +39,9 @@ async function readIndex(home,id,creator) {
     db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; BEGIN');
     const sql = db.prepare("SELECT id, rollout_path AS path, source FROM threads " +
       "WHERE archived=0 AND attached_thread_parent_id IS NULL AND source IN ('vscode','cli','exec') " +
-      (creator ? "AND creator_user_id=? AND creator_account_id=?" : "") + (id ? " AND id=?" : ""));
-    for (const row of sql.iterate(...(creator ?? []),...(id ? [id] : []))) {
+      (creator ? "AND creator_user_id=? AND creator_account_id=?" : "") +
+      (ids.length ? " AND id IN (" + ids.map(() => '?').join(',') + ")" : ""));
+    for (const row of sql.iterate(...(creator ?? []),...ids)) {
       if (rows.has(row.id)) throw new Error('Ambiguous thread');
       rows.set(row.id,row);
     }

@@ -507,7 +507,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       // Never reuse a cursor from a different sort order.
       if (!recent || cursor || error?.rpcCode !== -32602) throw failure(503, unavailable);
       response = await query('thread/list', { ...params, sortKey: 'updated_at' }, channel);
-      recencySupported = false;
+      if (!useStateDbOnly) recencySupported = false;
     }
     return { ...checkedPage(response, cursor, limit), readStates: response.readStates };
   }
@@ -575,6 +575,35 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     return result;
   }
 
+  async function verifiedIndexRows(rows, account) {
+    const ids = [...new Set(rows.map(row => row.id))];
+    const index = await readWindowsIndex(windowsIndexHome, account, ids).catch(() => null);
+    if (!index || rows.some(row => {
+      const entry = index.get(row.id);
+      return row.attachedToThreadId != null || !entry || !row.path ||
+        entry.source !== row.source || entry.path !== row.path;
+    })) return false;
+    for (let i = 0; i < ids.length; i += 6) {
+      const headers = await Promise.all(ids.slice(i, i + 6).map(id =>
+        readWindowsHeader({ home: windowsIndexHome, path: index.get(id).path, id })));
+      if (headers.some(h => !h || h.userId !== account.userId || h.accountId !== account.accountId)) return false;
+    }
+    return true;
+  }
+
+  async function previewList(account) {
+    const [page, pins, projects] = await Promise.all([
+      threadPage({ chatsOnly: true, useStateDbOnly: true }),
+      pinnedThreads(true, undefined, chatSources),
+      loadProjects(modelTransport).catch(() => null)
+    ]);
+    const recent = page.data.filter(t => isOrdinary(t) && chatSources.includes(t.source));
+    // Check both copies of pinned rows before deduplication. A preview never
+    // supplies a cursor for the subsequent full discovery chain.
+    if (!recent.length || !await verifiedIndexRows([...recent, ...pins.threads], account)) return null;
+    return chatList({ ...page, nextCursor: null }, new Map(recent.map(t => [t.id, t])), [pins, projects]);
+  }
+
   // Desktop may ignore includedThreadIds and return the newest rows. A fresh
   // index page avoids a rollout scan, but is never sufficient proof of access.
   async function indexedReadScope(id) {
@@ -584,11 +613,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     const thread = page.data.find(t => t?.id === id);
     if (!isOrdinary(thread) || thread.attachedToThreadId != null || !thread.path) return;
     const account = await identity(sharedTransport);
-    const index = await readWindowsIndex(windowsIndexHome, account, id).catch(() => null);
-    const entry = index?.get(id);
-    if (!entry || entry.source !== thread.source || entry.path !== thread.path) return;
-    const header = await readWindowsHeader({ home: windowsIndexHome, path: entry.path, id });
-    if (!header || header.userId !== account.userId || header.accountId !== account.accountId) return;
+    if (!await verifiedIndexRows([thread], account)) return;
     return { thread, scope: 'current', unread: hasUnread(thread, page.readStates) };
   }
 
@@ -768,11 +793,36 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     return sharedFeed.read();
   }
 
+  // Desktop can ignore includedThreadIds. Walk a bounded, independent index
+  // cursor chain once for the page instead of rediscovering each older chat.
+  async function indexedUnread(threads, account) {
+    const wanted = new Set(threads.map(row => row.id));
+    const verified = new Map();
+    const seen = new Set();
+    let cursor = null;
+    for (let n = 0; n < 5 && wanted.size; n++) {
+      const page = await threadPage({ cursor, limit: 100, chatsOnly: true, useStateDbOnly: true });
+      const rows = page.data.filter(t => isOrdinary(t) && chatSources.includes(t.source) && wanted.has(t.id));
+      if (rows.length && await verifiedIndexRows(rows, account)) {
+        for (const row of rows) {
+          verified.set(row.id, hasUnread(row, page.readStates));
+          wanted.delete(row.id);
+        }
+      }
+      cursor = page.nextCursor;
+      if (!cursor || seen.has(cursor)) break;
+      seen.add(cursor);
+    }
+    return verified;
+  }
+
   let pageCache;
   const pageReads = Array(4).fill(Promise.resolve());
   let lane = 0;
-  async function pageReplies(threads) {
-    const key = JSON.stringify([await identity(sharedTransport), sharedEvents.epoch]);
+  async function pageReplies(threads, { indexed = false } = {}) {
+    const account = await identity(sharedTransport);
+    const key = JSON.stringify([account, sharedEvents.epoch]);
+    let batch;
     if (pageCache?.key !== key) pageCache = { key, entries: new Map() };
     const { entries } = pageCache;
     const pending = threads.map(thread => {
@@ -784,7 +834,13 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       const slot = lane++ % pageReads.length;
       entry.result = pageReads[slot].then(async () => {
         // A missing local receipt alone does not imply a new reply.
-        if (!(await readScope(thread.id, false)).unread) {
+        let unread;
+        if (indexed && windows && windowsIndexHome && threads.length > 1) {
+          batch ??= indexedUnread(threads, account).catch(() => new Map());
+          unread = (await batch).get(thread.id);
+        }
+        if (unread === undefined) unread = (await readScope(thread.id, false, indexed)).unread;
+        if (!unread) {
           entry.until = 0;
           return;
         }
@@ -1262,6 +1318,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
         return readReply(id, 0, undefined, true);
       },
       pageReplies,
+      previewList: windows && windowsIndexHome ? previewList : undefined,
       manageProject: controls.manageProject,
       identity: () => identity(sharedTransport),
       get epoch() { return sharedEvents.epoch; },
@@ -1320,13 +1377,13 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
         ...(sharedRoot && threads.length ? { sharedRoot: true } : {})
       };
     },
-    async list(cursor, { stateOnly = false, chatsOnly = false } = {}) {
+    async list(cursor, { stateOnly = false, chatsOnly = false, skipPins = false } = {}) {
       // A state-file wake must not trigger a rollout scan that can update the same index.
       // Filter before pagination so a page of background executions cannot hide older chats.
       const sources = chatsOnly ? chatSources : sourceKinds;
       const reading = threadPage({ cursor: inputCursor(cursor), useStateDbOnly: stateOnly || undefined, chatsOnly });
       const extras = chatsOnly && !cursor ? Promise.all([
-        pinnedThreads(true, undefined, chatSources).catch(() => null),
+        skipPins ? null : pinnedThreads(true, undefined, chatSources).catch(() => null),
         loadProjects(modelTransport).catch(() => null)
       ]) : null;
       const page = await reading;
