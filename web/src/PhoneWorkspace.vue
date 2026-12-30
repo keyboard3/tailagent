@@ -1926,7 +1926,7 @@ onBeforeUnmount(() => {
             <button v-if="shared&&detail?.nextCursor" class="phone-secondary" :disabled="busy||loadingOlder" @click="loadOlder">
               {{ loadingOlder ? '正在读取…' : olderError || '加载更早的消息' }}
             </button>
-            <article v-if="firstMessage && !syncError && !renderedTurns.length && !liveRequests.length" class="phone-message phone-message--user phone-local" aria-label="你的消息">
+            <article v-if="firstMessage && !renderedTurns.length && !liveRequests.length" class="phone-message phone-message--user phone-local" aria-label="你的消息">
               <div class="phone-user-bubble phone-echo">{{ firstMessage }}</div>
               <span class="phone-byline" role="status">已发送，等待回复…</span>
             </article>
