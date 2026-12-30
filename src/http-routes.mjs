@@ -275,7 +275,7 @@ export function createRoutes({gateway,owner,workspace,startup,maintenance,record
         try {
           const result=await push.handle(input,channel);
           if (result.sent===true) return json(res,200,{subscribed:true,sent:true});
-          return json(res,200,{subscribed:result.subscribed===true});
+          return json(res,200,{subscribed:result.subscribed===true,...(result.details===true?{details:true}:{})});
         } catch (error) {
           if (error.pushReason) return json(res,error.statusCode,{reason:error.pushReason,message:'测试通知发送失败。'});
           if (error.reason==='provider') return json(res,400,{reason:'provider',message:'暂不支持该推送服务。'});

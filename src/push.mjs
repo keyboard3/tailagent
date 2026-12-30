@@ -70,6 +70,18 @@ function subscriptionFrom(value) {
   return { endpoint, expirationTime: expirationTime ?? null, keys: { p256dh: keys.p256dh, auth: keys.auth } };
 }
 
+function notificationDetails(device, threadId, title, text) {
+  if (!device.details) return {};
+  const clip = (value, limit) => {
+    if (typeof value !== 'string') return '';
+    const chars = Array.from(value.slice(0, 512).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\s]+/gu, ' ').trim());
+    return chars.slice(0, limit).join('') + (chars.length > limit ? '…' : '');
+  };
+  const name = clip(title, 36);
+  return { details: { title: name && name !== '未命名会话' ? name : '会话 ' + String(threadId || '').slice(-6),
+    text: clip(text, 140) } };
+}
+
 function replyFrom(value, now) {
   if (!value || typeof value !== 'object') return;
   const { threadId, turnId, itemId, at } = value;
@@ -186,7 +198,7 @@ function restoreDevices(saved) {
         ![ownerSeen, desktopSeen, taskSeen].every(rows => Array.isArray(rows) && rows.length <= recentLimit &&
           rows.every(key => typeof key === 'string' && key.length <= 64))) throw new Error(storageError);
     devices.set(subscription.endpoint, { subscription, subscribedAt: device.subscribedAt, recent,
-      ownerScope, desktopScope, ownerSeen, desktopSeen, taskSeen });
+      ownerScope, desktopScope, ownerSeen, desktopSeen, taskSeen, details: device.details === true });
   }
   return devices;
 }
@@ -294,7 +306,8 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
     const scope = channel[field];
     if (!(scope === 'mac' && !web && !gateway.forScope) && !scopePattern.test(scope)) throw failure(403, invalidInput);
     const now = Date.now();
-    if (!objectWith(body, ['action', 'subscription', 'seen']) ||
+    if (!objectWith(body, ['action', 'subscription', 'seen', 'details']) ||
+        (body.details !== undefined && (body.action !== 'sync' || typeof body.details !== 'boolean')) ||
         !['subscribe', 'sync', 'unsubscribe', 'test'].includes(body.action)) throw failure(400, invalidInput);
     const { action, seen = [] } = body;
     const subscription = subscriptionFrom(body.subscription);
@@ -362,11 +375,16 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
       }
       const recent = new Map(device.recent);
       let changed = binding;
+      if (binding) device.details = false;
+      if (body.details !== undefined && device.details !== body.details) {
+        device.details = body.details;
+        changed = true;
+      }
       if (!web) for (const reply of received) if (reply.at >= now - day && remember(recent, reply)) changed = true;
       const size = recent.size;
       trimRecent(recent, now);
       if (changed || recent.size !== size) await commit(endpoint, { ...device, recent });
-      return { subscribed: true };
+      return { subscribed: true, ...(device.details ? { details: true } : {}) };
     });
   }
 
@@ -412,7 +430,10 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
         const retry = delays.get(key);
         if (retry?.after > Date.now()) return;
         const eventId = retry?.eventId ?? randomUUID();
-        const payload = JSON.stringify(tasks ? value : { kind: value, eventId });
+        const payload = JSON.stringify({
+          kind: value.kind, ...(tasks ? { threadId: value.threadId } : { eventId }),
+          ...notificationDetails(device, value.threadId, value.title, value.text)
+        });
         const result = requestPush(send, subscription, payload, { ...options, urgency: 'high' });
         return { result, eventId, attempts: retry?.attempts ?? 0 };
       });
@@ -438,7 +459,7 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
     const delayed = retries.get(subscription) ?? new Map();
     retries.set(subscription, delayed);
     for (const id of delayed.keys()) if (!latest.has(id)) delayed.delete(id);
-    for (const reply of latest.values()) {
+    for (const { preview, ...reply } of latest.values()) {
       // Hand off the send immediately after checking the current state, then release
       // the state queue so foreground sync and unsubscribe can proceed during I/O.
       const task = await serialize(async () => {
@@ -453,7 +474,7 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
         const unread = new Set([...device.recent.values()]
           .filter(previous => previous.unread && previous.at >= now - day).map(previous => previous.threadId));
         for (const candidate of latest.values()) if (shouldSend(device, candidate)) unread.add(candidate.threadId);
-        const payload = JSON.stringify({ ...reply, count: unread.size });
+        const payload = JSON.stringify({ ...reply, count: unread.size, ...notificationDetails(device, reply.threadId, preview.title, preview.text) });
         const result = requestPush(send, subscription, payload, options);
         return { result, attempts };
       });
@@ -504,11 +525,12 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
       }
       if (owner?.mode === 'phone') {
         if (!subscribed.some(device => device.ownerScope)) return;
-        const snapshot = await owner.pushRequests();
+        const snapshot = await owner.pushRequests(subscribed.some(d => d.ownerScope && d.details));
         if (!snapshot || !scopePattern.test(snapshot.scope)) return;
         const waiting = new Map();
-        for (const { key, kind } of snapshot.requests) {
-          if (uuid.test(key) && ['waitingAnswer','waitingApproval'].includes(kind)) waiting.set(key, kind);
+        for (const request of snapshot.requests) {
+          const { key, kind } = request;
+          if (uuid.test(key) && ['waitingAnswer','waitingApproval'].includes(kind)) waiting.set(key, request);
           if (waiting.size >= recentLimit) break;
         }
         await Promise.allSettled(subscribed.filter(d => d.ownerScope === snapshot.scope)
@@ -531,16 +553,16 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
 
   async function pollTasks(api, targets, scope, session) {
     if (!api.taskNotifications) return;
-    const page = await api.taskNotifications();
+    const page = await api.taskNotifications(targets.some(d => d.details));
     if (!session && scope !== 'mac' && page.scope !== scope) return;
     const now = Date.now();
     await Promise.allSettled(targets.map(device => {
       const events = new Map();
-      for (const { threadId, turnId, kind, at, slot } of page.events) {
+      for (const { threadId, turnId, kind, at, slot, title } of page.events) {
         if (!uuid.test(threadId) || !turnId || !['longRunning','failed','interrupted'].includes(kind) ||
             !Number.isFinite(at) || at <= device.subscribedAt || at > now || at < now - day) continue;
         const key = 'task-' + createHash('sha256').update(JSON.stringify([threadId, turnId, kind, slot])).digest('base64url');
-        events.set(key, { kind, threadId });
+        events.set(key, { kind, threadId, title });
         if (events.size >= recentLimit) break;
       }
       return deliverWaiting(device.subscription, 'desktopScope', scope, events, null, session, true);
@@ -552,11 +574,11 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
     const page = await api.list(null);
     if (page.attentionUnavailable || (!session && scope !== 'mac' && page.scope !== scope)) return;
     const waiting = new Map(), observed = new Set();
-    for (const { id, attention, running, sharedPin, attentionUnknown } of page.threads) {
+    for (const { id, attention, running, sharedPin, attentionUnknown, title } of page.threads) {
       if (!uuid.test(id) || sharedPin || attentionUnknown) continue;
       if (typeof running === 'boolean' || attention) observed.add(id);
       for (const kind of ['waitingAnswer', 'waitingApproval']) {
-        if (attention === kind || attention === 'waitingBoth') waiting.set(id + ':' + kind, kind);
+        if (attention === kind || attention === 'waitingBoth') waiting.set(id + ':' + kind, { kind, threadId: id, title });
       }
       if (waiting.size >= recentLimit) break;
     }
@@ -564,13 +586,15 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
   }
 
   async function pollReplies(api, targets, scope, session) {
-    const page = await api.replies();
+    const page = await api.replies(targets.some(d => d.details));
     if (!session && scope !== 'mac' && page.scope !== scope) return;
     const now = Date.now();
     const latest = new Map();
     for (const item of page.replies) {
       const reply = replyFrom({ ...item, threadId: item.thread?.id }, now);
-      if (reply && reply.at >= now - day && (latest.get(reply.threadId)?.at ?? 0) < reply.at) latest.set(reply.threadId, reply);
+      if (reply && reply.at >= now - day && (latest.get(reply.threadId)?.at ?? 0) < reply.at) latest.set(reply.threadId, {
+        ...reply, preview: { title: item.thread.title, text: item.preview }
+      });
     }
     await Promise.allSettled(targets.map(d => deliver(d.subscription, latest, now, scope, session)));
   }

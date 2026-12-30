@@ -555,13 +555,21 @@ export function createOwnerMode({sharedWorkspace=false,host=createOwnerHost(),ga
     check(pushReady()&&ctx.generation===generation&&client===current&&scope===expected,'控制权已变化，请刷新。')
     return expected
   }
-  async function pushRequests(){
+  async function pushRequests(details = false){
     if(!pushReady())return
     const current=client,source=session,expected=scope,version=generation
     if(!source.pushRequests().length)return
     try{await verifyPushAccount(current,expected)}catch{return}
     if(!pushReady()||client!==current||session!==source||scope!==expected||generation!==version)return
-    return {scope:expected,requests:source.pushRequests()}
+    const titles=new Map()
+    if(details){
+      const page=await source.list(false).catch(()=>null)
+      for(const row of page?.threads??[])titles.set(row.id,row.title)
+      if(!pushReady()||client!==current||session!==source||scope!==expected||generation!==version)return
+    }
+    const requests=source.pushRequests(details)
+    if(details)for(const request of requests)request.title=titles.get(request.threadId)
+    return {scope:expected,requests}
   }
   async function close({maintenance=false}={}){
     check(!closing&&!activeCalls&&!legacyWrites&&!transitioning&&!writing.size&&!creating,'仍有操作待完成。')

@@ -51,7 +51,7 @@ export function createReplyFeed({ listThreads, readReply }) {
     cacheUntil = Date.now() + cacheMs;
   }
 
-  return async function replies() {
+  return async function replies(details) {
     if (Date.now() >= cacheUntil) {
       pending ??= refresh().finally(() => { pending = undefined; });
       await pending;
@@ -59,7 +59,8 @@ export function createReplyFeed({ listThreads, readReply }) {
     const now = Date.now();
     const replies = [...entries.values()]
       .filter(({ reply }) => reply && reply.at >= now - dayMs)
-      .map(({ thread, reply }) => ({ thread, ...reply }))
+      .map(({ thread, reply: { preview, ...reply } }) =>
+        details === true ? { thread, ...reply, preview } : { thread, ...reply })
       .sort((a, b) => b.at - a.at);
     return { now, replies };
   };

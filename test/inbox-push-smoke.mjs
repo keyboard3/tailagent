@@ -66,7 +66,7 @@ const server = createServer(async (request, response) => {
         if (channel === 'desktop') return json(response, { reason: 'network', message: endpoint }, 503)
         return json(response, { sent: true })
       }
-      return json(response, { subscribed: binding === channel })
+      return json(response, { subscribed: binding === channel, details: body.details })
     }
     if (request.method !== 'GET') writes.push(path)
     if (path === '/api/owner/threads' && !allowed) return json(response, {}, 403)
@@ -153,6 +153,16 @@ try {
   const ownerSubscribe = waitForPush(page, 'subscribe')
   await button(ownerSettings, '开启系统通知').tap()
   assert.deepEqual(await (await ownerSubscribe).json(), { subscribed: true })
+  const details = ownerSettings.getByRole('checkbox', { name: /在此设备锁屏显示/ })
+  await details.waitFor()
+  assert.equal(await details.isChecked(), false)
+  for (const next of [true, false]) {
+    const saved = waitForPush(page, 'sync')
+    await details.tap()
+    assert.equal((await (await saved).json()).details, next)
+    await ownerSettings.getByText(next ? /锁屏将显示通知详情/ : /已关闭通知详情/).waitFor()
+    assert.equal(await details.isChecked(), next)
+  }
   await ownerSettings.getByText('此设备已开启待办通知。').waitFor()
   const phoneTest = waitForPush(page, 'test')
   await phoneTestButton.tap()

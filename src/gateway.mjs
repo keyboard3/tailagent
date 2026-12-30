@@ -410,7 +410,9 @@ async function replyFromTurn(turn, earliest, headOnly, imageVisible) {
     } else if (!entry.text.trim() && !entry.questions?.length) {
       continue;
     }
-    return { turnId: turn.id, itemId: item.id, at };
+    const reply = { turnId: turn.id, itemId: item.id, at };
+    if (!headOnly) reply.preview = (entry.text?.trim() || entry.questions?.[0]?.title || '图片回复').slice(0, 512);
+    return reply;
   }
 }
 
@@ -848,7 +850,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
 
   const replies = createReplyFeed({ listThreads: listReplyThreads, readReply });
   let sharedFeed;
-  async function sharedReplies() {
+  async function sharedReplies(details) {
     const key = JSON.stringify([await identity(sharedTransport), sharedEvents.epoch]);
     if (sharedFeed?.key !== key) {
       sharedFeed = { key, read: createReplyFeed({
@@ -856,7 +858,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
         readReply
       }) };
     }
-    return sharedFeed.read();
+    return sharedFeed.read(details);
   }
 
   // Desktop can ignore includedThreadIds. Walk a bounded, independent index
@@ -1033,22 +1035,23 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       activeTurns = active;
       terminalTurns = terminal;
       events.sort((a, b) => b.at - a.at || a.threadId.localeCompare(b.threadId));
-      return { events };
+      return { events, titles: new Map([...distinct].map(([id, thread]) => [id, thread.name])) };
     }
 
-    return function taskNotifications() {
+    return async function taskNotifications(details) {
       pending ??= refresh().finally(() => { pending = undefined; });
-      return pending;
+      const { events, titles } = await pending;
+      return { events: details === true ? events.map(event => ({ ...event, title: titles.get(event.threadId) })) : events };
     };
   }
 
   const notificationPage = () => threadPage({ limit: 50, useStateDbOnly: true, chatsOnly: true }, modelTransport);
   const taskNotifications = createTaskNotifications();
   let sharedTaskFeed;
-  async function sharedTaskNotifications() {
+  async function sharedTaskNotifications(details) {
     const key = JSON.stringify([await identity(sharedTransport), sharedEvents.epoch]);
     if (sharedTaskFeed?.key !== key) sharedTaskFeed = { key, read: createTaskNotifications() };
-    return sharedTaskFeed.read();
+    return sharedTaskFeed.read(details);
   }
 
   async function queuePage(id, limit = 1) {

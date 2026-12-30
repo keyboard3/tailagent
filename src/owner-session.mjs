@@ -109,12 +109,13 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     if(!canAnswer||desktop.has(request.threadId)||!canUseFullAccess&&fullAccess.has(request.threadId))return 'view'
     if(request.browser&&request.browser!==browser)return 'origin'
   }
-  function pushRequests(){
+  function pushRequests(details = false){
     const pending=[]
     for(const {threadId,turnId,view} of requests.values()){
       if(active.get(threadId)!==turnId)continue
-      if(view.kind==='question')pending.push({key:view.id,kind:'waitingAnswer'})
-      if(view.kind==='approval')pending.push({key:view.id,kind:'waitingApproval'})
+      const extra=details?{threadId,text:view.questions?.[0]?.question||view.title}:{}
+      if(view.kind==='question')pending.push({key:view.id,kind:'waitingAnswer',...extra})
+      if(view.kind==='approval')pending.push({key:view.id,kind:'waitingApproval',...extra})
     }
     return pending
   }

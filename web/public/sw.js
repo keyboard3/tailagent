@@ -26,13 +26,18 @@ self.addEventListener('push', event => {
     }))
     return
   }
+  const details = typeof data?.details?.title === 'string' && data.details.title ? data.details : null
+  const heading = label => details ? 'Codex · ' + label + ' · ' + details.title : label
+  const content = fallback => details ? { body: details.text || fallback } : {}
   const taskTitle = new Map([
     ['longRunning', '任务仍在运行'],
     ['failed', '任务失败'],
     ['interrupted', '任务已中断'],
   ]).get(data?.kind)
   if (taskTitle && typeof data.threadId === 'string' && threadIdPattern.test(data.threadId)) {
-    event.waitUntil(self.registration.showNotification(taskTitle, {
+    event.waitUntil(self.registration.showNotification(heading(taskTitle), {
+      ...content(data.kind === 'failed' ? '打开会话查看失败原因。' :
+        data.kind === 'interrupted' ? '打开会话，确认是否需要继续。' : '任务尚未结束，点击查看进度。'),
       icon: '/icon-192.png?v=2', tag: 'task-' + data.threadId, renotify: true,
       data: { threadId: data.threadId },
     }))
@@ -43,7 +48,9 @@ self.addEventListener('push', event => {
     const { eventId } = data
     if (!title || typeof eventId !== 'string' || !threadIdPattern.test(eventId)) return
     event.waitUntil((async () => {
-      await self.registration.showNotification(title, {
+      await self.registration.showNotification(heading(title), {
+        ...content(data.kind === 'waitingAnswer' ? '打开待办查看问题并回答。' :
+          data.kind === 'waitingBoth' ? '打开待办回答问题并核对审批请求。' : '打开待办核对请求，再决定是否批准。'),
         icon: '/icon-192.png?v=2',
         tag: 'inbox-' + eventId,
         data: { eventId },
@@ -56,7 +63,8 @@ self.addEventListener('push', event => {
   const threadId = data.threadId
   event.waitUntil((async () => {
     // Visible notifications are required even when a tab is open.
-    await self.registration.showNotification('有新回复', {
+    await self.registration.showNotification(heading('有新回复'), {
+      ...content('点击查看最新回复。'),
       icon: '/icon-192.png?v=2',
       tag: 'reply-' + threadId,
       data: { threadId, turnId: data.turnId, itemId: data.itemId },

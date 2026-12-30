@@ -196,11 +196,30 @@ export function usePush(options: {
     } catch { /* Use the setting in memory for this page. */ }
   }
 
-  function post<T = { subscribed: boolean }>(action: Action, current: PushSubscription, rows?: typeof seen.value) {
+  const details = ref(false)
+  async function toggleDetails() {
+    if (!subscription || !showTest.value || busy.value || testing.value) return
+    const target = subscription
+    const next = !details.value
+    testing.value = true
+    try {
+      await syncing
+      const result = await post('sync', target, undefined, next)
+      if (!result.subscribed || (result.details === true) !== next) throw new Error()
+      details.value = next
+      testMessage.value = next ? '此设备的锁屏将显示通知详情。' : '此设备已关闭通知详情。'
+    } catch {
+      testMessage.value = '无法确认通知详情设置，请刷新后核对。'
+    } finally {
+      testing.value = false
+    }
+  }
+
+  function post<T = { subscribed: boolean; details?: boolean }>(action: Action, current: PushSubscription, rows?: typeof seen.value, details?: boolean) {
     return pushRequest<T>({
       method: 'POST',
       headers: { ...options.headers, 'Content-Type': 'application/json', 'X-Mobile-Request': '1' },
-      body: JSON.stringify({ action, subscription: current.toJSON(), seen: rows }),
+      body: JSON.stringify({ action, subscription: current.toJSON(), seen: rows, details }),
     })
   }
 
@@ -294,6 +313,7 @@ export function usePush(options: {
       await syncing
       const rows = replyFeed && (replyFeed.feedRevision.value ? seen.value : [])
       const result = await post('subscribe', subscription, rows)
+      details.value = result.details === true
       if (!result.subscribed) throw new PushRequestError(400, 'expired')
       if (replyFeed && !replyFeed.feedRevision.value) void replyFeed.pollReplies()
       lastSync = JSON.stringify(rows)
@@ -361,6 +381,7 @@ export function usePush(options: {
       const key = JSON.stringify(rows)
       if (status.value === 'on' && key === lastSync) return
       const result = await post('sync', subscription, rows)
+      if (!testing.value) details.value = result.details === true
       if (!enabled.value) return
       status.value = result.subscribed ? 'on' : 'repair'
       if (result.subscribed) lastSync = key
@@ -493,5 +514,5 @@ export function usePush(options: {
     document.removeEventListener('visibilitychange', checkCurrentMode)
   })
 
-  return { busy, message, preparation, showEnable, showDisable, showTest, testing, enable, disable, sendTest }
+  return { busy, message, preparation, showEnable, showDisable, showTest, testing, enable, disable, sendTest, details, toggleDetails }
 }

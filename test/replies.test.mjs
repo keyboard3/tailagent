@@ -59,7 +59,7 @@ test('discovers the latest completed visible reply and returns metadata only', a
   state.histories.set(id(1), page([
     turn('running', [answer('premature')], { status: 'inProgress' }),
     turn('finished', [
-      answer('older-message'), answer('reply', { completedAtMs: start - 900 }),
+      answer('older-message'), answer('reply', { completedAtMs: start - 900, text: 'PRIVATE_VISIBLE' }),
       answer('progress', { phase: 'commentary' }),
       answer('hidden', { moderation: { display: { mode: 'hide' } } }),
       { id: 'command', type: 'commandExecution', status: 'completed', aggregatedOutput: 'PRIVATE_TOOL' }
@@ -77,6 +77,8 @@ test('discovers the latest completed visible reply and returns metadata only', a
     [id(8), 'older-turn', 'legacy-answer', (startSeconds - 90) * 1000]
   ]);
   assert.deepEqual(Object.keys(result.replies[0]), ['thread', 'turnId', 'itemId', 'at']);
+  assert.equal((await gateway.replies(true)).replies[0].preview, 'PRIVATE_VISIBLE');
+  assert.equal((await gateway.replies()).replies[0].preview, undefined);
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE_|\/private/);
   assert.deepEqual(readIds(), [id(1), id(8)]);
   assert.deepEqual(calls[0], {

@@ -102,4 +102,11 @@ test('worker keeps reply and inbox notifications private and routes clicks only 
   assert.deepEqual(JSON.parse(JSON.stringify(messages.slice(2))),[
     {type:'inbox-arrived'},{type:'inbox-arrived'},{type:'inbox-arrived'},{type:'open-inbox'},
   ])
+  for(const event of [{threadId},{eventId,kind:'waitingAnswer'},{threadId,kind:'failed'}]){
+    await fire('push',{data:{json:()=>({...event,details:{title:'部署',text:'检查结果'}})}})
+    const notice=notifications.at(-1)
+    assert.match(notice.title,/Codex .*部署/)
+    assert.equal(notice.options.body,'检查结果')
+    assert.ok(!JSON.stringify(notice.options.data).includes('检查结果'))
+  }
 })

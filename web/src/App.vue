@@ -484,7 +484,7 @@ watch([notificationReply, feedRevision], openNotificationReply, { flush: 'post' 
 const {
   busy: pushBusy, message: pushMessage, preparation: pushPreparation,
   showEnable: showPushEnable, showDisable: showPushDisable, enable: enablePush, disable: disablePush,
-  showTest: showPushTest, testing: pushTesting, sendTest: sendPushTest,
+  showTest: showPushTest, testing: pushTesting, sendTest: sendPushTest, details: pushDetails, toggleDetails,
 } = usePush({
   settingsOpen,
   headers: scope ? { 'X-Mobile-Scope': scope } : undefined,
@@ -2041,6 +2041,10 @@ onBeforeUnmount(() => {
           </label>
           <div class="push-settings">
             <p id="push-status" role="status">{{ pushMessage }}</p>
+            <label v-if="showPushTest">
+              <input type="checkbox" :checked="pushDetails" :disabled="pushBusy || pushTesting"
+                @click.prevent="toggleDetails"> 在此设备锁屏显示会话名、回复摘要和待办详情
+            </label>
             <div class="push-actions">
               <button v-if="showPushEnable" class="text-button push-enable" type="button" aria-describedby="push-status"
                 :disabled="pushBusy || pushPreparation === 'loading'" @click="enablePush">

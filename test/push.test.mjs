@@ -96,6 +96,25 @@ test('test push requires a bound subscription and reports provider outcomes', as
   await assert.rejects(send(), {pushReason:'unbound'});
 });
 
+test('reply previews are opt-in per device and never saved in recent state', async t => {
+  const { start, state, sent, persisted } = await fixture(t);
+  const service = await start();
+  const a = subscription('detail'), b = subscription('private');
+  for (const device of [a,b]) await service.handle({action:'subscribe',subscription:device});
+  await service.handle({action:'sync',subscription:a,details:true});
+  state.now += 1000;
+  state.replies = [{ ...reply(1,state.now), preview:'第一行\n第二行' }];
+  await until(() => sent.length === 2);
+  assert.deepEqual(sent.find(x=>x.endpoint===a.endpoint).payload.details,{title:'PRIVATE_TITLE',text:'第一行 第二行'});
+  assert.equal(sent.find(x=>x.endpoint===b.endpoint).payload.details,undefined);
+  await service.handle({action:'sync',subscription:a,details:false});
+  assert.doesNotMatch(JSON.stringify(await persisted()), /PRIVATE_TITLE|第一行/);
+  state.now += 1000;
+  state.replies = [{ ...reply(2,state.now), preview:'隐藏' }];
+  await until(() => sent.length === 4);
+  assert.ok(sent.slice(2).every(x=>!x.payload.details));
+});
+
 test('task notices are private, deduplicated by slot and separate from replies', async t => {
   const { start, state, gateway, sent, persisted } = await fixture(t);
   const threadId = '12345678-aaaa-bbbb-cccc-123456789012';

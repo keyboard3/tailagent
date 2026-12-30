@@ -3,7 +3,7 @@ import { toRef } from 'vue'
 import { usePush } from './usePush'
 
 const props = defineProps<{ scope?:string; generation: string; host?: string; open: boolean }>()
-const { busy, message, preparation, showEnable, showDisable, showTest, testing, enable, disable, sendTest } = usePush({
+const { busy, message, preparation, showEnable, showDisable, showTest, testing, enable, disable, sendTest, details: pushDetails, toggleDetails } = usePush({
   settingsOpen: toRef(props, 'open'),
   headers: { ...(props.scope ? {'X-Mobile-Scope':props.scope} : {'X-Owner-Generation': props.generation}), 'X-Mobile-Request': '1' },
   host: props.host,
@@ -15,6 +15,10 @@ const { busy, message, preparation, showEnable, showDisable, showTest, testing, 
     <h3 id="inbox-push-title">系统通知</h3>
     <p>锁屏可接收待答和待审批提醒。点击通知查看站内待办。通知不可用时也可查看站内待办。</p>
     <p id="inbox-push-status" role="status">{{ message }}</p>
+    <label v-if="showTest">
+      <input type="checkbox" :checked="pushDetails" :disabled="busy || testing"
+        @click.prevent="toggleDetails"> 在此设备锁屏显示会话名、回复摘要和待办详情
+    </label>
     <div v-if="showEnable || showDisable || showTest" class="inbox-push-actions">
       <button v-if="showEnable" class="phone-secondary" type="button" aria-describedby="inbox-push-status"
         :disabled="busy || preparation === 'loading'" @click="enable">
