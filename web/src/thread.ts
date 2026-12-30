@@ -15,6 +15,7 @@ export type Thread = {
   pinned?: boolean
   sharedPin?: boolean
   canPin?: boolean
+  skipFolderFallback?: boolean
   projectKey?: string
 }
 

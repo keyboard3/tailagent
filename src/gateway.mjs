@@ -1377,6 +1377,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       previewList: windows && windowsIndexHome ? previewList : undefined,
       indexExtension: windows && windowsIndexHome ? indexExtension : undefined,
       manageProject: controls.manageProject,
+      removeProject: controls.removeProject,
       identity: () => identity(sharedTransport),
       get epoch() { return sharedEvents.epoch; },
       get pending() { return sharedEvents.pending; },

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile, access, readdir, unlink } from 'node:fs/promises';
+import { lstat, mkdir, readFile, writeFile, access, readdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { hashProjectKey } from './shared-display.mjs';
 import { fillSharedTitles } from './shared-titles.mjs';
 import { validateFiles } from './uploads.mjs';
 
@@ -36,6 +37,51 @@ function requestView({ key, questions, title, detail, canAccept, desktopOnly, ca
 export function createSharedWorkspace({ gateway, records, platform = process.platform }) {
   const shared = gateway.shared;
   const accounts = new WeakMap();
+  const removing = new Set();
+  const confirmations = new Map();
+  const removedDirectory = scope => join(records, 'removed-projects-' + scope);
+  async function removeProject(body, session, verify) {
+    const { key, confirmation } = body ?? {};
+    const { scope, generation } = session;
+    requireState(typeof key === 'string' && /^[\w-]{22}$/.test(key), '项目标识无效。', 400);
+    if (confirmation === undefined) {
+      const view = await shared.removeProject(key, null, verify);
+      const token = randomUUID();
+      if (confirmations.size >= 32) confirmations.delete(confirmations.keys().next().value);
+      confirmations.set(token, { key, generation, view, until: performance.now() + 120000 });
+      return { ...view, confirmation: token };
+    }
+    const entry = confirmations.get(confirmation);
+    confirmations.delete(confirmation);
+    requireState(entry && entry.key === key && entry.generation === generation && performance.now() < entry.until,
+      '请重新确认要移除的项目。');
+    const dir = removedDirectory(scope);
+    requireState(!removing.has(scope), '正在移除项目，请稍后重新确认。');
+    removing.add(scope);
+    const created = [];
+    let dispatched = false;
+    try {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      for (const root of entry.view.roots) {
+        const path = join(dir, hashProjectKey('cwd:' + root));
+        try {
+          await writeFile(path, '', { flag: 'wx', mode: 0o600 });
+          created.push(path);
+        } catch (error) {
+          if (error.code !== 'EEXIST' || !(await lstat(path)).isFile()) throw error;
+        }
+      }
+      await shared.removeProject(key, entry.view, verify, () => { dispatched = true; });
+      return { removed: true };
+    } catch (error) {
+      // Once dispatched, a lost reply may mean deletion succeeded. Registered roots
+      // still take precedence over these markers if the project remains present.
+      if (!dispatched) await Promise.all(created.map(path => unlink(path)));
+      throw error;
+    } finally {
+      removing.delete(scope);
+    }
+  }
   const lists = new Map();
   // Only server-selected candidates, never client-supplied thread IDs or titles.
   const tickets = new Map();
@@ -382,7 +428,19 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       await validate();
       return shared.listen(id, ctx.stream, validate);
     }
+    if (pathname === '/projects/remove' && ctx.method === 'POST') {
+      requireState(ctx.direct === true, '请直连当前主机移除项目。', 403);
+      const result = await removeProject(body, session, verify);
+      await verify();
+      return result;
+    }
     const result = await dispatch(pathname, searchParams, ctx.method, body, session, verify);
+    if (pathname === '/threads' && Array.isArray(result.threads)) {
+      const removed = new Set(await readdir(removedDirectory(session.scope)).catch(() => []));
+      for (const row of result.threads) {
+        if (removed.has(row.projectKey)) row.skipFolderFallback = true;
+      }
+    }
     await verify();
     return result;
   }

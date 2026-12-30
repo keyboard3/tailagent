@@ -6,6 +6,7 @@ import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import PlatformMenu from './PlatformMenu.vue'
 import WorkspaceHeading from './WorkspaceHeading.vue'
 import CombinedThreads from './CombinedThreads.vue'
+import ProjectRemove from './ProjectRemove.vue'
 import { deviceLabels, groupProjects, type SidebarProject } from './sidebarProjects'
 import { useProjectPreview } from './projectPreview'
 import { composerKeys, useSlowSend } from './composer'
@@ -192,6 +193,7 @@ const remoteShared = shared && props.base !== '/api/shared/workspace'
 if (shared) provide('sharedWorkspaceBase',props.base!)
 const devices = inject(deviceKey)
 const combinedList = computed(() => shared && devices?.autoShared.value && (devices.all.value || devices.filter.value==='all'))
+const canRemoveProjects = computed(() => shared && props.base === '/api/shared/workspace' && !devices?.current.value?.id)
 const labels = computed(() => deviceLabels(feed?.rows.value ?? []))
 const executionHost = computed(() => labels.value.get(devices?.current.value?.id ?? '') || props.hostAlias || props.host)
 const reviewTarget = ref(!shared && quickTarget && !jump.value && feed?.rows.value.some(row =>
@@ -769,6 +771,10 @@ async function readList(force = false, refresh = false, extend = false) {
       if (!destroyed && listQueued) void readList(false, true)
     }
   }
+}
+async function projectRemoved() {
+  await readList(true)
+  feed?.refresh()
 }
 async function readModels() {
   if (modelsInFlight) return
@@ -1835,6 +1841,7 @@ onBeforeUnmount(() => {
       <CombinedThreads v-if="combinedList" :selected="selectedId" :scope="scope" :disabled="busy || !!action || checking"
         :list-error="listError" :loading-more="loadingListPage"
         :local-rows="(listLoading || listError) && !loadedPages.length ? undefined : threads" :projects="(listLoading || listError) && !loadedPages.length ? undefined : desktopProjects" :pinning="pinning" :pin-error="pinError" :more="!!listCursor"
+        :api="props.api" :can-remove-projects="canRemoveProjects" @project-removed="projectRemoved"
         @open="row=>row.request?openRequest(row.request):selectOpened(row.id)" @unpin="togglePin" @create="composeNew" @more="loadNextPage" />
       <nav v-else class="phone-thread-list" aria-label="会话">
         <p v-if="batchNotice" class="phone-list-note" role="status">{{ batchNotice }}</p>
@@ -1859,6 +1866,8 @@ onBeforeUnmount(() => {
                 </button>
                 <button type="button" class="phone-icon phone-folder-add" :aria-label="'在 ' + p.name + ' 新建会话'"
                   :title="'在 ' + p.name + ' 新建会话'" :disabled="busy || !!action" @click="composeNew(p.key, p.rows)"><Plus :size="17" /></button>
+                <ProjectRemove v-if="canRemoveProjects && desktopProjects.some(project => project.key === p.key)"
+                  :api="props.api" :project="p" @removed="projectRemoved" />
               </div>
               <div v-if="expanded.has(p.key)" class="phone-folder-list">
                 <template v-if="!p.rows.length">

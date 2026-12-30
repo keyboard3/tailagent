@@ -41,7 +41,7 @@ async function socketUrl(socketPath) {
 export function createTransport(socketPath, { timeoutMs = 4_000, historyOnly = false, sharedOnly = false, sharedEvents } = {}) {
   const methods = historyOnly ? historyMethods : sharedOnly
     ? new Set(['thread/start', 'thread/settings/update', 'accountSession/list', 'mcpServerStatus/list', 'account/read', 'account/rateLimits/read',
-      'project/list', 'project/create',
+      'project/list', 'project/create', 'project/delete',
       'thread/name/set', 'thread/section/move', 'thread/resume', 'thread/revert', 'turn/start', 'turn/steer', 'turn/interrupt']) : allowedMethods;
   let current;
   let closed = false;

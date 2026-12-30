@@ -10,12 +10,14 @@ import { projectLabel, titleOf, type Thread } from './thread'
 import AgentIcon from './AgentIcon.vue'
 import PinnedThreadRow from './PinnedThreadRow.vue'
 import { usePlatformPins } from './platformPins'
+import ProjectRemove from './ProjectRemove.vue'
 
 const props=defineProps<{
   scope:string; selected?:string; disabled:boolean; localRows?:Thread[]; projects?:SidebarProject[]
   pinning?:string; more?:boolean; loadingMore?:boolean; listError?:string; pinError?:string
+  api?:(path:string,body?:Record<string,unknown>)=>Promise<any>; canRemoveProjects?:boolean
 }>()
-const emit=defineEmits<{open:[row:ActivityRow]; unpin:[row:ActivityRow]; create:[key:string]; more:[]}>()
+const emit=defineEmits<{open:[row:ActivityRow]; unpin:[row:ActivityRow]; create:[key:string]; more:[]; projectRemoved:[]}>()
 const devices=inject(deviceKey)!
 const feed=inject(activityKey)!
 const hub=inject(platformKey)!
@@ -150,6 +152,8 @@ function createExternal(name:External){
               <small v-if="p.rows.length||!p.source.more">{{p.rows.length}}</small>
             </button>
             <button class="phone-icon phone-folder-add" :disabled="disabled" :aria-label="'在 '+host(p.source.device)+' 的 '+p.name+' 新建会话'" @click="create(p.source,p.key)"><Plus :size="17"/></button>
+            <ProjectRemove v-if="props.api && props.canRemoveProjects && activeCatalog(p.source) && !p.source.device && p.source.scope===props.scope && p.source.projects.some(project=>project.key===p.key)"
+              :api="props.api" :project="p" @removed="emit('projectRemoved')" />
           </div>
           <div v-if="expanded.has(p.identity)" class="phone-folder-list">
             <p v-if="!p.rows.length" class="phone-list-note">{{p.source.more?'当前页暂无会话':'暂无聊天'}}</p>

@@ -80,3 +80,43 @@ test('all devices keep separate project folders, aliases and empty projects acro
   const renamed=deviceProjects(catalogs.map(r=>({...r,host:'工作电脑'})),feed,String)
   assert.deepEqual(renamed.map(g=>g.identity),folders.map(g=>g.identity))
 })
+
+test('removed directories stay out of inferred groups but bind again to a registered project', () => {
+  const rows = [{ projectKey:'dir', project:'demo', skipFolderFallback:true }]
+  assert.deepEqual(groupProjects([],rows,String),[])
+  assert.deepEqual(groupProjects([{key:'new',name:'demo',aliases:['dir']}],rows,String)[0].rows,rows)
+})
+
+test('removal rechecks registered roots and deletes only the selected project ID', async t => {
+  const old = process.env.TAILAGENT_PROJECT_ROOTS
+  process.env.TAILAGENT_PROJECT_ROOTS = process.cwd()
+  t.after(() => {
+    if (old === undefined) delete process.env.TAILAGENT_PROJECT_ROOTS
+    else process.env.TAILAGENT_PROJECT_ROOTS = old
+  })
+  const id = randomUUID(), key = hashProjectKey('project:'+id)
+  const root = {path:join(process.cwd(),'test')}
+  const target = {id,name:'demo',roots:[root]}
+  const other = {...target,id:randomUUID()}
+  let data = [target,other]
+  const controls = sharedControls({
+    identity:async()=>({userId:'u',accountId:'a',sessionId:'s'}),
+    available:async()=>true,events:{epoch:'1'},
+    client:{async request(method,params){
+      if(method==='project/list')return {data,nextCursor:null}
+      assert.equal(method,'project/delete')
+      assert.deepEqual(params,{projectId:id})
+      data = [other]
+    }}
+  })
+  const remove = view => controls.removeProject(key,view,async()=>{})
+  const preview = await remove(null)
+  target.roots.push({path:homedir()})
+  await assert.rejects(remove(preview))
+  target.roots.pop()
+  target.name='changed'
+  await assert.rejects(remove(preview))
+  assert.equal(data.length,2)
+  await remove(await remove(null))
+  assert.deepEqual(data,[other])
+})

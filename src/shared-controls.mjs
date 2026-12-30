@@ -46,7 +46,7 @@ export function sharedControls({ client, identity, available, models, events, gu
   async function authorize() {
     requireState(await available(), '共享连接已变化，请重新打开会话。');
   }
-  async function catalog(verifySession = async () => {}) {
+  async function catalog(verifySession = async () => {}, registeredOnly = false) {
     await authorize();
     const account = await identity(client);
     const verify = async () => {
@@ -61,7 +61,7 @@ export function sharedControls({ client, identity, available, models, events, gu
     });
     folders = { key, registry: manager.registry };
     const rows = [manager.temporary];
-    for (const thread of await recent()) {
+    for (const thread of registeredOnly ? [] : await recent()) {
       const cwd = thread.cwd;
       if (typeof cwd !== 'string' || !isAbsolute(cwd) || !basename(cwd) || manager.isScratch(cwd) || temporaryDirectory(cwd) ||
           thread.attachedToThreadId != null || !await checked(cwd)) continue;
@@ -96,6 +96,26 @@ export function sharedControls({ client, identity, available, models, events, gu
       key, name: r.name, parent: r.parent, temporary: !!r.temporary, source: r.source ?? '',
       ...(r.projectId && { groupKey: hashProjectKey(`project:${r.projectId}`) })
     })) };
+  }
+  async function removeProject(key, confirm, verifySession, onDispatch) {
+    const { manager, choices, verify } = await catalog(verifySession, true);
+    const id = [...choices.values()].find(row => row.projectId && hashProjectKey('project:' + row.projectId) === key)?.projectId;
+    requireState(id, '项目已变化或不在管理范围内。');
+    const rows = (await manager.registered(id)).filter(row => hashProjectKey('project:' + row.projectId) === key);
+    const project = rows[0];
+    requireState(project && rows.every(row => row.projectId === id &&
+      [...choices.values()].some(choice => choice.projectId === row.projectId && choice.cwd === row.cwd)),
+      '项目已变化或不在管理范围内。');
+    const view = { name: project.name, roots: rows.map(row => row.cwd) };
+    await verify();
+    if (!confirm) return view;
+    requireState(digest(view) === digest(confirm), '项目已变化，请重新确认。');
+    onDispatch?.();
+    await client.request('project/delete', { projectId: project.projectId });
+    await verify();
+    requireState(!(await manager.registered(id)).some(row => row.projectId === project.projectId),
+      '尚未确认移除结果，请刷新列表。');
+    return view;
   }
   async function manageProject(data, verifySession) {
     const { manager, verify: check } = await catalog(verifySession);
@@ -187,5 +207,5 @@ export function sharedControls({ client, identity, available, models, events, gu
     }
     return view;
   }
-  return { options, projects: () => options(false), create, subscribe, update, available, manageProject };
+  return { options, projects: () => options(false), create, subscribe, update, available, manageProject, removeProject };
 }

@@ -14,13 +14,15 @@ export function projectManager({client,authorize,alone,canCreate=alone,account,r
   const temporary={key:hash(['temporary',scope]),name:'临时会话',parent:'',source:'',cwd:scratch,projectId:null,temporary:true}
   const direct=registry??folderRegistry({scope,roots})
   const proxy=folderRegistry({scope:hash(['delegated',scope]),roots:roots??defaultRoots(true)})
-  async function registered(){
+  async function registered(strictId){
     const projects=[]
     let cursor=null
     for(let i=0;i<8;i++){
       const page=await client.request('project/list',{limit:100,sortKey:'position',cursor})
       insist(Array.isArray(page.data),'无法读取 Codex 项目。')
       for(const p of page.data){
+        if(strictId && p?.id===strictId)insist(Array.isArray(p.roots)&&p.roots.length&&
+          p.roots.every(root=>typeof root?.path==='string'&&isAbsolute(root.path)),'无法核对项目目录。')
         if(typeof p?.id!=='string'||!p.id||!Array.isArray(p.roots))continue
         for(const root of p.roots){
           const cwd=root?.path

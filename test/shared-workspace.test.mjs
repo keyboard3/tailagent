@@ -726,3 +726,70 @@ test('shared live requires current device, generation and thread before sending 
   await open(id, { stream: response() });
   assert.deepEqual(frames.slice(3), [{ type: 'ready' }]);
 });
+
+test('project removal requires a direct session and a single-use confirmation bound to its project', async t => {
+  const { request, call, shared, gateway, generation, id } = await fixture(t);
+  const key = 'a'.repeat(22);
+  const route = '/projects/remove';
+  const direct = body => request(route, body, { method: 'POST', generation, direct: true });
+  const view = { name: 'demo', roots: ['/example/demo'] };
+  let writes = 0;
+  shared.removeProject = async (target, confirm, verify) => {
+    assert.equal(target, key);
+    await verify();
+    if (confirm) {
+      assert.deepEqual(confirm, view);
+      writes++;
+    }
+    return view;
+  };
+  await assert.rejects(call(route, { key, direct: true }), { statusCode: 403 });
+  const first = await direct({ key });
+  await assert.rejects(direct({ key: 'b'.repeat(22), confirmation: first.confirmation }));
+  const { confirmation } = await direct({ key });
+  await assert.rejects(call(route, { key, confirmation }), { statusCode: 403 });
+  assert.equal(writes, 0);
+  assert.deepEqual(await direct({ key, confirmation }), { removed: true });
+  await assert.rejects(direct({ key, confirmation }));
+  assert.equal(writes, 1);
+  const { hashProjectKey } = await import('../src/shared-display.mjs');
+  gateway.list = async () => ({ threads: [{ id, projectKey: hashProjectKey('cwd:/example/demo') }] });
+  const result = await call('/threads?fast=1');
+  assert.equal(result.threads[0].id, id);
+  assert.equal(result.threads[0].skipFolderFallback, true);
+});
+
+test('project removal prepares all markers before deletion and preserves prior markers on failure', async t => {
+  const { request, shared, generation, records } = await fixture(t);
+  const { hashProjectKey } = await import('../src/shared-display.mjs');
+  const { readdir } = await import('node:fs/promises');
+  const { scope } = await request('/status', undefined, { method: 'GET' });
+  const dir = join(records, 'removed-projects-' + scope);
+  const marker = root => hashProjectKey('cwd:' + root);
+  const roots = ['/prior', '/new', '/blocked'];
+  const key = 'a'.repeat(22);
+  const direct = confirmation => request('/projects/remove', { key, confirmation },
+    { method: 'POST', generation, direct: true });
+  const remove = async () => direct((await direct()).confirmation);
+  let attempts = 0;
+  shared.removeProject = async (_, view, verify, dispatch) => {
+    if (!view) return { name: 'demo', roots };
+    attempts++;
+    await verify();
+    if (attempts === 1) throw Error('project changed');
+    dispatch();
+    throw Error('lost reply');
+  };
+  await mkdir(dir);
+  await writeFile(join(dir, marker('/prior')), '');
+  const blocked = join(dir, marker('/blocked'));
+  await mkdir(blocked);
+  await assert.rejects(remove(), { code: 'EEXIST' });
+  assert.equal(attempts, 0);
+  await rmdir(blocked);
+  assert.deepEqual(await readdir(dir), [marker('/prior')]);
+  await assert.rejects(remove(), /project changed/);
+  assert.deepEqual(await readdir(dir), [marker('/prior')]);
+  await assert.rejects(remove(), /lost reply/);
+  assert.deepEqual((await readdir(dir)).sort(), roots.map(marker).sort());
+});

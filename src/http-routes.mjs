@@ -316,6 +316,7 @@ export function createRoutes({gateway,owner,workspace,startup,maintenance,record
           const query=new URL(req.url,origin).search;
           ownerMultipart=false;
           const result=await workspace(route+query,input,{
+            direct:true,
             authorize,
             method:req.method,generation:h['x-owner-generation']??searchParams.get('generation'),
             stream:!post && route.endsWith('/live')?res:undefined

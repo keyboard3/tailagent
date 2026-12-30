@@ -18,7 +18,7 @@ export function groupProjects<T extends Thread>(catalog: SidebarProject[], threa
     const key = aliases.get(row.projectKey) ?? row.projectKey
     const group = registered.get(key)
     if (group) group.rows.push(row)
-    else if (row.project) {
+    else if (row.project && !row.skipFolderFallback) {
       if (!other.has(key)) other.set(key, { key, name: label(row.project), rows: [] })
       other.get(key)!.rows.push(row)
       latest.set(key, Math.max(latest.get(key) ?? 0, row.recencyAt ?? row.updatedAt))

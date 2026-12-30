@@ -17,6 +17,8 @@ async function exercise(touch) {
   const local = { ...row, id: randomUUID(), title: '其他置顶', canPin: false }
   const rows = [row, local]
   const writes = []
+  const projects = [{key:'a'.repeat(22), name:'示例项目'}]
+  const projectCalls = []
   await page.route('**/*', async route => {
     const req = route.request()
     const url = new URL(req.url())
@@ -24,6 +26,13 @@ async function exercise(touch) {
     if (url.origin !== origin) return route.abort()
     const path = url.pathname
     if (!path.startsWith('/api/')) return route.fulfill(await assets(path))
+    if (path === '/api/shared/workspace/projects/remove') {
+      const body = req.postDataJSON()
+      projectCalls.push(body)
+      if (!body.confirmation) return respond({name:'示例项目',roots:['/sample/demo'],confirmation:'token'})
+      projects.length = 0
+      return respond({removed:true})
+    }
     if (req.method() === 'POST') {
       writes.push([path, req.postDataJSON()])
       row.pinned = false
@@ -33,7 +42,7 @@ async function exercise(touch) {
     if (path === '/api/owner/devices') return respond({ autoShared: true, devices: [] })
     if (path === '/api/shared/status') return respond({ available: true })
     if (path === '/api/shared/workspace/status') return respond({ host: 'Mac', available: true, scope: 'x'.repeat(43), generation: 'a'.repeat(43) })
-    if (path === '/api/shared/workspace/threads') return respond({ threads: rows })
+    if (path === '/api/shared/workspace/threads') return respond({ threads: rows, projects })
     if (path.startsWith('/api/shared/workspace/threads/')) errors.push('Unexpected thread selection: ' + path)
     return respond({ models: [], limits: [], projects: [] })
   })
@@ -89,6 +98,16 @@ async function exercise(touch) {
     await nativePin.waitFor({state:'detached'})
   }
   assert.deepEqual(writes, [['/api/shared/workspace/threads/' + row.id, { action: 'pin', pinned: false }]])
+  if (touch) {
+    const trigger = page.getByRole('button', {name:'项目菜单：示例项目'})
+    await trigger.tap()
+    await page.getByRole('menuitem',{name:'移除项目'}).tap()
+    const dialog = page.getByRole('dialog',{name:'移除项目确认'})
+    await dialog.getByText('/sample/demo').waitFor()
+    await dialog.getByRole('button',{name:'确认移除'}).tap()
+    await trigger.waitFor({state:'detached'})
+    assert.deepEqual(projectCalls,[{key:'a'.repeat(22)},{key:'a'.repeat(22),confirmation:'token'}])
+  }
   await page.close()
 }
 try {
