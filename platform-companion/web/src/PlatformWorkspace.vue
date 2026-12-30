@@ -7,6 +7,7 @@ import CurrentThread from '../../../web/src/CurrentThread.vue'
 import PinButton from '../../../web/src/PinButton.vue'
 import { usePlatformPins } from '../../../web/src/platformPins'
 import PlatformComposerTools from '../../../web/src/PlatformComposerTools.vue'
+import { usePlatformSettings, usePreviewSettings, type Setting, type PlatformSettings } from '../../../web/src/platformSettings'
 import ConnectionView from './ConnectionView.vue'
 import PlatformMenu from './PlatformMenu.vue'
 import OwnerAttachments from './OwnerAttachments.vue'
@@ -30,7 +31,7 @@ import PlatformPanels, { type Capabilities, type SessionInfo, type ProjectReques
 type Row = {channel?:string; id:string; title:string; project:string; projectKey?:string; updatedAt?:number; running:boolean; pinned?:boolean; unreadReply?:string}
 type Message = {role:'user'|'answer'|'tool';text:string}
 type Page = {id:string; messages:Message[]; partial:boolean; historyCursor?:string}
-type Detail = Row & Page & {revision:number; info?:SessionInfo
+type Detail = PlatformSettings & Row & Page & {revision:number; info?:SessionInfo
   tools:number; phase:string; notice:string; stop?:string; runId?:string; desktop?:boolean; attachments?:boolean
   activity?: {name:string;state:string}[] }
 const props = defineProps<{name:External;scope:string;remote?:boolean;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
@@ -132,6 +133,8 @@ const transcript = computed(()=>{
 const connecting = ref(false)
 const acting = ref(false)
 const sending = ref(false)
+const switchingModel = ref(false)
+const modelFeedback = ref('')
 const quickReply = ref<string>()
 const sendingText = computed(()=>quickReply.value ?? draft.value)
 const sendKeys = composerKeys()
@@ -146,6 +149,8 @@ const stopped = ref(false)
 const syncing = ref('')
 const pendingStop = ref('')
 const epoch = ref('')
+const settings=usePlatformSettings<Detail>(current,epoch,(id,body)=>props.api(base+'/'+id,body),accept,()=>gone)
+const {pending:pendingSettings,caption:settingsCaption}=settings
 const sentDiffs = useSentDiffs(epoch)
 const drafts = useOwnerAttachments()
 const attached = computed(()=>drafts(epoch.value+':'+current.value?.id))
@@ -199,6 +204,25 @@ const suggestion = computed(()=>{
 })
 let gone = false, serial = 0, timer = 0, frame = 0
 let nextList = 0, nextRead = 0, failures = 0, forceRefresh = false
+const polling=ref(false)
+const {loading:loadingSettings,failed:settingsFailed,retry:retrySettings}=usePreviewSettings<Detail>(current,epoch,
+  ()=>!gone&&!polling.value&&!unavailable.value&&!error.value&&!syncing.value&&!pendingCheck.value&&
+    !current.value?.channel&&!(small.value&&drawer.value),
+  async view=>{
+    const connection=epoch.value
+    const result=await props.api(base+'/'+view.id,{epoch:connection,action:'open',revision:view.revision,loadSettings:true})
+    if(gone||connection!==epoch.value||current.value!==view)return
+    if(result?.id!==view.id||!Array.isArray(result.messages)||!Number.isSafeInteger(result.revision)||
+       result.canLoadSettings||result.state==='unknown'||result.state==='rejected')throw Error('模型加载失败')
+    await updateView(result)
+    return current.value
+  },task=>{
+    reading=task
+    void task.finally(()=>{
+      if(reading===task)reading=undefined
+      schedule()
+    })
+  })
 const height = ref<number>()
 function fitViewport(){height.value=window.visualViewport?.height}
 function resize(){small.value=narrow.matches}
@@ -337,6 +361,7 @@ function queueRead(){
     if(!view||reading||history.value.loading||Date.now()<nextRead)return
     const {id,unreadReply:reply}=view
     const connection=epoch.value
+    polling.value=true
     reading=props.api(base+'/'+id,{action:'read',epoch:connection,reply}).then(async result=>{
       if(gone||connection!==epoch.value||result?.ok!==true)return
       const row=list.value.find(row=>row.id===id)
@@ -354,6 +379,7 @@ function queueRead(){
       forceRefresh=true
     }).finally(()=>{
       reading=undefined
+      polling.value=false
       schedule()
     })
   })
@@ -418,8 +444,10 @@ async function refresh(force=false){
   const request=poll(n,forceRefresh)
   forceRefresh=false
   reading=request
+  polling.value=true
   const reconnect=await request
   reading=undefined
+  polling.value=false
   if(gone||serial!==n)return
   if(reconnect){
     reconnecting.value=true
@@ -454,6 +482,7 @@ async function enter(id?:string,keepDrawer=false,rechecking=false,projectKey?:st
   const n=++serial
   acting.value=true
   error.value=''
+  modelFeedback.value=''
   try{
     await reading?.catch(()=>{})
     if(gone||n!==serial)return
@@ -562,29 +591,51 @@ function agree(message:Message,text:string){
   if(choice?.message!==message||!choice.actions.some(a=>a.text===text))return
   void act('send',text)
 }
-async function act(action:'send'|'cancel',reply?:string){
-  const view=current.value
+async function act(action:'send'|'cancel'|Setting,value?:string){
+  let view=current.value
   if(!view||view.channel||unavailable.value||error.value||syncing.value||pendingCheck.value)return
+  const reply=action==='send'?value:undefined
   const fromDraft=action==='send'&&reply===undefined
   if(action==='send'&&(view.running||view.stop==='unknown'||(fromDraft&&!canSend.value)))return
   if(action==='cancel'&&(!view.running||!view.runId||pendingStop.value))return
+  const setting=action==='model'||action==='effort'
+  if(setting&&(!value||!settings.choose(view,action,value)))return
   acting.value=true
   quickReply.value=reply
   sending.value=action==='send'
+  switchingModel.value=setting
+  modelFeedback.value=''
   const connection=epoch.value
   try{
-    await reading?.catch(()=>{})
+    const restoring=loadingSettings.value
+    const restored=await reading?.catch(()=>{})
     if(gone)return
-    const target=current.value
-    if(reconnecting.value||syncing.value||forceRefresh||pendingCheck.value||connection!==epoch.value||
+    let target=current.value
+    if(restoring&&target&&restored===target&&target.id===view.id&&target.revision===view.revision&&
+       !target.running&&target.stop!=='unknown')view=target
+    if((restoring&&target!==view)||reconnecting.value||syncing.value||forceRefresh||pendingCheck.value||connection!==epoch.value||
        target?.id!==view.id||target.running!==view.running||target.runId!==view.runId||
-       (reply!==undefined&&target!==view)||(fromDraft&&!canSend.value)||(action==='send'&&target.stop==='unknown')){
+       (reply!==undefined&&target!==view)||(fromDraft&&!canSend.value)||(action!=='cancel'&&target.stop==='unknown')||
+       ((setting||action==='send')&&(target.modelValue!==view.modelValue||target.effortValue!==view.effortValue))){
       forceRefresh=true
       if(!pendingCheck.value)syncing.value='已暂停本次操作，正在核对会话。'
       return
     }
+    if(setting||(action==='send'&&pendingSettings.value)){
+      switchingModel.value=true
+      const selected=setting?{[action]:value}:pendingSettings.value!
+      const updated=await settings.apply(target,selected)
+      if(!updated){
+        modelFeedback.value='已取消切换，草稿已保留。'
+        return
+      }
+      if(setting)return
+      target=updated
+      switchingModel.value=false
+      if(gone||pendingCheck.value||syncing.value||forceRefresh||(fromDraft&&!canSend.value))return
+    }
     if(sending.value)void nextTick(follow)
-    else pendingStop.value=view.runId!
+    else if(action==='cancel')pendingStop.value=view.runId!
     const submitted=fromDraft&&canAttach.value?files.value:[]
     const text=sendingText.value
     const result=await props.api(base+'/'+view.id,{epoch:connection,action,revision:target.revision,
@@ -610,11 +661,13 @@ async function act(action:'send'|'cancel',reply?:string){
     if(!gone){
       showError(e)
       if(action==='cancel')requireCheck(view.id,error.value+' 停止结果待核对。')
+      else if(switchingModel.value)requireCheck(view.id,error.value+' 草稿已保留。')
       else if(!error.value.includes('未发送'))requireCheck(view.id,error.value+' 发送结果待核对，草稿已保留。')
       forceRefresh=true
     }
   }finally{
     sending.value=false
+    switchingModel.value=false
     quickReply.value=undefined
     acting.value=false
     queueRead()
@@ -697,6 +750,8 @@ onBeforeUnmount(()=>{
         <p v-if="connecting" role="status"><LoaderCircle class="spinning" :size="16"/> 正在连接 {{ names[name] }}</p>
         <p v-else-if="error" role="alert">{{ error }}</p>
         <p v-else-if="syncing" role="status">{{ syncing }} 正在重新核对…</p>
+        <p v-else-if="switchingModel" role="status">正在更新会话设置…</p>
+        <p v-else-if="modelFeedback" role="status">{{ modelFeedback }}</p>
         <p v-else-if="stopped">已断开，刷新列表可重新连接。</p>
         <p v-else-if="!list.length">暂无可恢复会话，可新建会话。</p>
         <p v-if="pinError" role="status">{{ pinError }}</p>
@@ -774,16 +829,24 @@ onBeforeUnmount(()=>{
         <p v-if="missingFiles" role="alert">未发送的附件已丢失，请重新选择。<button class="phone-more" type="button" :disabled="acting" @click="clearMissingFiles">仅保留正文</button></p>
         <p v-if="current?.running&&!current.runId&&!pendingStop&&current.phase!=='正在停止'" role="status">仅跟踪，请在原端停止</p>
         <p v-if="current?.channel" role="status">{{ current.channel }} 会话仅供查看，请在原渠道回复。</p>
-        <form v-else-if="current" class="phone-composer workspace-composer" @submit.prevent="act('send')">
+        <p v-if="current && !current.channel && pendingSettings" role="status">
+          下轮使用 {{ settingsCaption }}
+          <button type="button" class="phone-more" :disabled="acting" @click="settings.cancel(current.id)">取消预选</button>
+        </p>
+        <form v-if="current && !current.channel" class="phone-composer workspace-composer" @submit.prevent="act('send')">
           <OwnerAttachments :key="epoch+':'+current.id" :draft="attached" :thread-id="current.id" :direct="canAttach" :disabled="acting">
             <textarea ref="textarea" :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
               :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="1" maxlength="60000"></textarea>
           </OwnerAttachments>
           <PlatformComposerTools :key="current.id" :info="current.info" :model="model || source" :running="current.running" :can-stop="!!current.runId"
+            :model-options="current.modelOptions" :model-value="pendingSettings?.model??current.modelValue"
+            :loading-settings="loadingSettings" :can-load-settings="settingsFailed" @load-settings="retrySettings"
+            :effort-options="current.effortOptions" :effort-value="pendingSettings?.effort??current.effortValue"
+            :model-disabled="unavailable||!!pendingStop||!!error||!!syncing||!!pendingCheck||current.stop==='unknown'"
             :stopping="!!pendingStop || current.phase==='正在停止'" :pending-stop="!!pendingStop" :sending="sending"
             :stop-disabled="unavailable||!!pendingStop||!!error||!!syncing||!!pendingCheck"
             :send-disabled="unavailable||!!error||!!syncing||!!pendingCheck||!canSend||current.stop==='unknown'"
-            @stop="act('cancel')">
+            @stop="act('cancel')" @model="act('model', $event)" @effort="act('effort', $event)">
               <QuickSwitch v-if="small && !drawer" :items="orderedRows" :current="current.id" :storage="prefix+'quick'"
                 :ready="!!epoch" :disabled="unavailable" @select="enter" />
           </PlatformComposerTools>
