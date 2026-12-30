@@ -31,7 +31,7 @@ import ChangePreview from './ChangePreview.vue'
 import TaskReview, { type Review } from './TaskReview.vue'
 import { activate, incomingRequest, takeVisitTarget, visit, type RequestTarget } from './recent'
 import { activityKey, sameHead, type ThreadPage } from './activity'
-import { invalidateSharedList, resolveUnread } from './sharedList'
+import { extendSharedPages, invalidateSharedList, recentSharedHead, resolveUnread } from './sharedList'
 import PinButton from './PinButton.vue'
 import CurrentThread from './CurrentThread.vue'
 import PinnedThreadRow from './PinnedThreadRow.vue'
@@ -294,6 +294,7 @@ let detailRead = 0
 let detailInFlight: { id: string; read: number; result: Promise<boolean>; refresh?: boolean } | undefined
 let listInFlight = false
 let listQueued = false
+let lastHeadStart = -Infinity
 let listRevision = 0
 const listActivityRevision = ref(0)
 const pinning = ref('')
@@ -756,14 +757,19 @@ async function readList(force = false, refresh = false, extend = false) {
       }
     }
     if (shared && props.base && (force || refresh)) invalidateSharedList(props.base, props.scope, props.generation)
-    const head = await props.api('/threads') as ThreadPage
+    const expanding = shared && extend && (loadedPages[0]?.indexedPaging || loadedPages.at(-1)?.indexedPage)
+    const expanded = expanding ? await extendSharedPages<ThreadPage>(loadedPages, props.api,
+      () => !destroyed && revision === listRevision) : undefined
+    if (expanding && !expanded) return
+    const headStart = performance.now()
+    const head: ThreadPage = expanded?.[0] ?? await props.api('/threads')
     if (destroyed || revision !== listRevision) return
     const result = { ...head }
     if (shared) {
       const previous = loadedPages[0]
       // Some servers keep the same cursor even when a chat moves across the boundary.
       const unchanged = previous && sameHead(previous, head)
-      const pages = [head]
+      const pages = expanded ?? [head]
       const hydrate = (page: ThreadPage) => resolveUnread(page, sourceThreads.value, props.api,
         () => !destroyed && (revision === listRevision || loadedPages.includes(page)),
         () => {
@@ -771,14 +777,14 @@ async function readList(force = false, refresh = false, extend = false) {
           sourceThreads.value = [...sourceThreads.value]
           feed?.rememberPages(props.scope, props.generation, loadedPages)
         }, row => filterReceipt(row.id, row))
-      void hydrate(head)
-      if (unchanged && (!force || extend)) pages.push(...loadedPages.slice(1))
+      for (const page of pages) if (!loadedPages.includes(page)) void hydrate(page)
+      if (!expanded && unchanged && (!force || extend)) pages.push(...loadedPages.slice(1))
       // Rebuild from the new cursor chain. Allow one more page for a displaced tail
       // when the user had reached the end. Never commit a partial or superseded read.
       const wasComplete = loadedPages.length > 1 && !loadedPages.at(-1)?.nextCursor
       const depth = loadedPages.length + Number(extend || (wasComplete && !unchanged))
       const seen = new Set(pages.map(page => page.nextCursor))
-      while (pages.length < depth && pages.at(-1)?.nextCursor) {
+      while (!expanded && pages.length < depth && pages.at(-1)?.nextCursor) {
         const cursor = pages.at(-1)!.nextCursor!
         const page = await props.api('/threads?cursor=' + encodeURIComponent(cursor)) as ThreadPage
         if (destroyed || revision !== listRevision) return
@@ -804,6 +810,7 @@ async function readList(force = false, refresh = false, extend = false) {
     listActivityRevision.value = result.activityRevision ?? 0
     restorePreferences(result.threads)
     sourceThreads.value = result.threads
+    if (!expanded && shared) lastHeadStart = headStart
     for (const id of recentTurns.keys()) {
       if (!result.threads.some(row => row.id === id)) recentTurns.delete(id)
     }
@@ -814,7 +821,7 @@ async function readList(force = false, refresh = false, extend = false) {
     if (revision === listRevision) {
       listLoading.value = false
       listInFlight = false
-      if (!destroyed && listQueued) void readList()
+      if (!destroyed && listQueued) void readList(false, true)
     }
   }
 }
@@ -1757,7 +1764,10 @@ onMounted(() => {
     const full = pollCount % 15 === 0
     if (fast || shared && pending.value?.accepted && !activeId.value || (pollCount % 3 === 0 && (desktop.value || pending.value?.queued || !connected.value)) || full)
       void readDetail(false, !full && !fast && !!desktop.value?.canSend && !pending.value && !syncError.value)
-    if (pollCount % (shared ? 5 : 15) === 0) void readList()
+    if (pollCount % (shared ? 5 : 15) === 0 &&
+        !(shared && props.base && !listError.value && recentSharedHead(props.base, props.scope, props.generation, lastHeadStart))) {
+      void readList()
+    }
     if (modelsError.value && pollCount % 15 === 0) void readModels()
   }, 1000)
 })

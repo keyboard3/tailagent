@@ -8,6 +8,7 @@ import FirstConnection from './FirstConnection.vue'
 import { localGet, localSet, agentLabels, type Platform, type External, type AgentFilter } from './platform'
 import { aim, aimThread, changeDevice, forgetDevice } from './recent'
 import { provideActivity, type ActivityRow } from './activity'
+import { resetSharedHeads } from './sharedList'
 
 const windows=document.documentElement.hasAttribute('data-windows')
 const primary=ref(false)
@@ -26,7 +27,10 @@ function openInbox(tasks=false){
 }
 function pushMessage(event:MessageEvent){
   if(event.data?.type==='open-inbox')openInbox()
-  if(event.data?.type==='inbox-arrived')activity.reset()
+  if(event.data?.type==='inbox-arrived'){
+    resetSharedHeads()
+    activity.reset()
+  }
 }
 function openNative(event:Event){
   if(!(event instanceof CustomEvent)||typeof event.detail!=='string')return

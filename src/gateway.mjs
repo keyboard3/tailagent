@@ -493,9 +493,9 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
   }
 
   let recencySupported = true;
-  async function threadPage({ cursor = null, limit = listLimit, includedThreadIds, useStateDbOnly, projectId, cwd, chatsOnly = false } = {},
+  async function threadPage({ cursor = null, limit = listLimit, includedThreadIds, useStateDbOnly, projectId, cwd, chatsOnly = false, sortKey } = {},
     channel = transport) {
-    const recent = chatsOnly && recencySupported;
+    const recent = sortKey ? sortKey === 'recency_at' : chatsOnly && recencySupported;
     const params = {
       cursor, limit, includedThreadIds, useStateDbOnly, projectId, cwd, sourceKinds: chatsOnly ? chatSources : sourceKinds, currentAccountOnly: true,
       modelProviders: [], archived: false, sortKey: recent ? 'recency_at' : 'updated_at', sortDirection: 'desc'
@@ -506,10 +506,11 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     } catch (error) {
       // Never reuse a cursor from a different sort order.
       if (!recent || cursor || error?.rpcCode !== -32602) throw failure(503, unavailable);
-      response = await query('thread/list', { ...params, sortKey: 'updated_at' }, channel);
+      params.sortKey = 'updated_at';
+      response = await query('thread/list', params, channel);
       if (!useStateDbOnly) recencySupported = false;
     }
-    return { ...checkedPage(response, cursor, limit), readStates: response.readStates };
+    return { ...checkedPage(response, cursor, limit), readStates: response.readStates, sortKey: params.sortKey };
   }
 
   async function loadProjects(channel = transport) {
@@ -602,6 +603,32 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     // supplies a cursor for the subsequent full discovery chain.
     if (!recent.length || !await verifiedIndexRows([...recent, ...pins.threads], account)) return null;
     return chatList({ ...page, nextCursor: null }, new Map(recent.map(t => [t.id, t])), [pins, projects]);
+  }
+
+  // Replay the index from its own head. Discovery cursors never enter this
+  // chain, and no raw index cursor is returned to a discovery caller.
+  async function indexExtension(account, depth) {
+    const pins = await pinnedThreads(true, undefined, chatSources);
+    const evidence = [...pins.threads];
+    const prefix = [];
+    const seen = new Set();
+    let cursor = null, sortKey;
+    for (let n = 0; n <= depth; n++) {
+      const page = await threadPage({ cursor, sortKey, chatsOnly: true, useStateDbOnly: true });
+      sortKey = page.sortKey;
+      const rows = page.data.filter(t => isOrdinary(t) && chatSources.includes(t.source));
+      evidence.push(...rows);
+      cursor = page.nextCursor;
+      if (cursor && seen.has(cursor)) return null;
+      if (n === depth) {
+        if ((!rows.length && !cursor) || !await verifiedIndexRows(evidence, account)) return null;
+        const result = await chatList(page, new Map(rows.map(t => [t.id, t])));
+        return { ...result, prefix, nextCursor: cursor ? 'index:' + createHash('sha256').update(cursor).digest('hex') : null };
+      }
+      if (!cursor) return null;
+      seen.add(cursor);
+      prefix.push([...new Set([...(n ? [] : pins.threads), ...rows].map(t => t.id))]);
+    }
   }
 
   // Desktop may ignore includedThreadIds and return the newest rows. A fresh
@@ -799,9 +826,10 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     const wanted = new Set(threads.map(row => row.id));
     const verified = new Map();
     const seen = new Set();
-    let cursor = null;
+    let cursor = null, sortKey;
     for (let n = 0; n < 5 && wanted.size; n++) {
-      const page = await threadPage({ cursor, limit: 100, chatsOnly: true, useStateDbOnly: true });
+      const page = await threadPage({ cursor, sortKey, limit: 100, chatsOnly: true, useStateDbOnly: true });
+      sortKey = page.sortKey;
       const rows = page.data.filter(t => isOrdinary(t) && chatSources.includes(t.source) && wanted.has(t.id));
       if (rows.length && await verifiedIndexRows(rows, account)) {
         for (const row of rows) {
@@ -1319,6 +1347,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       },
       pageReplies,
       previewList: windows && windowsIndexHome ? previewList : undefined,
+      indexExtension: windows && windowsIndexHome ? indexExtension : undefined,
       manageProject: controls.manageProject,
       identity: () => identity(sharedTransport),
       get epoch() { return sharedEvents.epoch; },

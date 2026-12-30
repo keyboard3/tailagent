@@ -40,6 +40,8 @@ async function fixture(t) {
             calls.push(params.includedThreadIds ? (params.useStateDbOnly ? 'verify' : 'direct') : params.useStateDbOnly ? 'preview' : 'discovery');
             if (params.useStateDbOnly && options.unsupported) throw Error('unsupported');
             if (params.useStateDbOnly && options.pages) {
+              options.sorts?.push([params.cursor, params.sortKey]);
+              if (options.oldSort && params.sortKey === 'recency_at') throw Object.assign(Error(), { rpcCode: -32602 });
               return { ...options.pages.get(params.cursor), readStates: options.states };
             }
             return { data: params.useStateDbOnly ? options.list : options.fallback, readStates: options.states,
@@ -118,6 +120,32 @@ test('badge verification walks one independent index chain for older candidates'
   options.states[id].firstUnread = null;
   await badges(page.unreadTicket);
   assert.deepEqual(calls, ['discovery', 'preview', 'preview', 'thread/turns/list']);
+});
+
+test('verified extensions start from their own head, pin sort order and never expose index cursors', async t => {
+  const { list, options, thread, header } = await fixture(t);
+  options.list = options.fallback = [thread];
+  options.oldSort = true;
+  options.sorts = [];
+  options.pages = new Map([[null, { data: [], nextCursor: 'state-one' }],
+    ['state-one', { data: [thread], nextCursor: 'state-two' }]]);
+  const head = await list('?deferUnread=1');
+  assert.equal(head.indexedPaging, true);
+  assert.equal(head.nextCursor, 'normal');
+  const page = await list('?indexDepth=1');
+  assert.deepEqual(page.prefix, [[]]);
+  assert.equal(page.threads[0].id, thread.id);
+  assert.ok(page.nextCursor && !page.nextCursor.includes('state-two'));
+  assert.deepEqual(options.sorts, [[null, 'recency_at'], [null, 'updated_at'], ['state-one', 'updated_at']]);
+  await assert.rejects(list('?cursor=' + page.nextCursor), { statusCode: 400 });
+  for (const query of ['?indexDepth=13','?indexDepth=1&cursor=normal','?indexDepth=0']) {
+    await assert.rejects(list(query), { statusCode: 400 });
+  }
+  await header({ creator_account_id: 'other' });
+  assert.deepEqual(await list('?indexDepth=1'), { retryDiscovery: true });
+  await header();
+  options.pages.get('state-one').nextCursor = 'state-one';
+  assert.deepEqual(await list('?indexDepth=1'), { retryDiscovery: true });
 });
 
 test('only a Windows preview uses verified index rows, separately from full discovery', async t => {

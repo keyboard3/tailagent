@@ -12,7 +12,7 @@ import RemoteLibrary from './RemoteLibrary.vue'
 import type { Device } from './devices'
 import { takeWorkspaceResume, useWorkspaceUpdates } from './updates'
 import type { SharedArrival } from './sharedNavigation'
-import { fetchSharedList } from './sharedList'
+import { fetchSharedList, invalidateSharedList } from './sharedList'
 const props=defineProps<{ newAgent?:External; arrival?: SharedArrival; localAlias?:string; device?:Device;initialPlatform?:Platform;handoffThread?:string}>()
 const emit=defineEmits<{'agent-started':[];devices:[];home:[];restricted:[value:boolean];selection:[id:string];control:[]}>()
 const device=props.device
@@ -290,7 +290,10 @@ async function workspaceApi(path:string,body?:Record<string,unknown>){
     firstRead=undefined
     return detail
   }
-  return api(path,body,current.generation)
+  if (!body) return api(path,body,current.generation)
+  invalidateSharedList(sharedBase,current.scope,current.generation)
+  try { return await api(path,body,current.generation) }
+  finally { invalidateSharedList(sharedBase,current.scope,current.generation) }
 }
 async function api(path:string,body?:Record<string,unknown>,generation?:string):Promise<any>{
   const headers:Record<string,string>={'X-Mobile-Request':'1'}

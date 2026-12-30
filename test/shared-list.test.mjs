@@ -7,7 +7,82 @@ const source = await readFile(new URL('../web/src/sharedList.ts', import.meta.ur
 const js = ts.transpileModule(source, { compilerOptions: {
   module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022
 } }).outputText;
-const { fetchSharedList, invalidateSharedList, resolveUnread } = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'));
+const { fetchSharedList, invalidateSharedList, recentSharedHead, resetSharedHeads, resolveUnread, extendSharedPages } = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'));
+
+test('background snapshots have isolated JSON, fixed lifetimes and never serve a foreground reload', async t => {
+  let now = 100, calls = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ indexedPaging: true, threads: [{ id: ++calls }] }));
+  const get = async (path = '/threads', background = true, scope = 's', generation = 'g', root = '/cache') =>
+    (await fetchSharedList(root, scope, generation, path, new AbortController().signal, background)).json();
+  const first = await get();
+  first.threads[0].id = 99;
+  now += 5000;
+  assert.equal(recentSharedHead('/cache', 's', 'g', 100), true);
+  assert.equal((await get()).threads[0].id, 1);
+  now += 1000;
+  assert.equal((await get()).threads[0].id, 2);
+  assert.equal((await get('/threads', false)).threads[0].id, 3);
+  await get('/threads', true, 'other');
+  await get('/threads', true, 's', 'new');
+  await get('/threads', true, 's', 'g', '/peer');
+  assert.equal(calls, 6);
+  await get('/threads?fast=1');
+  now += 800;
+  await get('/threads?fast=1');
+  assert.equal(calls, 7);
+  now += 701;
+  await get('/threads?fast=1');
+  assert.equal(calls, 8);
+  for (const path of ['/unread?ticket=t', '/threads?cursor=more']) {
+    await get(path);
+    await get(path);
+  }
+  assert.equal(calls, 12);
+  resetSharedHeads();
+});
+
+test('invalidated background requests cannot replace a later snapshot, even if the old response arrives last', async t => {
+  const requests = setup(t);
+  const get = () => fetchSharedList('/race', 's', 'g', '/threads', new AbortController().signal, true);
+  const old = get();
+  invalidateSharedList('/race', 's', 'g');
+  const fresh = get();
+  requests[1].resolve(Response.json({ indexedPaging: true, threads: [{ id: 'new' }] }));
+  await fresh;
+  requests[0].resolve(Response.json({ indexedPaging: true, threads: [] }));
+  await assert.rejects(old, { name: 'AbortError' });
+  assert.equal((await (await get()).json()).threads[0].id, 'new');
+  resetSharedHeads();
+  const retry = get();
+  requests[2].resolve(new Response(null, { status: 403 }));
+  assert.equal((await retry).status, 403);
+  const recovered = get();
+  requests[3].resolve(Response.json({ threads: [] }));
+  await recovered;
+  assert.equal(recentSharedHead('/race', 's', 'g', 0), false);
+});
+
+test('extension validates every boundary and restarts discovery if an older row moved', async () => {
+  const head = { indexedPaging: true, threads: [{ id: 'a' }], nextCursor: 'normal' };
+  const tail = { indexedPage: true, threads: [{ id: 'b' }], nextCursor: 'index:private' };
+  const calls = [];
+  let mismatch = false;
+  const get = async path => {
+    calls.push(path);
+    if (path === '/threads?indexDepth=2') return { indexedPage: true, prefix: [['a'], [mismatch ? 'c' : 'b']], threads: [{ id: 'd' }] };
+    if (path === '/threads') return head;
+    if (path === '/threads?cursor=normal') return { threads: [{ id: 'c' }] };
+    assert.fail(path);
+  };
+  const read = () => extendSharedPages([head, tail], get, () => true);
+  assert.deepEqual((await read()).flatMap(p => p.threads.map(t => t.id)), ['a', 'b', 'd']);
+  assert.deepEqual(calls.splice(0), ['/threads?indexDepth=2']);
+  mismatch = true;
+  assert.deepEqual((await read()).flatMap(p => p.threads.map(t => t.id)), ['a', 'c']);
+  assert.deepEqual(calls, ['/threads?indexDepth=2', '/threads', '/threads?cursor=normal']);
+  assert.equal(await extendSharedPages([head, tail], get, () => false), undefined);
+});
 
 test('late badges cannot overwrite a replaced page or resurrect an acknowledged reply', async () => {
   const reply = { turnId: 't', itemId: 'a' };

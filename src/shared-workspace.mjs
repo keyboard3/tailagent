@@ -252,6 +252,16 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       }
       if (path === '/threads') {
         const fast = query.get('fast') === '1';
+        const depth = Number(query.get('indexDepth'));
+        if (query.has('indexDepth')) {
+          requireState(!cursor && !fast && Number.isInteger(depth) && depth >= 1 && depth <= 12, '分页位置无效。', 400);
+          const result = await shared.indexExtension?.(accounts.get(session), depth).catch(() => null);
+          if (!result) return { retryDiscovery: true };
+          const { threads, unreadIds, ...page } = result;
+          await fillSharedTitles(threads, accounts.get(session));
+          return { ...page, threads, indexedPage: true, ...deferUnread(generation, threads.filter(t => unreadIds.has(t.id))) };
+        }
+        requireState(!cursor?.startsWith('index:'), '请刷新会话列表。', 400);
         const preview = fast && !cursor && !!shared.previewList;
         const key = JSON.stringify([generation, cursor, preview]);
         if (!lists.has(key)) {
@@ -270,7 +280,8 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
         if (fast) return { ...page, threads };
         if (shared.previewList && query.get('deferUnread') === '1') {
           const candidates = threads.filter(t => unreadIds?.has(t.id));
-          return { ...page, threads, ...deferUnread(generation, candidates) };
+          return { ...page, threads, ...(!cursor && shared.indexExtension && { indexedPaging: true }),
+            ...deferUnread(generation, candidates) };
         }
         // Only callers sharing this exact in-flight page can reuse its unread lookup.
         if (!pending.full) {
