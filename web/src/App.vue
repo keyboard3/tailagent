@@ -40,6 +40,7 @@ import {
   cursorQuery, newOlderTurns, questionReplies, questionReply, type QuestionChoice, threadUrl, titleOf,
   type HistoryPage, type ListPage, type Thread, type ThreadSettings, type Turn, type SettingsChange,
 } from './thread'
+import { takeNotice, type Notice } from './notificationLink'
 import { pushThreadId, usePush } from './usePush'
 import PushSettings from './PushSettings.vue'
 import { useReplies, type Reply } from './useReplies'
@@ -68,7 +69,8 @@ const props = defineProps<{
 const emit = defineEmits<{ invalidate: [message?: string]; handoffComplete: [message?: string] }>()
 const scope = props.scope
 const quickScope = scope || props.desktopGeneration || 'local-desktop'
-const quickTarget = activate('codex', quickScope)
+const notice = takeNotice(scope || 'mac')
+const quickTarget = notice?.id || activate('codex', quickScope)
 const openedTarget = takeVisitTarget('codex', quickScope, quickTarget)
 const handoffLoading = ref(!!props.handoffReturning)
 const cacheSuffix = scope ? ':windows:' + scope : ''
@@ -423,6 +425,55 @@ const unreadThreads = computed(() => unreadReplies.value.map(reply => listedThre
 const unreadThreadIds = computed(() => new Set(unreadThreads.value.map(thread => thread.id)))
 const unreadProjectKeys = computed(() => new Set(unreadThreads.value.map(thread => thread.projectKey)))
 
+async function openNotice(target: Notice & { fallback: () => void }) {
+  const id = target.id
+  const epoch = selectionEpoch
+  let thread = listedThread(id)
+  let cursor = threadCursor.value
+  try {
+    for (let n = 0; !thread && cursor && n < 12; n++) {
+      const page: ListPage = await json<ListPage>('/api/threads' + cursorQuery(cursor))
+      if (disposed || selectionEpoch !== epoch) return
+      thread = page.threads.find(row => row.id === id)
+      if (cursor === page.nextCursor) break
+      cursor = page.nextCursor
+    }
+    if (!thread || thread.sharedPin) return target.fallback()
+    readingPositions.delete(id)
+    await openThread(thread, true, true, undefined, false)
+    await nextTick()
+    if (disposed || selected.value?.id !== id) return
+    if (confirmedThread.value !== id) return target.fallback()
+    if ('digest' in target) {
+      if (target.digest || !approvals.value?.keys.length) return target.fallback()
+      return
+    }
+    if (target.kind === 'reply') {
+      const jump = { epoch: selectionEpoch }
+      pendingReplyJump = jump
+      try {
+        const found = await jumpToReply({ thread, turnId: target.turnId, itemId: target.itemId, at: target.at }, jump)
+        if (!found && !disposed && pendingReplyJump === jump) target.fallback()
+      } finally {
+        if (pendingReplyJump === jump) pendingReplyJump = undefined
+      }
+      return
+    }
+    for (let n = 0; n <= 3; n++) {
+      if (disposed || selected.value?.id !== id) return
+      const turn = Array.from(timeline.value?.querySelectorAll<HTMLElement>('[data-turn-id]') ?? [])
+        .find(node => node.dataset.turnId === target.turnId)
+      if (turn) { turn.scrollIntoView({ block: 'center' }); return }
+      if (!historyCursor.value || n === 3) break
+      await loadOlder()
+      await nextTick()
+    }
+    target.fallback()
+  } catch {
+    if (!disposed && (selectionEpoch === epoch || selected.value?.id === id)) target.fallback()
+  }
+}
+
 async function openReply(id: string, target?: Reply, opened = true) {
   const resolveThread = () => listedThread(id) ?? target?.thread ?? replies.value.find(reply => reply.thread.id === id)?.thread
   let thread = resolveThread()
@@ -575,7 +626,8 @@ function applyList(page: ListPage, pages: ListPage[]) {
   } else if (first && !handoffLoading.value) {
     const resume = scope && takeResume(scope)
     openingTarget.value = false
-    if (quickTarget) {
+    if (notice) void openNotice(notice)
+    else if (quickTarget) {
       if (listedThread(quickTarget)) quickOpen(quickTarget, openedTarget)
       else pinFeedback.value = '无法找到目标会话，请刷新列表。'
     }
@@ -2179,6 +2231,7 @@ onBeforeUnmount(() => {
             </p>
             <p v-if="pinFeedback && pinActionId === selected.id" class="composer-notice pin-feedback" role="status">{{ pinFeedback }}</p>
             <SharedRequests v-if="approvals && connection==='live'" :key="selected.id+approvals.turnId"
+              :notice="notice?.id === selected.id ? notice : undefined"
               :thread="selected.id" :turn="approvals.turnId" :keys="approvals.keys" :request="json" @refresh="refreshHistory()" />
             <div v-if="sharedTurn" class="composer-notice" role="status">
               <Monitor :size="14" /> {{ sharedTurn.queueNotice || (sharedTurn.active && writeAccess ? '与桌面共享 · 可追加指令' : '与桌面共享') }}

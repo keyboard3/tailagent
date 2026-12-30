@@ -26,6 +26,8 @@ self.addEventListener('push', event => {
     }))
     return
   }
+  const link = typeof data?.destination === 'string' && /^[\w.:/-]{1,512}$/.test(data.destination)
+    ? { destination: data.destination } : {}
   const details = typeof data?.details?.title === 'string' && data.details.title ? data.details : null
   const heading = label => details ? 'Codex · ' + label + ' · ' + details.title : label
   const content = fallback => details ? { body: details.text || fallback } : {}
@@ -39,7 +41,7 @@ self.addEventListener('push', event => {
       ...content(data.kind === 'failed' ? '打开会话查看失败原因。' :
         data.kind === 'interrupted' ? '打开会话，确认是否需要继续。' : '任务尚未结束，点击查看进度。'),
       icon: '/icon-192.png?v=2', tag: 'task-' + data.threadId, renotify: true,
-      data: { threadId: data.threadId },
+      data: { threadId: data.threadId, ...link },
     }))
     return
   }
@@ -53,7 +55,7 @@ self.addEventListener('push', event => {
           data.kind === 'waitingBoth' ? '打开待办回答问题并核对审批请求。' : '打开待办核对请求，再决定是否批准。'),
         icon: '/icon-192.png?v=2',
         tag: 'inbox-' + eventId,
-        data: { eventId },
+        data: { eventId, ...link },
       })
       for (const client of await windows()) client.postMessage({ type: 'inbox-arrived' })
     })())
@@ -67,7 +69,7 @@ self.addEventListener('push', event => {
       ...content('点击查看最新回复。'),
       icon: '/icon-192.png?v=2',
       tag: 'reply-' + threadId,
-      data: { threadId, turnId: data.turnId, itemId: data.itemId },
+      data: { threadId, turnId: data.turnId, itemId: data.itemId, ...link },
     })
     if (Number.isSafeInteger(data.count) && data.count > 0 && self.navigator.setAppBadge) {
       try { await self.navigator.setAppBadge(data.count) } catch { /* OS controls badges. */ }
@@ -78,7 +80,8 @@ self.addEventListener('push', event => {
 
 self.addEventListener('notificationclick', event => {
   event.notification.close()
-  const { eventId, threadId } = event.notification.data ?? {}
+  const { eventId, threadId, destination } = event.notification.data ?? {}
+  const direct = typeof destination === 'string' && /^[\w.:/-]{1,512}$/.test(destination)
   const inbox = eventId !== undefined
   const id = inbox ? eventId : threadId
   if (typeof id !== 'string' || !threadIdPattern.test(id)) return
@@ -87,10 +90,10 @@ self.addEventListener('notificationclick', event => {
     if (client) {
       try {
         await client.focus()
-        client.postMessage(inbox ? { type: 'open-inbox' } : { type: 'open-reply', threadId })
+        client.postMessage(direct ? { type: 'open-notice', destination } : inbox ? { type: 'open-inbox' } : { type: 'open-reply', threadId })
         return
       } catch { /* The old window may have closed. */ }
     }
-    await self.clients.openWindow(new URL(inbox ? '/#inbox' : '/#reply=' + threadId, self.location.origin).href)
+    await self.clients.openWindow(new URL(direct ? '/#notice=' + destination : inbox ? '/#inbox' : '/#reply=' + threadId, self.location.origin).href)
   })())
 })

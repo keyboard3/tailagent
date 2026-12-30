@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -61,8 +61,9 @@ test('Web requests are scoped, opaque, deduplicated per request across restart a
   await service.handle({ action: 'subscribe', subscription: device }, { ownerScope: scope })
   assert.deepEqual(await service.handle({ action: 'sync', subscription: device }, { ownerScope: other }), { subscribed: false })
   assert.deepEqual(await service.handle({ action: 'sync', subscription: device }, { desktopScope: scope }), { subscribed: false })
+  const threadId = randomUUID()
   state.requests = ['waitingApproval','waitingAnswer','waitingApproval'].map(kind =>
-    ({ key: randomUUID(), kind, title: 'private', command: 'hidden' }))
+    ({ key: randomUUID(), kind, threadId, title: 'private', command: 'hidden' }))
   state.scope = other
   await state.cycles()
   assert.equal(state.sent.length, 0)
@@ -72,7 +73,10 @@ test('Web requests are scoped, opaque, deduplicated per request across restart a
   await state.cycles()
   assert.deepEqual(state.sent.map(s => s.payload.kind), state.requests.map(r => r.kind))
   for (const { payload } of state.sent) {
-    assert.deepEqual(Object.keys(payload).sort(), ['details','eventId','kind'])
+    assert.deepEqual(Object.keys(payload).sort(), ['destination','details','eventId','kind'])
+    const original = state.requests[state.sent.findIndex(row => row.payload === payload)]
+    assert.equal(payload.destination, [scope,threadId,payload.kind,createHash('sha256').update(original.key).digest('hex')].join('/'))
+    assert.ok(!JSON.stringify(payload).includes(original.key))
     assert.deepEqual(payload.details, { title: 'private', text: '' })
     assert.match(payload.eventId, /^[a-f0-9-]{36}$/)
     assert.ok(state.requests.every(r => r.key !== payload.eventId))

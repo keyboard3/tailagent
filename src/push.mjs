@@ -70,6 +70,12 @@ function subscriptionFrom(value) {
   return { endpoint, expirationTime: expirationTime ?? null, keys: { p256dh: keys.p256dh, auth: keys.auth } };
 }
 
+// Keep request IDs out of links. A digest only selects a card after a fresh authorized read.
+function destination(scope, threadId, kind, ...parts) {
+  if (!uuid.test(threadId) || parts.some(part => typeof part !== 'string' || !/^[\w.:-]{1,128}$/.test(part))) return {};
+  return { destination: [scope, threadId, kind, ...parts].join('/') };
+}
+
 function notificationDetails(threadId, title, text) {
   const clip = (value, limit) => {
     if (typeof value !== 'string') return '';
@@ -425,6 +431,8 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
         const eventId = retry?.eventId ?? randomUUID();
         const payload = JSON.stringify({
           kind: value.kind, ...(tasks ? { threadId: value.threadId } : { eventId }),
+          ...destination(scope, value.threadId, value.kind, ...(tasks ? [value.turnId] :
+            web ? [createHash('sha256').update(key).digest('hex')] : [])),
           ...notificationDetails(value.threadId, value.title, value.text)
         });
         const result = requestPush(send, subscription, payload, { ...options, urgency: 'high' });
@@ -467,7 +475,9 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
         const unread = new Set([...device.recent.values()]
           .filter(previous => previous.unread && previous.at >= now - day).map(previous => previous.threadId));
         for (const candidate of latest.values()) if (shouldSend(device, candidate)) unread.add(candidate.threadId);
-        const payload = JSON.stringify({ ...reply, count: unread.size, ...notificationDetails(reply.threadId, preview.title, preview.text) });
+        const payload = JSON.stringify({ ...reply, count: unread.size,
+          ...destination(scope, reply.threadId, 'reply', reply.turnId, reply.itemId, String(reply.at)),
+          ...notificationDetails(reply.threadId, preview.title, preview.text) });
         const result = requestPush(send, subscription, payload, options);
         return { result, attempts };
       });
@@ -555,7 +565,7 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
         if (!uuid.test(threadId) || !turnId || !['longRunning','failed','interrupted'].includes(kind) ||
             !Number.isFinite(at) || at <= device.subscribedAt || at > now || at < now - day) continue;
         const key = 'task-' + createHash('sha256').update(JSON.stringify([threadId, turnId, kind, slot])).digest('base64url');
-        events.set(key, { kind, threadId, title });
+        events.set(key, { kind, threadId, title, turnId });
         if (events.size >= recentLimit) break;
       }
       return deliverWaiting(device.subscription, 'desktopScope', scope, events, null, session, true);

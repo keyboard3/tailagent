@@ -33,6 +33,7 @@ import PhonePicker from './PhonePicker.vue'
 import QuickSwitch from './QuickSwitch.vue'
 import ChangePreview from './ChangePreview.vue'
 import TaskReview, { type Review } from './TaskReview.vue'
+import { matchesRequest, takeNotice, type Notice } from './notificationLink'
 import { activate, incomingRequest, takeVisitTarget, visit, type RequestTarget } from './recent'
 import { activityKey, sameHead, type ThreadPage } from './activity'
 import { extendSharedPages, invalidateSharedList, recentSharedHead, resolveUnread } from './sharedList'
@@ -168,7 +169,8 @@ const modelsLoading = ref(true)
 const resumed=props.resume?.view==='codex'&&props.resume.scope===props.scope?props.resume:undefined
 const feed=inject(activityKey)
 const incoming=incomingRequest()
-const requestedThread = activate('codex', props.scope)
+let notice = takeNotice(props.scope)
+const requestedThread = notice?.id || activate('codex', props.scope)
 let pendingVisit = takeVisitTarget('codex', props.scope, requestedThread) ? requestedThread : ''
 const quickTarget = requestedThread || resumed?.id
 const jump=shallowRef(incoming && incoming.id===quickTarget && incoming.scope===props.scope ? incoming : undefined)
@@ -176,7 +178,7 @@ const creating = ref(!quickTarget && (!!props.initialNew || (!props.initialId &&
 const newPage=ref<InstanceType<typeof PhoneNew>>()
 const selectedId = ref(creating.value ? '' : quickTarget || props.initialId || restore('selected'))
 const previousId = ref(restore('previous'))
-const drawerOpen = ref(!jump.value && (resumed?.drawer??(!selectedId.value && !creating.value)))
+const drawerOpen = ref(!notice && !jump.value && (resumed?.drawer??(!selectedId.value && !creating.value)))
 const detail = ref<Detail>()
 // Only transcript content survives navigation within this account and generation.
 // Control, receipts and actions always require a fresh detail response.
@@ -823,7 +825,7 @@ function readDetail(refresh = false, passive = false) {
     return detailInFlight.result
   }
   const read = ++detailRead
-  const preview = desktopSupported.value && !jump.value && !answerHolds.value.length && (!detail.value || passive)
+  const preview = desktopSupported.value && !notice && !jump.value && !answerHolds.value.length && (!detail.value || passive)
   const result = readThread(id, read, preview)
   detailInFlight = { id, read, result }
   void result.finally(() => {
@@ -888,6 +890,14 @@ async function readThread(id: string, read: number, preview = false): Promise<bo
       focusedRequest.value=''
     }
     if(action.value!=='answer')reconcileHolds(result)
+    if (notice?.id === id) {
+      const target = notice
+      notice = undefined
+      const current = () => !destroyed && read === detailRead && selectedId.value === id
+      const found = await locateNotice(target, result, current).catch(() => false)
+      if (current() && !found) target.fallback()
+      return true
+    }
     const target=jump.value
     if(target){
       jump.value=undefined
@@ -931,6 +941,7 @@ async function readThread(id: string, read: number, preview = false): Promise<bo
         return false
       }
       if (shared) firstMessage.value = ''
+      if (notice?.id === id) { notice.fallback(); notice = undefined }
       syncError.value = readableError(error, '无法同步会话。')
     }
     return false
@@ -1189,6 +1200,36 @@ function openReview(id:string) {
     loading.value = true
     void readDetail()
   }
+}
+async function locateNotice(target: Notice, result: Detail, current: () => boolean) {
+  followLatest.value = false
+  if ('digest' in target) {
+    const kind = target.kind === 'waitingAnswer' ? 'question' : 'approval'
+    for (const request of result.requests ?? []) {
+      if (request.kind !== kind || (target.digest && !await matchesRequest(request.id, target.digest))) continue
+      if (!current() || !result.activeId) return false
+      await focusRequest(request.id)
+      return focusedRequest.value === request.id
+    }
+    return false
+  }
+  for (let page = 0; page <= 3; page++) {
+    await nextTick()
+    if (!current()) return false
+    const turn = Array.from(timeline.value?.querySelectorAll<HTMLElement>('[data-turn-id]') ?? [])
+      .find(node => node.dataset.turnId === target.turnId)
+    if (turn) {
+      const node = target.kind === 'reply'
+        ? Array.from(turn.querySelectorAll<HTMLElement>('[data-message]')).find(el => el.dataset.message === target.itemId)
+        : turn.querySelector<HTMLElement>('.phone-turn-status') ?? turn
+      if (!node) return false
+      node.scrollIntoView({ block: 'center' })
+      return true
+    }
+    if (!detail.value?.nextCursor || page === 3) break
+    await loadOlder()
+  }
+  return false
 }
 async function focusRequest(id:string) {
   const thread=selectedId.value
@@ -1987,7 +2028,7 @@ onBeforeUnmount(() => {
             <div v-else-if="detail && !detail.turns.length && !pending && !liveRequests.length" class="phone-empty">
               <MessageSquare :size="25" aria-hidden="true" /><p>这段会话还没有可见消息。</p>
             </div>
-            <section v-for="{ turn, visibleItems, result, hasProcess, collapsed, compactTools, footerAnswer, finished } in transcriptRows" :key="turn.id" class="phone-turn">
+            <section v-for="{ turn, visibleItems, result, hasProcess, collapsed, compactTools, footerAnswer, finished } in transcriptRows" :key="turn.id" class="phone-turn" :data-turn-id="turn.id">
               <ChangePreview v-if="!collapsed && turn.id !== pendingReviewId && editsAt(turn,null)" :edits="editsAt(turn,null)!" />
               <template v-for="item in visibleItems" :key="item.id">
               <PictureGallery>

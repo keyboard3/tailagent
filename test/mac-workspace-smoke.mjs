@@ -377,6 +377,12 @@ try {
     await page.getByText('新会话的答复').waitFor()
     assert.equal(submissions,1)
   }
+  const link = [session.scope,id,'reply',runId,'answer',Date.now()].join('/')
+  await page.evaluate(destination => navigator.serviceWorker.dispatchEvent(
+    new MessageEvent('message',{data:{type:'open-notice',destination}})),link)
+  await page.locator('[data-message="answer"]').filter({hasText:'原生新标题的答复'}).waitFor()
+  assert.equal(await page.getByRole('dialog',{name:'通知待办'}).isVisible(),false)
+  assert.equal(submissions,1)
   console.log(host+' workspace smoke passed')
 } finally {
   fullList.resolve()

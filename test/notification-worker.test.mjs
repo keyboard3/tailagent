@@ -109,4 +109,17 @@ test('worker keeps reply and inbox notifications private and routes clicks only 
     assert.equal(notice.options.body,'检查结果')
     assert.ok(!JSON.stringify(notice.options.data).includes('检查结果'))
   }
+  for (const event of [{threadId},{eventId,kind:'waitingApproval'},{threadId,kind:'failed'}]) {
+    const destination='a'.repeat(43)+'/'+threadId+'/'+(event.kind||'reply')+'/turn'
+    const client=tabs.at(-1)
+    await inboxPush({...event,destination})
+    const notice=notifications.at(-1)
+    await click(notice.options.data)
+    assert.equal(messages.at(-1).type,'open-notice')
+    assert.equal(messages.at(-1).destination,destination)
+    tabs.pop()
+    await click(notice.options.data)
+    assert.equal(opened.at(-1),origin+'/#notice='+destination)
+    tabs.push(client)
+  }
 })

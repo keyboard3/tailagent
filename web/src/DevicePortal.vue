@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { noticeKey, parseNotice } from './notificationLink'
 import { prepareShared, type SharedArrival } from './sharedNavigation'
 import { computed, shallowRef, watch, reactive, ref, nextTick, provide, onMounted, onBeforeUnmount } from 'vue'
 import { Check, Laptop, Monitor, RefreshCw, X, ChevronRight } from 'lucide-vue-next'
@@ -25,7 +26,29 @@ function openInbox(tasks=false){
   activity.recheck()
   if(!inbox.value?.open)inbox.value?.showModal()
 }
+// Only the local Codex view mounted for this click may consume its target.
+let pendingNotice: { target: NonNullable<ReturnType<typeof parseNotice>>; version: number } | undefined
+provide(noticeKey, scope => {
+  const pending = pendingNotice
+  if (!pending || pending.version !== jumpVersion.value) return
+  pendingNotice = undefined
+  const fallback = () => {
+    if (pending.version === jumpVersion.value) openInbox(true)
+  }
+  if (pending.target.scope !== scope) { void nextTick(fallback); return }
+  return { ...pending.target, fallback }
+})
+function openNotice(value: unknown){
+  const target = parseNotice(value)
+  if (!target) { openInbox(true); return }
+  cancelSwitch()
+  inbox.value?.close()
+  switchTo(undefined,'codex')
+  pendingNotice = { target, version: jumpVersion.value }
+}
 function pushMessage(event:MessageEvent){
+  if(event.origin && event.origin!==location.origin)return
+  if(event.data?.type==='open-notice')openNotice(event.data.destination)
   if(event.data?.type==='open-inbox')openInbox()
   if(event.data?.type==='inbox-arrived'){
     resetSharedHeads()
@@ -45,6 +68,12 @@ function openNative(event:Event){
   }
 }
 function checkInboxLink(){
+  if(location.hash.startsWith('#notice=')){
+    const value=location.hash.slice(8)
+    history.replaceState(history.state,'',location.pathname+location.search)
+    openNotice(value)
+    return
+  }
   if(location.hash!=='#inbox')return
   history.replaceState(history.state,'',location.pathname+location.search)
   openInbox()

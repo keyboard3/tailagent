@@ -111,7 +111,7 @@ test('new and restored subscriptions receive previews without saving reply text'
   assert.doesNotMatch(JSON.stringify(await persisted()), /PRIVATE_TITLE|第一行/);
 });
 
-test('task notices omit turn identifiers and are deduplicated by slot and separate from replies', async t => {
+test('task notices link to their turn and deduplicate by slot independently of replies', async t => {
   const { start, state, gateway, sent, persisted } = await fixture(t);
   const threadId = '12345678-aaaa-bbbb-cccc-123456789012';
   const events = [];
@@ -123,7 +123,7 @@ test('task notices omit turn identifiers and are deduplicated by slot and separa
   for (const [slot,kind] of ['longRunning','longRunning','interrupted','failed'].entries()) {
     events.push({threadId,turnId:'private',kind,at:state.now,slot});
     await until(async () => (await persisted()).devices[0].taskSeen?.length === slot+1);
-    assert.deepEqual(sent[slot].payload,{kind,threadId,details:{title:"会话 789012",text:""}});
+    assert.deepEqual(sent[slot].payload,{kind,threadId,destination:`mac/${threadId}/${kind}/private`,details:{title:"会话 789012",text:""}});
   }
   assert.equal(sent.length,4);
   assert.deepEqual((await persisted()).devices[0].recent,[]);

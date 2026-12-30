@@ -1,6 +1,6 @@
 // Run after npm run build. The Relay API and device subscription are simulated on loopback.
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
@@ -12,6 +12,7 @@ const asset = createWebAssets({ dist: fileURLToPath(new URL('../dist/', import.m
 const generation = randomUUID()
 const scope = 'a'.repeat(43)
 const requestId = randomUUID()
+const questionId = randomUUID()
 const thread = {
   id: randomUUID(), title: '仍可从站内处理', project: '模拟项目', updatedAt: Date.now() / 1000,
   running: true, attention: 'waitingApproval', attentionTarget: requestId,
@@ -73,7 +74,8 @@ const server = createServer(async (request, response) => {
     if (path === '/api/owner/threads/' + thread.id) {
       assert.ok(allowed)
       return json(response, { turns: [{ id: turn, status: 'inProgress', items: [] }], activeId: turn,
-        requests: [{ id: requestId, kind: 'approval', title: '待核对请求', detail: '需要确认' }], settings: {} })
+        requests: [{ id: requestId, kind: 'approval', title: '待核对请求', detail: '需要确认' },
+          { id: questionId, kind: 'question', title: '确认平台', questions: [{ id:'platform', question:'选择哪个平台？' }] }], settings: {} })
     }
     if (path.endsWith('/live')) {
       response.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
@@ -217,6 +219,23 @@ try {
   assert.equal(new URL(page.url()).hash, '')
   await landing.getByText(thread.title).tap()
   await page.waitForFunction(id => document.activeElement?.dataset.requestId === id, requestId)
+  const destination = [scope,thread.id,'waitingApproval',createHash('sha256').update(requestId).digest('hex')].join('/')
+  await page.goto('about:blank')
+  await page.goto(origin + '/#notice=' + destination)
+  await page.waitForFunction(id => document.activeElement?.dataset.requestId === id, requestId)
+  assert.equal(new URL(page.url()).hash, '')
+  assert.equal(await landing.isVisible(), false)
+  const deliver = destination => page.evaluate(destination => navigator.serviceWorker.dispatchEvent(
+    new MessageEvent('message', { data: { type: 'open-notice', destination } })), destination)
+  await deliver(destination.replace(scope,'b'.repeat(43)))
+  await landing.waitFor()
+  await deliver(destination)
+  await landing.waitFor({state:'hidden'})
+  await page.waitForFunction(id => document.activeElement?.dataset.requestId === id, requestId)
+  await deliver([scope,thread.id,'waitingAnswer',createHash('sha256').update(questionId).digest('hex')].join('/'))
+  await page.waitForFunction(id => document.activeElement?.dataset.requestId === id, questionId)
+  await deliver(destination.slice(0,-64)+'0'.repeat(64))
+  await landing.waitFor()
   assert.deepEqual(writes, [])
   assert.ok(calls.some(call => call.channel === 'desktop' && call.action === 'get'))
   assert.deepEqual(errors, [])

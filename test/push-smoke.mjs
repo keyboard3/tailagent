@@ -15,7 +15,8 @@ const replies=[], deliveries=[]
 const gateway={
   list:async()=>({threads,nextCursor:null}),
   history:async id=>({turns:replies.filter(r=>r.thread.id===id).map(r=>({
-    id:r.turnId,status:'completed',items:[{kind:'answer',id:r.itemId,text:'已完成'+r.thread.title}]
+    id:r.turnId,status:'completed',items:[{kind:'answer',id:r.itemId,text:'已完成'+r.thread.title},
+      ...(id===threads[0].id?[{kind:'answer',id:'later',text:'后续回复。'.repeat(600)}]:[])]
   })),writable:true,reason:'',nextCursor:null}),
   replies:async()=>({now:Date.now(),replies}),
   projects:async()=>({projects:[]})
@@ -113,8 +114,21 @@ try{
   assert.ok(deliveries.some(x=>x.threadId===threads[0].id&&x.count===1))
   const next=await context.newPage()
   next.setDefaultTimeout(12000)
-  await next.goto(url+'#reply='+threads[0].id)
+  const destination=deliveries.find(x=>x.threadId===threads[0].id).destination
+  assert.equal(destination,['mac',threads[0].id,'reply',replies[0].turnId,replies[0].itemId,replies[0].at].join('/'))
+  await next.goto(url+'#notice='+destination)
   await next.getByText('已完成甲',{exact:true}).waitFor()
+  assert.equal(new URL(next.url()).hash,'')
+  await next.waitForFunction(id=>{
+    const row=document.querySelector('[data-answer-id="'+id+'"]')
+    return row && row.getBoundingClientRect().top>=0 && row.getBoundingClientRect().bottom<innerHeight
+  },replies[0].itemId)
+  assert.equal(await next.getByRole('dialog',{name:'通知待办'}).isVisible(),false)
+  await worker.evaluate(async destination=>{
+    for(const client of await self.clients.matchAll({type:'window',includeUncontrolled:true})) client.postMessage({type:'open-notice',destination})
+  },['mac',threads[1].id,'failed',replies[1].turnId].join('/'))
+  await next.getByText('已完成乙',{exact:true}).waitFor()
+  assert.equal(await next.getByRole('dialog',{name:'通知待办'}).isVisible(),false)
   await next.locator('.conversation-header .mobile-menu').tap()
   await next.locator('.sidebar-menu').tap()
   await next.locator('.push-disable').tap()

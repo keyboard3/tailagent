@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
+import type { Notice } from './notificationLink'
+const list = ref<HTMLElement>()
+let located = false
 type Question = { id:string;question:string;isOther:boolean;options?:{label:string;description:string}[] }
 type Pending = { key:string;title:string;detail?:string;questions?:Question[];canAccept?:boolean;desktopOnly?:boolean }
-const props=defineProps<{thread:string;turn:string;keys:string[];request:<T>(url:string,options?:RequestInit)=>Promise<T>}>()
+const props=defineProps<{notice?: Notice & {fallback:()=>void};thread:string;turn:string;keys:string[];request:<T>(url:string,options?:RequestInit)=>Promise<T>}>()
 const emit=defineEmits<{refresh:[]}>()
 const requests=ref<Pending[]>([]),answers=ref<Record<string,string>>(Object.create(null))
 const busy=ref(false),problem=ref('')
@@ -14,6 +17,17 @@ async function load(){
   problem.value=''
   try{requests.value=(await post<{requests:Pending[]}>({action:'pending'})).requests}
   catch(e){problem.value=e instanceof Error?e.message:'暂时无法读取审批。'}
+  const target = props.notice
+  if (!located && target && 'digest' in target && !target.digest) {
+    located = true
+    await nextTick()
+    if (!list.value) return
+    const index = requests.value.findIndex(r => !!r.questions?.length === (target.kind === 'waitingAnswer'))
+    const card = list.value.querySelectorAll('article')[index]
+    if (!card) return target.fallback()
+    card.focus({preventScroll:true})
+    card.scrollIntoView({block:'nearest'})
+  }
 }
 watch(()=>props.keys.join(','),load,{immediate:true})
 async function answer(item:Pending,accept?:boolean){
@@ -28,8 +42,8 @@ async function answer(item:Pending,accept?:boolean){
 }
 </script>
 <template>
-  <section class="shared-requests" aria-live="polite">
-    <article v-for="r in requests" :key="r.key">
+  <section ref="list" class="shared-requests" aria-live="polite">
+    <article tabindex="-1" v-for="r in requests" :key="r.key">
       <strong>{{r.title}}</strong>
       <pre v-if="r.detail">{{r.detail}}</pre>
       <template v-if="r.questions">
