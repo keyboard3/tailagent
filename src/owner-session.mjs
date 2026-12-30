@@ -672,6 +672,9 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     }
     const row=await rowFor(id)
     const kind=data.action
+    const resume=kind==='resume'
+    if(resume)requireOk(Object.keys(data).every(key=>['action','clientId','expectedTurnId'].includes(key))&&
+      typeof data.expectedTurnId==='string'&&data.expectedTurnId,'继续执行参数无效。')
     if(kind==='desktop')requireOk(!row.desktopIneligible,'无法确认此会话由当前账号创建，请继续在 Web 中使用。')
     const feedback=data.reviewOf!==undefined
     if(feedback||data.review!==undefined||kind==='review'){
@@ -702,6 +705,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     }
     stage?.('lookup')
     if(kind==='desktop'||kind==='reclaim'||data.desktop!==undefined||desktop.has(id)){
+      requireOk(!resume,'桌面托管会话不支持继续执行，请先接回 Web。')
       requireOk(data.files===undefined,'桌面模式不支持附件。')
       try{
         const result=await desktop.action(id,data,recheck,stage)
@@ -724,19 +728,20 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
         await rpc('turn/interrupt',{threadId:id,turnId:current})
         return {state:'requested',turnId:current}
       }
-    }else requireOk(['send','settings'].includes(kind)&&!current,'正在执行，请使用追加或停止。')
+    }else requireOk(['send','resume','settings'].includes(kind)&&!current,'正在执行，请使用追加或停止。')
     if(kind==='settings')return updateSettings(id,row,data,recheck,bridge,stage,canUseFullAccess)
     const verifyMessage=async()=>requireOk(await desktop.webAllowed({retryProbe:true}),
       '消息未发送。无法确认桌面身份，请核对电脑端账号和主控状态后重试。')
     await verifyMessage()
     stage?.('desktop')
-    requireOk(typeof data.text==='string'&&(data.text.trim()||data.files?.length)&&data.text.length<=100000,'消息为空或过长。')
+    if(!resume)requireOk(typeof data.text==='string'&&(data.text.trim()||data.files?.length)&&data.text.length<=100000,'消息为空或过长。')
     // Resume needs a preflight snapshot. An existing writer checks only the state after the lock probe.
     const before=kind==='steer'||!loaded.has(id)?await snapshot(id,true):undefined
     if(kind!=='steer'){
       if(before){
         requireOk(!before.blocked,before.blocked)
         requireOk((before.head?.id??null)===data.expectedTurnId,'会话已更新，已保留草稿。')
+        if(resume)requireOk(before.head?.status==='interrupted','当前没有可继续的中断轮次。')
         await ensureWriter(id,row,before,bridge)
       }else await verifyWriter(id)
       requireOk(canUseFullAccess||!fullAccess.has(id),'此权限仅限直连主控页面。')
@@ -749,12 +754,13 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
         requireOk((now.head?.id??null)===data.expectedTurnId,'会话已更新，已保留草稿。')
       }
       requireOk(loaded.has(id)&&!now.blocked&&!active.has(id)&&now.info.status?.type==='idle'&&(now.head?.id??null)===data.expectedTurnId,'会话状态变化，请重新核对。')
+      if(resume)requireOk(now.head?.status==='interrupted','当前没有可继续的中断轮次。')
     }
     const checkTurn=()=>requireOk(loaded.has(id)&&active.get(id)===current,'执行轮次已变化，请核对后重试。')
     stage?.('writer')
     checkTurn()
     requireOk(typeof data.clientId==='string'&&uuid.test(data.clientId),'消息编号无效。')
-    const prepared=await prepareInput(uploadStore,id,data,async()=>{
+    const prepared=resume?{input:[]}:await prepareInput(uploadStore,id,data,async()=>{
       await recheck?.()
       await rowFor(id)
       const pids=await host.owners(id)
@@ -791,13 +797,13 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     const args={threadId:id,clientUserMessageId:data.clientId,input:prepared.input}
     stage?.('reserve')
     try{
-      if(kind==='send')team.bind(id,row.cwd,bridge)
+      if(kind==='send'||resume)team.bind(id,row.cwd,bridge)
       const result=kind==='steer'?await rpc('turn/steer',{...args,expectedTurnId:current}):await rpc('turn/start',args)
       const turnId=kind==='steer'?result.turnId:result.turn?.id
       requireOk(turnId&&(kind!=='steer'||turnId===current),'尚未确认消息是否已送达。')
       if(!ended.has(turnId))active.set(id,turnId)
       if(track)await reviews.bind(id,data.clientId,turnId).catch(()=>{})
-      else if(kind==='send')reviews.observe(id,{id:turnId,status:'inProgress'})
+      else if(kind==='send'||resume)reviews.observe(id,{id:turnId,status:'inProgress'})
       await unlink(pendingFile(id)).catch(()=>{})
       ambiguous.delete(id)
       stage?.('ack')

@@ -1024,7 +1024,8 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     const state = directInputState(thread.value, latest);
     if (!state) throw conflict();
     if (queue.status === 'rejected') throw queue.reason;
-    if (queue.value.data.length || queue.value.nextCursor !== null || state.active !== (action !== 'start')) throw conflict();
+    if (queue.value.data.length || queue.value.nextCursor !== null || state.active !== !['start', 'resume'].includes(action)) throw conflict();
+    if (action === 'resume' && latest.status !== 'interrupted') throw conflict();
     return state;
   }
 
@@ -1575,9 +1576,11 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     interrupt,
     async send(value, { clientId, text, files, expectedTurnId, sharedAction, editItemId } = {}, verify) {
       const id = threadId(value);
+      const resuming = sharedAction === 'resume';
       if (files !== undefined) validateFiles(files);
       if (typeof clientId !== 'string' || !clientIdPattern.test(clientId) ||
-          typeof text !== 'string' || (!files?.length && !text.trim()) || Buffer.byteLength(text) > 64 * 1024) {
+          (resuming ? text !== undefined || files !== undefined :
+            typeof text !== 'string' || (!files?.length && !text.trim()) || Buffer.byteLength(text) > 64 * 1024)) {
         throw failure(400, '消息 ID 或正文无效。');
       }
       if (sending.has(id)) throw failure(409, busy);
@@ -1589,7 +1592,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
         const editing = sharedAction === 'edit';
         if (editing && (files !== undefined || !verify || !editItemId)) throw failure(400, '无效编辑请求。');
         if (editing) sharedAction = 'start';
-        if (sharedAction !== undefined && !['start', 'steer'].includes(sharedAction)) {
+        if (sharedAction !== undefined && !['start', 'steer', 'resume'].includes(sharedAction)) {
           throw failure(400, '无效共享操作。');
         }
         const initial = sharedAction && await checkShared(id, sharedAction, expectedTurnId, clientId);
@@ -1598,7 +1601,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
           : await checkSubmission(id, clientId, undefined, expectedTurnId);
         if (!scope) return { state: 'accepted' };
         if (files?.length) await verify?.();
-        const prepared = await prepareInput(id, { clientId, text, files });
+        const prepared = resuming ? { input: [] } : await prepareInput(id, { clientId, text, files });
         upload = prepared.upload;
         const { input } = prepared;
         if (sharedAction) {
@@ -1620,7 +1623,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
           }
           if (state.active) params.expectedTurnId = state.turnId;
           try {
-            const response = await sharedTransport.request('turn/' + sharedAction, params);
+            const response = await sharedTransport.request('turn/' + (resuming ? 'start' : sharedAction), params);
             if (state.active ? response?.turnId === state.turnId : response?.turn?.id) return { state: 'accepted' };
           } catch (error) {
             if (error?.dispatched === false || Number.isInteger(error?.rpcCode)) {

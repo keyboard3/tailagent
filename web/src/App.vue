@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { editsAt, showPinAction } from './thread'
+import ResumeButton from './ResumeButton.vue'
 import PlatformMenu from './PlatformMenu.vue'
 import WorkspaceHeading from './WorkspaceHeading.vue'
 import { useProjectPreview } from './projectPreview'
@@ -308,7 +309,10 @@ const readiness = computed(() => sendReadiness({
   preview: previewing.value, error: !!historyError.value, reason: reason.value, active: activeStatus.value,
 }))
 const hasContent = computed(() => !!(draft.value.trim() || attachments.value.length))
-const canSend = computed(() => hasContent.value && readiness.value.allowed && !stoppingShared.value)
+const resuming = ref(false)
+const showResume = computed(() => !hasContent.value && !preparing.value && writeAccess.value &&
+  latest.value?.status === 'interrupted' && sharedTurn.value?.turnId === latest.value.id && !sharedTurn.value.active)
+const canSend = computed(() => hasContent.value && readiness.value.allowed && !stoppingShared.value && !resuming.value)
 const handoffReadOnly = computed(() => {
   if (writeAccess.value || connection.value !== 'live' || historyError.value || previewing.value ||
       pending.value || selected.value?.sharedPin || !reason.value.includes('须确认最近一轮已完成')) return ''
@@ -1695,6 +1699,28 @@ function submitChoices(turn: string, itemId: string, choices: QuestionChoice[]) 
   }
   void dispatchMessage(reply.text, [], reply.draft)
 }
+async function resumeInterrupted() {
+  const id = selected.value?.id
+  const turn = sharedTurn.value
+  if (!id || !turn || !showResume.value || !readiness.value.allowed || stoppingShared.value || resuming.value) return
+  resuming.value = true
+  sendErrors.value[id] = ''
+  try {
+    const result = await json<SendResult>(threadUrl(id) + '/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Mobile-Request': '1', 'X-Shared-Turn': 'resume/' + turn.turnId },
+      body: JSON.stringify({ clientId: crypto.randomUUID() }),
+      signal: AbortSignal.timeout(65000),
+    })
+    if (result.state !== 'accepted') sendErrors.value[id] = result.message || '恢复结果待确认，请刷新会话。'
+  } catch (error) {
+    sendErrors.value[id] = error instanceof RequestError ? error.message : '恢复结果待确认，请刷新会话。'
+  } finally {
+    if (selected.value?.id === id) await refreshHistory()
+    resuming.value = false
+  }
+}
+
 async function send() {
   if (canSend.value) await dispatchMessage(draft.value, attachments.value)
 }
@@ -2218,7 +2244,9 @@ onBeforeUnmount(() => {
                 <textarea ref="textarea" rows="1" :value="draft" aria-label="消息草稿"
                   :placeholder="sharedTurn?.active ? '追加指令…' : writeAccess ? '给 Codex 发消息…' : '在此保留草稿…'"
                   @input="editDraft(($event.target as HTMLTextAreaElement).value)" v-on="sendKeys" @paste="onComposerPaste"></textarea>
-                <button class="send-button" type="submit" :disabled="!canSend" :aria-label="sharedTurn?.active ? '追加指令' : '发送消息'"
+                <ResumeButton v-if="showResume" class="send-button" :busy="resuming"
+                  :disabled="resuming || stoppingShared || !readiness.allowed" @click="resumeInterrupted" />
+                <button v-else class="send-button" type="submit" :disabled="!canSend" :aria-label="sharedTurn?.active ? '追加指令' : '发送消息'"
                   :aria-describedby="showSendReason ? 'send-reason' : undefined">
                   <LoaderCircle v-if="pending?.state === 'sending' || pending?.state === 'accepted'" class="spinning" :size="19" />
                   <ArrowUp v-else :size="21" />

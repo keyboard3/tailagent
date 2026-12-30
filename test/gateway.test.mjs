@@ -1262,6 +1262,37 @@ test('shared Desktop resumes idle history, sends, steers and stops without queue
   assert.deepEqual(wakes, []);
 });
 
+test('shared resume starts empty input only for the latest interrupted idle turn', async t => {
+  let allowed = true;
+  const { gateway, modes, calls } = await fixture(t, { sharedGuard: async () => ({ ok: allowed }) });
+  modes.thread = { ...seed, status: { type: 'idle' }, canAcceptDirectInput: true };
+  const input = { sharedAction: 'resume', expectedTurnId: latest.id, clientId: 'resume-once' };
+  const resume = () => gateway.send(id, input);
+  for (const status of ['completed', 'failed', 'inProgress']) {
+    modes.turns = [{ ...latest, status }];
+    await assert.rejects(resume(), { statusCode: 409 });
+  }
+  modes.turns = [{ ...latest, status: 'interrupted' }];
+  await assert.rejects(gateway.send(id, { ...input, expectedTurnId: 'stale' }), { statusCode: 409 });
+  await assert.rejects(gateway.send(id, { ...input, text: 'continue' }), { statusCode: 400 });
+  modes.queue = [{ clientUserMessageId: 'other' }];
+  await assert.rejects(resume(), { statusCode: 409 });
+  modes.queue = [];
+  allowed = false;
+  await assert.rejects(resume(), { statusCode: 409 });
+  allowed = true;
+  let verified = 0;
+  assert.deepEqual(await gateway.send(id, input, async () => { verified++; }), { state: 'accepted' });
+  assert.equal(verified, 1);
+  assert.deepEqual(calls.filter(c => c.method === 'turn/start').map(c => c.params), [
+    { threadId: id, clientUserMessageId: input.clientId, input: [] }
+  ]);
+  modes.turns = [{ ...latest, status: 'inProgress', items: [{ type: 'userMessage', clientId: input.clientId }] }];
+  assert.deepEqual(await resume(), { state: 'accepted' });
+  assert.equal(calls.filter(c => c.method === 'turn/start').length, 1);
+  assert.equal(calls.some(c => c.method === 'thread/queue/add'), false);
+});
+
 test('shared sends overlap readiness checks and scan recent turns for duplicate messages once', { timeout: 2000 }, async t => {
   const guard = Promise.withResolvers();
   const { gateway, modes, calls } = await fixture(t, { sharedGuard: () => guard.promise });

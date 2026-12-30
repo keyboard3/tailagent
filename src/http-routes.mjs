@@ -446,8 +446,10 @@ export function createRoutes({gateway,owner,workspace,startup,maintenance,record
           return fail(400,'请指定是否置顶。');
         return json(res,200,await api.pin(id,data.pinned));
       }
+      const resume = !windows && !multipart && h['x-shared-turn']?.startsWith('resume/');
       if (typeof data?.clientId!=='string' || !uuid.test(data.clientId) ||
-          typeof data.text!=='string' || (!multipart && !data.text.trim()) || data.text.length>16000)
+          (resume ? Object.keys(data).length !== 1 :
+            typeof data.text!=='string' || (!multipart && !data.text.trim()) || data.text.length>16000))
         return fail(400,multipart ? '附件请求的字段无效。' : '请输入 1 至 16000 字的消息并提供请求标识。');
       if (multipart) validateFiles(data.files);
       if (!windows) {
@@ -470,7 +472,7 @@ export function createRoutes({gateway,owner,workspace,startup,maintenance,record
         const shared = h['x-shared-turn'];
         if (shared !== undefined) {
           const [kind, turnId, ...extra] = shared.split('/');
-          if (windows || !['start','steer'].includes(kind) || extra.length || !uuid.test(turnId) ||
+          if (windows || !(resume ? kind === 'resume' : ['start','steer'].includes(kind)) || extra.length || !uuid.test(turnId) ||
               (message.expectedTurnId !== undefined && message.expectedTurnId !== turnId))
             return fail(400,'无效共享轮次。');
           message.sharedAction = kind;

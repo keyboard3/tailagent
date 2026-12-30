@@ -18,6 +18,7 @@ import {
 import { suggestionFor } from './suggestion'
 import PhoneQuestions from './PhoneQuestions.vue'
 import EditLastMessage from './EditLastMessage.vue'
+import ResumeButton from './ResumeButton.vue'
 import SharedSteps from './SharedSteps.vue'
 import ToolActivity from './ToolActivity.vue'
 import PhoneActivity from './PhoneActivity.vue'
@@ -113,7 +114,7 @@ type Detail = {
   uncertain?: boolean
 }
 type Pending = { clientId: string; draft: string; card?: boolean; reviewOf?: string; cleared?: boolean; accepted?: boolean; acceptedAt?: number; steerTurnId?: string; queued?: boolean; attachmentNames?: string[] }
-type Action = 'edit' | 'settings' | 'send' | 'steer' | 'interrupt' | 'answer' | 'desktop' | 'reclaim' | 'review'
+type Action = 'edit' | 'settings' | 'send' | 'steer' | 'interrupt' | 'answer' | 'desktop' | 'reclaim' | 'review' | 'resume'
 
 const props = defineProps<{
   base?: string
@@ -422,6 +423,10 @@ const canSend = computed(() => {
   return desktopSupported.value && desktop.value.phase === 'desktop' && desktop.value.canSend === true &&
     !activeId.value && !!latestTurn.value?.id && !desktopTooLong.value && !attachments.value.state.items.length
 })
+const showResume = computed(() => latestTurn.value?.status === 'interrupted' && !activeId.value &&
+  !desktop.value && !hasContent.value && !blocked.value && !uncertain.value)
+const canResume = computed(() => showResume.value && writeAllowed.value && !liveRequests.value.length &&
+  !attachments.value.state.preparing)
 type Changes = { model?: string; effort?: string; access?: string; approval?: string; confirmFull?: boolean }
 type QueuedSettings = { changes: Changes; turn: string; version?: string }
 const settingsByThread = ref(new Map<string, QueuedSettings>())
@@ -1345,6 +1350,8 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
     return reclaimThread(selectedId.value)
   } else if (kind === 'send' && payload.desktop === true) {
     if (!desktop.value || !canSend.value || !submission) return
+  } else if (kind === 'resume') {
+    if (!canResume.value) return
   } else if (!writeAllowed.value) return
   const id = selectedId.value
   const started = performance.now()
@@ -1368,6 +1375,9 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
   try {
     const result = await props.api(threadPath(id), { action: kind, ...payload, expectedTurnId })
     if (destroyed) return
+    if (kind === 'resume' && result?.state !== 'accepted') {
+      throw Error(result?.message || '未收到恢复执行回执，请核对会话后重试。')
+    }
     if (kind === 'review') {
       if (result?.state !== 'confirmed') throw Error('验收结果待核对，请刷新原会话。')
       saveReviewDraft('')
@@ -1434,7 +1444,7 @@ async function perform(kind: Action, payload: Record<string, unknown>, submissio
       if (!destroyed && selectedId.value === id) void readDetail(true)
     } else if (!destroyed) {
       // A live refresh may have begun before the handoff was acknowledged.
-      if (kind === 'desktop' || kind === 'answer' || kind === 'review') ++detailRead
+      if (kind === 'desktop' || kind === 'answer' || kind === 'review' || kind === 'resume') ++detailRead
       if (kind === 'desktop' && detail.value) {
         detail.value = { ...detail.value, pendingControl: true, desktop: {
           phase: 'opening', canSend: false, message: openRequested ? '已请求打开会话，正在确认桌面是否接手…' : '正在核对桌面状态…'
@@ -1536,6 +1546,14 @@ async function send() {
     ...(desktop.value ? { desktop: true } : {}),
     ...(files.length ? { files } : {}),
   }, submission)
+}
+async function resume() {
+  if (!canResume.value) return
+  const id = selectedId.value
+  const turn = latestTurn.value?.id
+  if (nextSettings.value && !await updateSettings(nextSettings.value.changes, nextSettings.value)) return
+  if (selectedId.value !== id || latestTurn.value?.id !== turn || !canResume.value) return
+  void perform('resume', { clientId: requestClientId() })
 }
 function changeModel(value: string) {
   const model = models.value.find(item => item.id === value)
@@ -2209,7 +2227,8 @@ onBeforeUnmount(() => {
                   title="停止当前轮次" :disabled="!writeAllowed" @click="perform('interrupt', { turnId: activeId })">
                   <Square :size="15" aria-hidden="true" />
                 </button>
-                <button class="phone-send" type="submit" :aria-label="sendLabel" :title="sendLabel" :disabled="!canSend">
+                <ResumeButton v-if="showResume" class="phone-send" :disabled="!canResume" :busy="action === 'resume'" @click="resume" />
+                <button v-else class="phone-send" type="submit" :aria-label="sendLabel" :title="sendLabel" :disabled="!canSend">
                   <LoaderCircle v-if="desktopSending || pending?.accepted" :size="19" class="phone-spin" aria-hidden="true" />
                   <ArrowUp v-else :size="20" aria-hidden="true" />
                 </button>

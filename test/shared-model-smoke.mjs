@@ -16,6 +16,10 @@ const other = randomUUID(), missing = randomUUID(), old = randomUUID()
 const models = ['first','second'].map(id=>({id,displayName:id,efforts:['low','high']}))
 const errors = [], writes = []
 let running = true
+let interrupted = false
+let resumeAccepted = false
+let releaseResume
+const resumeGate = new Promise(resolve=>{releaseResume=resolve})
 let settings = {version:'v1',model:'first',reasoningEffort:'low',access:'workspace-write',approval:'on-request'}
 try {
   const page = await browser.newPage({...devices['iPhone 13'],serviceWorkers:'block'})
@@ -48,6 +52,16 @@ try {
           settings = {...settings,version:'v2',model:body.model,reasoningEffort:body.effort,access:body.access ?? settings.access}
           return await route.fulfill({json:{...settings,effort:body.effort}})
         }
+        if(body.action==='resume'){
+          assert.equal(typeof body.clientId,'string')
+          assert.ok(body.clientId)
+          assert.equal(body.expectedTurnId,turnId)
+          assert.equal(body.text,undefined)
+          if(!resumeAccepted)return await route.fulfill({json:{state:'rejected',message:'模拟恢复失败'}})
+          await resumeGate
+          interrupted = false
+          return await route.fulfill({json:{state:'accepted'}})
+        }
         assert.equal(body.action,'send')
         return await route.fulfill({json:{state:'accepted'}})
       }
@@ -61,7 +75,7 @@ try {
       const json = target===thread ? {
         contextUsage:{used:running?64000:32000,size:128000},
         activeId:running?turnId:null,requests:[],settings:running&&!windows?{...settings,version:undefined}:settings,
-        turns:[{id:turnId,status:running?'inProgress':'completed',finalId:'answer',
+        turns:[{id:turnId,status:running?'inProgress':interrupted?'interrupted':'completed',finalId:'answer',
           items:[{id:'question',kind:'user',text:'当前任务'},{id:'links',kind:'answer',
             text:`[早期会话](https://chatgpt.com/c/${old}) [站内会话](https://chatgpt.com/c/${other}) [网页会话](https://chatgpt.com/c/${missing}) [扩展消息安全治理新会话](codex://threads/${other})。 codex://threads/${id} [无效](codex://threads/invalid)`},
             ...(!running?[{id:'answer',kind:'answer',text:'本轮结束'}]:[])]}]
@@ -126,23 +140,42 @@ try {
   }
   assert.deepEqual(writes,[])
   running = false
+  interrupted = true
   await page.getByText('本轮结束',{exact:true}).waitFor()
   await usage.getByRole('button',{name:/上下文已用 25%/}).waitFor()
   assert.deepEqual(writes,[])
   const send = page.locator('.phone-send')
+  const resume = page.getByRole('button',{name:'恢复执行',exact:true})
+  assert.equal(await resume.count(),0)
   await send.click()
   await page.getByText(/草稿已保留/).waitFor()
   assert.equal(await draft.inputValue(),'下一轮草稿')
+  await draft.fill('')
+  await resume.waitFor()
   const expected = {action:'settings',model:'second',effort:'high',version:'v1',expectedTurnId:turnId,
     ...(windows?{access:'read-only',confirmFull:false}:{})}
   assert.deepEqual(writes,[expected])
+  await resume.click()
+  await page.getByText('模拟恢复失败',{exact:false}).waitFor()
+  assert.deepEqual(writes.map(body=>body.action),['settings','settings','resume'])
+  assert.equal(await page.getByText('尚未确认送达',{exact:true}).count(),0)
+  resumeAccepted = true
+  const resuming = page.waitForRequest(request=>request.method()==='POST' && request.postDataJSON().action==='resume')
+  await resume.click()
+  await resuming
+  await page.waitForFunction(()=>document.querySelector('.phone-send')?.disabled===true)
+  await resume.evaluate(button=>button.click())
+  assert.deepEqual(writes.map(body=>body.action),['settings','settings','resume','resume'])
+  releaseResume()
+  await resume.waitFor({state:'detached'})
+  await draft.fill('下一轮草稿')
   const sent = page.waitForResponse(response=>response.request().method()==='POST' &&
     response.request().postDataJSON().action==='send')
   await send.click()
   await sent
-  assert.deepEqual(writes.map(body=>body.action),['settings','settings','send'])
+  assert.deepEqual(writes.map(body=>body.action),['settings','settings','resume','resume','send'])
   assert.deepEqual(writes[1],expected)
-  assert.equal(writes[2].text,'下一轮草稿')
+  assert.equal(writes[4].text,'下一轮草稿')
   console.log('Shared model smoke passed')
 } finally {
   await browser.close()
