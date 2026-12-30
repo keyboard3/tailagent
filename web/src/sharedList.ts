@@ -72,7 +72,7 @@ function recent(key: string) {
 
 export function recentSharedHead(root: string, scope: string, generation: string, since: number) {
   const head = recent(JSON.stringify([root, scope, generation, '/threads']))
-  return !!head && head.started >= since && performance.now() - since < headLifetime
+  return !!head && head.started >= since && performance.now() - since < 4000
 }
 
 export function resetSharedHeads() {

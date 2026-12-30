@@ -15,6 +15,7 @@ const thread = '/threads/'+id
 const other = randomUUID(), missing = randomUUID(), old = randomUUID()
 const models = ['first','second'].map(id=>({id,displayName:id,efforts:['low','high']}))
 const errors = [], writes = []
+const oldRow = {id:old,title:'旧链接会话',createdAt:1,updatedAt:10,pinned:false,canPin:true,project:''}
 let running = true
 let interrupted = false
 let resumeAccepted = false
@@ -43,6 +44,13 @@ try {
       assert.equal(req.headers()['x-owner-generation'],session.generation)
       if(target.endsWith('/live'))return route.fulfill({json:{items:[]}})
       if(req.method()==='POST'){
+        if(target==='/threads/'+old){
+          const body=req.postDataJSON()
+          assert.equal(body.action,'pin')
+          assert.equal(body.pinned,!oldRow.pinned)
+          oldRow.pinned=body.pinned
+          return route.fulfill({json:{state:'confirmed',pinned:body.pinned}})
+        }
         assert.equal(target,thread)
         const body = req.postDataJSON()
         writes.push(body)
@@ -66,8 +74,7 @@ try {
         return await route.fulfill({json:{state:'accepted'}})
       }
       if(target==='/threads/'+missing+'/summary')return route.fulfill({json:{thread:null}})
-      if(target==='/threads/'+old+'/summary')return route.fulfill({json:{thread:{id:old,title:'旧链接会话',
-        createdAt:1,updatedAt:10,pinned:false,canPin:false,project:''}}})
+      if(target==='/threads/'+old+'/summary')return route.fulfill({json:{thread:oldRow}})
       if(target==='/threads/'+other+'/summary')return route.fulfill({json:{thread:{id:other,title:'目标会话',
         createdAt:Math.floor(Date.now()/1000),updatedAt:10,pinned:false,canPin:false,project:''}}})
       if(target==='/threads/'+other||target==='/threads/'+old)return route.fulfill({json:{activeId:null,requests:[],settings,
@@ -79,7 +86,7 @@ try {
           items:[{id:'question',kind:'user',text:'当前任务'},{id:'links',kind:'answer',
             text:`[早期会话](https://chatgpt.com/c/${old}) [站内会话](https://chatgpt.com/c/${other}) [网页会话](https://chatgpt.com/c/${missing}) [扩展消息安全治理新会话](codex://threads/${other})。 codex://threads/${id} [无效](codex://threads/invalid)`},
             ...(!running?[{id:'answer',kind:'answer',text:'本轮结束'}]:[])]}]
-      } : {'/threads':{threads:[{id,title:'模型测试',updatedAt:Date.now()/1000,pinned:true}]},
+      } : {'/threads':{threads:[...(oldRow.pinned?[oldRow]:[]),{id,title:'模型测试',updatedAt:Date.now()/1000,pinned:true}]},
         '/models':{models},'/account':{limits:[]},'/projects':{projects:[]}}[target]
       assert.ok(json,target)
       await route.fulfill({json})
@@ -97,14 +104,18 @@ try {
   await usage.getByText('64,000 / 128,000 tokens').waitFor()
   await page.getByRole('link',{name:'网页会话'}).click()
   await page.getByText(/没有找到这段会话/).waitFor()
-  await page.getByText('留在当前会话').click()
+  const dialog = page.getByRole('dialog',{name:'会话链接'})
+  const bounds = await dialog.boundingBox()
+  assert.ok(Math.abs(bounds.y + bounds.height - page.viewportSize().height) < 2)
+  assert.equal(await dialog.getByRole('link').getAttribute('href'),'https://chatgpt.com/c/'+missing)
+  await dialog.getByRole('button',{name:'留在当前会话'}).click()
   assert.equal(await page.getByRole('link',{name:'无效'}).count(),0)
   assert.equal(await page.getByRole('link',{name:'codex://threads/'+id}).getAttribute('href'),'#reply='+id)
   await page.getByRole('link',{name:'扩展消息安全治理新会话'}).click()
   await usage.waitFor({state:'detached'})
   await page.getByRole('link',{name:'回到任务'}).click()
   const pins = page.locator('[data-group="已置顶"] [data-thread-id]')
-  assert.deepEqual(await pins.evaluateAll(rows=>rows.map(row=>row.dataset.threadId)),[other,id])
+  assert.deepEqual(await pins.evaluateAll(rows=>rows.map(row=>row.dataset.threadId)),[id])
   await page.getByRole('link',{name:'站内会话'}).click()
   await page.getByRole('link',{name:'回到任务'}).click()
   await page.getByRole('link',{name:'早期会话'}).click()

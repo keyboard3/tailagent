@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import ConversationLinkDialog from './ConversationLinkDialog.vue'
 import WorktreeChanges from './WorktreeChanges.vue'
-import { editsAt, pinnedFirst, showPinAction } from './thread'
+import { editsAt, showPinAction } from './thread'
 import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import PlatformMenu from './PlatformMenu.vue'
 import WorkspaceHeading from './WorkspaceHeading.vue'
@@ -158,31 +159,8 @@ function resumePending(id: string): Pending | null {
 }
 
 const sourceThreads = ref<Thread[]>([])
-// Only a creation timestamp can distinguish new chats from older pages and recent edits.
-const autoPinSince = Number(restore('auto-pin-since')) || Math.floor(Date.now() / 1000) * 1000
-store('auto-pin-since', String(autoPinSince))
 const pendingRows = ref(new Map<string, Thread>())
-type Preference = {pin?:boolean; autoPinAt?:number}
-const preferences = ref(new Map<string,Preference>())
-function creationTime(row: Thread) {
-  const created = row.createdAt ?? 0
-  return created > 1e12 ? created : created * 1000
-}
-function displayedThread(row: Thread) {
-  const pref = preferences.value.get(row.id)
-  const time = creationTime(row)
-  const autoPinAt = pref?.autoPinAt ?? (time >= autoPinSince ? time : 0)
-  if (autoPinAt && pref?.pin !== false && !row.sharedPin) return {...row, pinned:true, autoPinAt}
-  return pref ? {...row, pinned:pref.pin ?? row.pinned} : row
-}
-const threads = computed(() => [...pendingRows.value.values(), ...sourceThreads.value].map(displayedThread))
-function setPreference(id:string, patch:Preference) {
-  const next = {...preferences.value.get(id),...patch}
-  const value = next.pin !== undefined ? JSON.stringify(next) : ''
-  store('display', value, id)
-  if (restore('display', id) !== value) throw Error('浏览器无法保存会话设置。')
-  preferences.value.set(id,next)
-}
+const threads = computed(() => [...pendingRows.value.values(), ...sourceThreads.value])
 const models = ref<Model[]>([])
 const modelsLoading = ref(true)
 const resumed=props.resume?.view==='codex'&&props.resume.scope===props.scope?props.resume:undefined
@@ -310,7 +288,7 @@ let pollCount = 0
 
 const linkedThread = ref<Thread>()
 const selected = computed(() => threads.value.find(thread => thread.id === selectedId.value)
-  ?? (linkedThread.value?.id === selectedId.value ? displayedThread(linkedThread.value) : undefined))
+  ?? (linkedThread.value?.id === selectedId.value ? linkedThread.value : undefined))
 const desktopProjects = ref<SidebarProject[]>([])
 const projects = computed(() => groupProjects(desktopProjects.value, threads.value, projectLabel))
 const expanded = ref(new Set(restore('expanded-projects').split(',').filter(Boolean)))
@@ -363,7 +341,7 @@ const groups = computed(() => {
   return [
     { name: '处理中', rows: running },
     { name: '未读回复', rows: unread },
-    { name: '已置顶', rows: pinned.sort(pinnedFirst) },
+    { name: '已置顶', rows: pinned },
     { name: '项目', rows: [] as Thread[] },
     { name: '最近会话', rows: recent },
   ].filter(group => group.name === '项目' ? projects.value.length : group.rows.length)
@@ -638,65 +616,26 @@ async function renameThread(id: string, name: string) {
   feed?.refresh()
   void readList(true)
 }
-// A link may point beyond the loaded pages. Persist only IDs and resolve live
-// summaries in this workspace before showing a restored pin or its controls.
-function savedPinIds() {
-  return new Set(restore('pin-ids').split(',').filter(id => /^[a-f0-9-]{36}$/i.test(id)))
-}
-function rememberPin(row: Thread, pinned: boolean) {
-  if (!shared) return
-  const ids = savedPinIds()
-  if (pinned) ids.add(row.id)
-  else ids.delete(row.id)
-  const value = [...ids].join(',')
-  store('pin-ids', value)
-  if (restore('pin-ids') !== value) pinError.value = '浏览器无法保存置顶索引，刷新后可能需要重新查找会话。'
-  if (sourceThreads.value.some(item => item.id === row.id)) return
-  if (pinned) pendingRows.value.set(row.id, row)
-  else if (!pendingRows.value.get(row.id)?.createdAt || creationTime(row) < autoPinSince) {
-    if (selectedId.value === row.id) linkedThread.value = row
-    pendingRows.value.delete(row.id)
-  }
-}
 async function togglePin(thread: Thread) {
   if (props.busy || pinning.value || checking.value || action.value || !showPinAction(thread)) return
   const original = sourceThreads.value.find(row=>row.id===thread.id) ?? pendingRows.value.get(thread.id)
     ?? (linkedThread.value?.id === thread.id ? linkedThread.value : undefined)
   if (!original) return
-  if (thread.autoPinAt || !thread.canPin || preferences.value.get(thread.id)?.pin !== undefined) {
-    try {
-      const pin = !thread.pinned
-      // An explicit dismissal must survive subsequent lists with the same creation time.
-      const override = thread.autoPinAt || pin !== !!original.pinned ? pin : undefined
-      setPreference(thread.id, {pin:override, autoPinAt:undefined})
-      pinError.value = pin ? '已在此浏览器置顶。' : '已在此浏览器取消置顶。'
-      rememberPin(original, pin)
-    } catch (e) { pinError.value = readableError(e,'置顶未保存。') }
-    return
-  }
   pinning.value = thread.id
   pinError.value = ''
   try {
     const result = await props.api(threadPath(thread.id), { action: 'pin', pinned: !thread.pinned })
     if (result.state !== 'confirmed') throw Error('置顶状态待核对。')
     original.pinned = !thread.pinned
-    rememberPin(original, original.pinned)
+    if (!sourceThreads.value.some(row => row.id === original.id)) {
+      linkedThread.value = original
+      pendingRows.value.delete(original.id)
+    }
   } catch (error) {
     pinError.value = readableError(error, '置顶状态未确认。')
   } finally {
     if (!destroyed) await readList(true)
     pinning.value = ''
-  }
-}
-function restorePreferences(rows: Thread[]) {
-  for (const row of rows) {
-    const raw = restore('display',row.id)
-    if (!raw) { preferences.value.delete(row.id); continue }
-    try {
-      const pref = JSON.parse(raw)
-      preferences.value.set(row.id,{pin:typeof pref.pin==='boolean'?pref.pin:undefined,
-        autoPinAt:Number.isSafeInteger(pref.autoPinAt)?pref.autoPinAt:undefined})
-    } catch { preferences.value.delete(row.id) }
   }
 }
 // Restore only verified list metadata. A new workspace still fetches live detail and permissions.
@@ -708,7 +647,6 @@ if(savedCatalog){
   desktopProjects.value=savedCatalog.projects
   listCursor.value=loadedPages.at(-1)?.nextCursor
   sourceThreads.value=[...new Map(loadedPages.flatMap(p=>p.threads).map(t=>[t.id,{...t}])).values()]
-  restorePreferences(sourceThreads.value)
 }
 const loadingListPage = ref(false)
 const resolving = new Set<string>()
@@ -718,21 +656,13 @@ async function resolveMissing(id: string) {
   try {
     const {thread} = await props.api(threadPath(id) + '/summary') as {thread:Thread|null}
     if (destroyed || thread?.id !== id || thread.sharedPin || threads.value.some(row => row.id === id)) return
-    restorePreferences([thread])
     if (id === selectedId.value) linkedThread.value = thread
-    if (displayedThread(thread).pinned) pendingRows.value.set(id, thread)
   } catch { /* A missing summary must never grant access based on cached metadata. */ }
   finally { resolving.delete(id) }
 }
 watch(() => shared && !listLoading.value && !selected.value && selectedId.value, id => {
   if (id) void resolveMissing(id)
 })
-async function restorePins() {
-  for (const id of savedPinIds()) {
-    if (destroyed) return
-    await resolveMissing(id)
-  }
-}
 async function loadNextPage() {
   if (!listCursor.value || loadingListPage.value) return
   loadingListPage.value = true
@@ -759,7 +689,6 @@ async function readList(force = false, refresh = false, extend = false) {
           if (unread) row.unreadReply = unread
           filterReceipt(row.id, row)
         }
-        restorePreferences(preview.threads)
         sourceThreads.value = preview.threads
         if (preview.projects) desktopProjects.value = preview.projects
         listLoading.value = false
@@ -817,8 +746,12 @@ async function readList(force = false, refresh = false, extend = false) {
       filterReceipt(thread.id, thread)
     }
     listActivityRevision.value = result.activityRevision ?? 0
-    restorePreferences(result.threads)
     sourceThreads.value = result.threads
+    // Revalidate links beyond the loaded pages instead of retaining an old pin snapshot.
+    if (linkedThread.value) {
+      linkedThread.value = result.threads.find(row => row.id === linkedThread.value?.id)
+      if (!linkedThread.value && selectedId.value) void resolveMissing(selectedId.value)
+    }
     if (!expanded && shared) lastHeadStart = headStart
     for (const id of recentTurns.keys()) {
       if (!result.threads.some(row => row.id === id)) recentTurns.delete(id)
@@ -968,6 +901,8 @@ function toggleDrawer() {
   }
   saveReading()
   drawerOpen.value = true
+  void readList(true)
+  if (combinedList.value) feed?.refresh()
   void nextTick(() => navigationTitle.value?.focus())
 }
 let bookmarkTimer = 0
@@ -1057,17 +992,12 @@ function created(id: string, message: string) {
     pendingRows.value.set(id, {id, title:message.trim().split('\n')[0].slice(0, 240) || '新会话',
       project:'', createdAt:now, updatedAt:Math.floor(now / 1000), pinned:false, canPin:false})
   }
-  try { setPreference(id, {pin:true, autoPinAt:now}) }
-  catch { pinError.value = '浏览器无法保存新会话置顶。' }
   selectOpened(id)
   if(combinedList.value)feed?.refresh()
   if (selectedId.value === id) firstMessage.value = message
   void readList(true)
 }
-const linkPanel = ref<HTMLDialogElement>()
-let linkRead = 0
-const linkUrl = ref('')
-const linkNotice = ref('')
+const linkPanel = ref<InstanceType<typeof ConversationLinkDialog>>()
 async function openConversationLink(event: MouseEvent) {
   if (!(event.target instanceof Element)) return
   const anchor = event.target.closest<HTMLAnchorElement>('a[href]')
@@ -1086,35 +1016,24 @@ async function openConversationLink(event: MouseEvent) {
     return
   }
   if (!shared || threads.value.some(t => t.id === id)) return selectOpened(id)
-  linkUrl.value = chat ? url.href : ''
-  linkNotice.value = '正在查找当前设备上的会话…'
-  const read = ++linkRead
   const source = selectedId.value
-  const panel = linkPanel.value!
-  panel.showModal()
+  const finish = linkPanel.value!.lookup(chat ? url.href : '')
   try {
     const {thread} = await props.api(threadPath(id) + '/summary') as {thread:Thread|null}
-    if (destroyed || read !== linkRead || !panel.open || selectedId.value !== source) return
-    if (!thread || thread.id !== id) {
-      linkNotice.value = '当前设备的 Codex 工作区中没有找到这段会话。'
+    if (destroyed || selectedId.value !== source) {
+      finish()
       return
     }
-    linkedThread.value = thread
-    restorePreferences([thread])
-    if (displayedThread(thread).pinned && !sourceThreads.value.some(row => row.id === id)) {
-      pendingRows.value.set(id, thread)
+    if (!thread || thread.id !== id) {
+      finish('当前设备的 Codex 工作区中没有找到这段会话。')
+      return
     }
-    panel.close()
+    if (!finish()) return
+    linkedThread.value = thread
     selectOpened(id)
   } catch {
-    if (read === linkRead) linkNotice.value = '暂时无法核对目标会话，请稍后重试。'
+    finish('暂时无法核对目标会话，请稍后重试。')
   }
-}
-async function copyConversationLink() {
-  try {
-    await navigator.clipboard.writeText(linkUrl.value)
-    linkNotice.value = '链接已复制。'
-  } catch { linkNotice.value = '复制失败，请长按网页版链接复制。' }
 }
 function rememberVisit(id: string) {
   pendingVisit = ''
@@ -1752,7 +1671,9 @@ watch(() => {
 function visibilityChanged() {
   if (document.hidden) saveReading()
   if (!document.hidden && !props.busy && !action.value && !checking.value) {
-    refreshActivity()
+    void readList(true)
+    void readDetail(true)
+    if (combinedList.value) feed?.refresh()
   }
 }
 function onKey(event: KeyboardEvent) {
@@ -1766,7 +1687,7 @@ onMounted(() => {
   if (creating.value) store('writing', 'new')
   if (selectedId.value) { store('selected', selectedId.value); store('writing', '') }
   emit('selected', selectedId.value)
-  void readList().then(() => { if (shared && !destroyed) return restorePins() })
+  void readList()
   void readModels()
   void readDetail()
   setViewport()
@@ -1813,14 +1734,7 @@ onBeforeUnmount(() => {
     :class="{ 'phone-mobile-thread': mobileThread, 'phone-reading': immersive, 'phone-submitting': desktopSending || pending?.accepted }"
     @pointerdown.capture="chrome.onPointerDown" @focusin="chrome.onFocus" @focusout="chrome.onBlur"
     @compositionstart="chrome.onCompositionStart" @compositionend="chrome.onCompositionEnd" @keydown="onKey">
-    <dialog v-if="shared" ref="linkPanel" class="mode-panel" aria-label="会话链接">
-      <p role="status">{{ linkNotice }}</p>
-      <template v-if="linkUrl">
-        <a :href="linkUrl" rel="noopener noreferrer" target="_blank">打开 ChatGPT 网页版</a>
-        <button class="mode-alt" type="button" @click="copyConversationLink">复制链接</button>
-      </template>
-      <button class="mode-alt" type="button" @click="linkPanel?.close()">留在当前会话</button>
-    </dialog>
+    <ConversationLinkDialog v-if="shared" ref="linkPanel" />
 
     <div ref="phoneTop"  class="phone-top" :inert="immersive">
       <header class="phone-header">

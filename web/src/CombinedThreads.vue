@@ -6,7 +6,7 @@ import { deviceKey } from './devices'
 import { platformKey, agentLabels, type External } from './platform'
 import { deviceLabels, deviceProjects, type SidebarProject } from './sidebarProjects'
 import { useProjectPreview } from './projectPreview'
-import { pinnedFirst, projectLabel, titleOf, type Thread } from './thread'
+import { projectLabel, titleOf, type Thread } from './thread'
 import AgentIcon from './AgentIcon.vue'
 import PinnedThreadRow from './PinnedThreadRow.vue'
 import { usePlatformPins } from './platformPins'
@@ -45,6 +45,7 @@ const rows=computed(()=>{
     for(const source of catalogs.value){
       const local=activeCatalog(source)&&props.localRows
       const threads=local||source.pages.slice(1).flatMap(p=>p.threads)
+      if(local)for(const r of visible)if(current(r))combined.delete(rowKey(r))
       const ids=new Set<string>()
       for(const thread of threads){
         if(thread.sharedPin||ids.has(thread.id))continue
@@ -54,12 +55,11 @@ const rows=computed(()=>{
         const previous=combined.get(key)
         if(local||!previous)combined.set(key,{...previous,...row,unreadReply:thread.unreadReply})
       }
-      if(local)for(const r of visible)if(current(r)&&!ids.has(r.id))combined.delete(rowKey(r))
     }
   }
-  return [...combined.values()].sort((a,b)=>recent(b)-recent(a))
+  return [...combined.values()]
 })
-const folders=computed(()=>mixed.value||agent.value==='codex'?deviceProjects(catalogs.value,rows.value,projectLabel):[])
+const folders=computed(()=>mixed.value||agent.value==='codex'?deviceProjects(catalogs.value,[...rows.value].sort((a,b)=>recent(b)-recent(a)),projectLabel):[])
 const preview=useProjectPreview(devices.previewKeys)
 const list=ref<HTMLElement>()
 const scrollKey=computed(()=>JSON.stringify([devices.all.value?'all':props.scope,agent.value]))
@@ -91,11 +91,11 @@ const visibleFolders=computed(()=>(showAll.value?folders.value:folders.value.sli
   ...p, preview:preview.preview(p.identity,p.rows,p.source.scope===props.scope?props.selected:undefined)
 })))
 const groups=computed(()=>[
-  {name:'处理中',rows:rows.value.filter(r=>r.running)},
-  {name:'未读回复',rows:rows.value.filter(r=>!r.running&&r.unreadReply)},
-  {name:'已置顶',rows:rows.value.filter(r=>r.pinned).sort(pinnedFirst)},
+  {name:'处理中',rows:rows.value.filter(r=>r.running).sort((a,b)=>recent(b)-recent(a))},
+  {name:'未读回复',rows:rows.value.filter(r=>!r.running&&r.unreadReply).sort((a,b)=>recent(b)-recent(a))},
+  {name:'已置顶',rows:rows.value.filter(r=>r.pinned)},
   {name:'项目',rows:[] as ActivityRow[]},
-  {name:'最近会话',rows:rows.value.filter(r=>!r.running&&!r.unreadReply&&!r.pinned)}
+  {name:'最近会话',rows:rows.value.filter(r=>!r.running&&!r.unreadReply&&!r.pinned).sort((a,b)=>recent(b)-recent(a))}
 ].filter(g=>g.name==='项目'?folders.value.length:g.rows.length))
 const dates=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
 function date(t:number){return t?dates.format(t>1e12?t:t*1000):''}

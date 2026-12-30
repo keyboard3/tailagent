@@ -17,8 +17,11 @@ test('background snapshots have isolated JSON, fixed lifetimes and never serve a
     (await fetchSharedList(root, scope, generation, path, new AbortController().signal, background)).json();
   const first = await get();
   first.threads[0].id = 99;
-  now += 5000;
+  now += 3000;
   assert.equal(recentSharedHead('/cache', 's', 'g', 100), true);
+  now += 2000;
+  // A foreground poll can refresh pins while background readers still share a snapshot.
+  assert.equal(recentSharedHead('/cache', 's', 'g', 100), false);
   assert.equal((await get()).threads[0].id, 1);
   now += 1000;
   assert.equal((await get()).threads[0].id, 2);

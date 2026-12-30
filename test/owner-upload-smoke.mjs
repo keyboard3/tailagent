@@ -161,7 +161,7 @@ try {
   assert.equal(await chips.count(), 0)
 
   await button('最近会话').tap()
-  await page.locator('[data-group="已置顶"] [data-thread-id="' + created.id + '"]').waitFor()
+  await page.locator('[data-group="最近会话"] [data-thread-id="' + created.id + '"]').waitFor()
   await page.locator('.phone-thread').filter({ hasText: row.title }).tap()
   await page.locator('.phone-finished').waitFor()
   const text = '请核对附件'

@@ -14,7 +14,7 @@ async function exercise(touch) {
   page.setDefaultTimeout(6000)
   page.on('pageerror', e => errors.push(e.message))
   const row = { id: randomUUID(), title: '排查接管失败原因', project: 'tailagent', pinned: true, canPin: true, updatedAt: 100 }
-  const local = { ...row, id: randomUUID(), title: '浏览器置顶', canPin: false }
+  const local = { ...row, id: randomUUID(), title: '其他置顶', canPin: false }
   const rows = [row, local]
   const writes = []
   await page.route('**/*', async route => {
@@ -77,16 +77,16 @@ async function exercise(touch) {
     const fresh = { ...row, id: randomUUID(), title: '刚创建', createdAt: Math.floor(Date.now()/1000), pinned: false }
     rows.push(fresh)
     await page.getByRole('button', {name:'刷新会话'}).click()
-    const first = page.locator('[data-group="已置顶"] .pinned-row').first()
-    await first.locator('.phone-thread').getByText(fresh.title).waitFor()
-    await first.hover()
-    await first.getByRole('button', {name:'取消置顶：' + fresh.title}).click()
-    await page.reload()
-    await page.locator('[data-group="最近会话"]').getByText(fresh.title).waitFor()
-    const localRow = page.locator('[data-group="已置顶"] [data-thread-id="' + local.id + '"]')
-    await localRow.hover()
-    await localRow.getByRole('button', { name: '取消置顶：' + local.title }).click()
-    await localRow.waitFor({ state: 'detached' })
+    const recent = page.locator('[data-group="最近会话"]').getByText(fresh.title)
+    await recent.waitFor()
+    fresh.pinned = true
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    const nativePin = page.locator('[data-group="已置顶"] .phone-thread').getByText(fresh.title)
+    await nativePin.waitFor({timeout:3000})
+    fresh.pinned = false
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await recent.waitFor({timeout:3000})
+    await nativePin.waitFor({state:'detached'})
   }
   assert.deepEqual(writes, [['/api/shared/workspace/threads/' + row.id, { action: 'pin', pinned: false }]])
   await page.close()
