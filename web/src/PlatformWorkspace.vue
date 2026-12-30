@@ -43,6 +43,7 @@ type Row = {channel?:string; id:string; title:string; project:string; projectKey
 type Message = {role:'user'|'answer'|'tool';text:string}
 type Page = {id:string; messages:Message[]; partial:boolean; historyCursor?:string}
 type Detail = PlatformSettings & Row & Page & {revision:number; info?:SessionInfo
+  permission?: {id:string;title:string}
   tools:number; phase:string; notice:string; stop?:string; runId?:string; desktop?:boolean; attachments?:boolean
   activity?: {name:string;state:string}[] }
 const props = defineProps<{startNew?:boolean;name:External;scope:string;remote?:boolean;resume?:WorkspaceResume;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
@@ -206,7 +207,7 @@ if(!CSS.supports('field-sizing: content')){
     input.style.height=input.scrollHeight+'px'
   },{flush:'post'})
 }
-const chrome = useImmersiveConversation({active:computed(()=>small.value && !drawer.value && !!current.value),
+const chrome = useImmersiveConversation({active:computed(()=>small.value && !drawer.value && !!current.value && !current.value.permission),
   blocked:computed(()=>drawer.value),timeline,header,footer})
 const { immersive } = chrome
 const reconnecting = ref(false)
@@ -629,6 +630,29 @@ function agree(message:Message,text:string){
   if(choice?.message!==message||!choice.actions.some(a=>a.text===text))return
   void act('send',text)
 }
+async function decidePermission(allow:boolean){
+  const view=current.value
+  const connection=epoch.value
+  if(!view?.permission||!view.runId||unavailable.value||props.remote||syncing.value||pendingStop.value)return
+  const requestId=view.permission.id
+  acting.value=true
+  try{
+    await reading?.catch(()=>{})
+    if(gone||connection!==epoch.value||current.value?.id!==view.id||
+       current.value?.permission?.id!==requestId||current.value.runId!==view.runId)return
+    const result=await props.api(base+'/'+view.id,{action:'permission',epoch:connection,runId:view.runId,requestId,allow})
+    if(gone||connection!==epoch.value||current.value?.id!==view.id)return
+    if(result?.id!==view.id||!Array.isArray(result.messages))throw new Error('审批结果待核对，请刷新会话。')
+    error.value=''
+    accept(result)
+  }catch(e){
+    if(!gone)showError(e)
+  }finally{
+    acting.value=false
+    forceRefresh=true
+    schedule()
+  }
+}
 async function act(action:'send'|'cancel'|Setting,value?:string){
   let view=current.value
   if(!view||view.channel||unavailable.value||error.value||syncing.value||pendingCheck.value)return
@@ -863,6 +887,7 @@ onBeforeUnmount(()=>{
                 </div>
               </PictureGallery>
               <AnswerActions v-if="m.role==='answer' && m.text" :text="m.text" />
+              <p v-if="name==='dshphone' && m.role==='answer' && /https?:\/\/(127\.0\.0\.1|localhost)[:/]/i.test(m.text)" class="ext-help">这个本地预览地址需要在运行 DSH 的手机上打开。</p>
             </article>
             <article v-if="sending" class="phone-message phone-message--user" aria-label="你">
               <MessageBody v-if="sendingText.trim()" :text="sendingText" :compact="name!=='hermes'" class="phone-user-bubble" />
@@ -876,6 +901,15 @@ onBeforeUnmount(()=>{
         <JumpToLatest :key="current?.id" :message="transcript.at(-1)?.index" @follow="follow" />
       </div>
       <footer class="phone-composer-wrap" ref="footer" :inert="immersive">
+        <section v-if="current?.permission" :key="current.permission.id" class="tool-permission" aria-label="工具审批" aria-live="polite">
+          <strong>允许 DSH Phone 在手机上执行此操作？</strong>
+          <div class="tool-title" dir="auto">{{ current.permission.title }}</div>
+          <p v-if="remote">请到直连的主控端审批。</p>
+          <div v-else class="permission-actions">
+            <button type="button" :disabled="unavailable || !!syncing || !!pendingStop" @click="decidePermission(false)">拒绝</button>
+            <button type="button" :disabled="unavailable || !!syncing || !!pendingStop" @click="decidePermission(true)">仅允许本次</button>
+          </div>
+        </section>
         <p v-if="error" role="alert">{{ error }}<button class="phone-more" v-if="current" type="button" :disabled="unavailable" @click="enter(current.id)">重新核对</button><button class="phone-more" v-else @click="openList"><ChevronLeft :size="16"/>返回列表</button></p>
         <p v-else-if="pendingCheck && current" role="alert">{{ pendingCheck }}<button class="phone-more" type="button" :disabled="unavailable" @click="enter(current.id,false,true)">重新核对</button></p>
         <p v-else-if="syncing" role="status">{{ syncing }} 正在重新核对…</p>
@@ -915,6 +949,12 @@ onBeforeUnmount(()=>{
 <style scoped>
 .ext-timeline { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .sending-file { overflow-wrap:anywhere; }
+.tool-permission { margin: 0 0 8px; padding: 12px; background: var(--surface, Canvas); border: 1px solid var(--green); border-radius: 16px; font-size:14px; }
+.tool-title { margin:8px 0; white-space:pre-wrap; overflow-wrap:anywhere; max-height:18dvh; overflow:auto; }
+.permission-actions { display:flex; justify-content:flex-end; gap:10px; }
+.permission-actions button { border:1px solid var(--green); color:var(--green); background:transparent; border-radius:12px; min-height:42px; padding:0 16px; font-weight:600; }
+.permission-actions button:last-child { background:var(--green); color:var(--surface, Canvas); }
+.permission-actions button:disabled { opacity:.55; }
 .external .ext-older { color:var(--green); font-size:13px; }
 .ext-history { text-align:center; margin-bottom:12px; }
 .external p { color: var(--muted); font-size: 13px; line-height: 1.6; }

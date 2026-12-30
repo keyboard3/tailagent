@@ -137,8 +137,9 @@ async function scan() {
     if (id !== scanId || destroyed) return
     platformScope.value = namespace(result.scope)
     activate('hermes', platformScope.value, false)
+    activate('dshphone', platformScope.value, false)
     activate('deepseek', platformScope.value, false)
-    installed.value = result.installed.filter((p: string) => p === 'hermes' || p === 'deepseek')
+    installed.value = result.installed.filter((p: string) => p === 'hermes' || p === 'deepseek' || p === 'dshphone')
     discovered.value = true
     const saved=resume.value
     const destination=saved?.view==='codex'||saved?.view==='read'?'codex':

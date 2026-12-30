@@ -161,7 +161,9 @@ export function createOwnerClient({
     clearTimeout(call.timer);
     if (hasError) {
       call.reject(failure('rpc', 'The app-server rejected the request.', {
-        dispatched: true, rpcCode: message.error.code
+        dispatched: true, rpcCode: message.error.code,
+        ...(acpArgs && typeof message.error.data?.details === 'string' &&
+          message.error.data.details.endsWith('is already owned by an active write handle') && {sessionBusy:true})
       }));
     } else {
       call.resolve(message.result);

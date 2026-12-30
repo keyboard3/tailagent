@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { ExternalLink, Grip, Maximize2, RefreshCw, X } from 'lucide-vue-next'
-import { previewUrl } from './previewLink'
+import type { PreviewLink as Link } from './previewLink'
+import LinkMenu from './LinkMenu.vue'
 import LinkReader from './LinkReader.vue'
 
 const props = defineProps<{ source?: HTMLElement; hidden?: boolean }>()
 type Point = { x: number; y: number }
 type Bounds = Point & { width: number; height: number }
-type Link = { button: HTMLButtonElement; url: URL }
 type Movement = 'move' | 'resize'
 
 const preview = ref<Link>()
@@ -56,23 +56,6 @@ const frameStyle = computed(() => {
   if (!area) return
   return { left: `${area.x}px`, top: `${area.y}px`, width: `${area.width}px`, height: `${area.height}px` }
 })
-watch(() => props.source, (source, _, cleanup) => {
-  if (!source) return
-  function onClick(event: MouseEvent) {
-    if (props.hidden || !(event.target instanceof Element)) return
-    const button = event.target.closest<HTMLButtonElement>('.markdown button.link-preview-action')
-    const anchor = button?.previousElementSibling
-    if (!button || !(anchor instanceof HTMLAnchorElement)) return
-    const url = previewUrl(anchor.getAttribute('href') ?? '')
-    if (url) openPreview({ button, url })
-  }
-  source.classList.add('floating-link-preview-source')
-  source.addEventListener('click', onClick)
-  cleanup(() => {
-    source.removeEventListener('click', onClick)
-    source.classList.remove('floating-link-preview-source')
-  })
-}, { immediate: true })
 
 watch(() => props.hidden, hidden => {
   if (!hidden) return
@@ -104,7 +87,7 @@ function openPreview(link: Link) {
 }
 
 function closePreview() {
-  preview.value?.button.focus({ preventScroll: true })
+  preview.value?.anchor.focus({ preventScroll: true })
   preview.value = undefined
   movement.value = undefined
 }
@@ -150,6 +133,7 @@ function movementKeys(event: KeyboardEvent, kind: Movement) {
 </script>
 
 <template>
+  <LinkMenu v-if="source && !hidden" :source="source" @preview="openPreview" />
   <Teleport to="body">
     <section v-if="preview" class="floating-link-window" :class="{ manipulating: movement }" :hidden="hidden"
       :style="frameStyle" aria-label="网页浮窗" @keydown.esc.stop.prevent="closePreview"
@@ -215,11 +199,6 @@ function movementKeys(event: KeyboardEvent, kind: Movement) {
 .floating-link-window.manipulating iframe { pointer-events: none; }
 .floating-link-window footer span { padding-inline: 6px; font-size: 11px; color: var(--muted); }
 .floating-link-window .floating-link-resize { min-height: 32px; cursor: nwse-resize; touch-action: none; user-select: none; }
-:global(.floating-link-preview-source .markdown .link-preview-action) {
-  display: inline-flex; align-items: center; vertical-align: middle; min-height: 28px;
-  margin-inline: 4px; padding: 0 7px; border-radius: 7px; border: 1px solid var(--edge);
-  background: var(--raised); color: var(--link); font: 500 12px/1.4 system-ui; cursor: pointer;
-}
 @media (any-pointer: coarse) {
   .floating-link-window header :is(button, a), .floating-link-window .floating-link-resize { min-height: 44px; min-width: 40px; }
   .floating-link-window .floating-link-move { min-width: 0; }

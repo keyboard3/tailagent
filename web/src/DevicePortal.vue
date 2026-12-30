@@ -105,7 +105,7 @@ async function discoverLocalAgents(signal:AbortSignal){
     if(response.status===401||response.status===403){installed.value=[];return}
     if(!response.ok)return
     const result=await response.json()
-    if(!signal.aborted)installed.value=result.installed.filter((p:string)=>p==='hermes'||p==='deepseek')
+    if(!signal.aborted)installed.value=result.installed.filter((p:string)=>p==='hermes'||p==='deepseek'||p==='dshphone')
   }catch{ /* Keep the previous menu until the next discovery. */ }
 }
 // Device discovery updates the current peer on every successful scan.
@@ -325,7 +325,7 @@ async function openShared(peer?:Device,row?:ActivityRow,alias='',draft?:{scope:s
 function select(peer?:Device){
   if(!autoShared.value||busy.value)return
   if(peer?.id===current.value?.id){
-    if(all.value&&!peer&&(filter.value==='hermes'||filter.value==='deepseek')){
+    if(all.value&&!peer&&(filter.value==='hermes'||filter.value==='deepseek'||filter.value==='dshphone')){
       switchTo(undefined,filter.value)
     }else all.value=false
     return

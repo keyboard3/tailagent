@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto'
 import {inspectRevision,macTools,sameRevision} from './collaboration.mjs'
 import {projectManager} from './owner-projects.mjs'
 import {checked} from './project-folders.mjs'
+import {hashProjectKey} from './shared-display.mjs'
 import {prepareInput,validateOwnerFiles} from './owner-attachments.mjs'
 import {mkdir, readFile, writeFile} from 'node:fs/promises'
 import {basename, dirname, isAbsolute, join, normalize, parse} from 'node:path'
@@ -46,7 +47,9 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
       const cwd=pathKey(row.cwd)
       if(!cwd)continue
       const key=choiceKey(cwd,row.projectId,delegated)
-      if(!choices.has(key))choices.set(key,{...row,key})
+      const existing=choices.get(key)
+      if(!existing)choices.set(key,{...row,key})
+      else if(row.primary)existing.primary=true
     }
     await authorize()
     return choices
@@ -54,7 +57,11 @@ export function ownerCreation({client,host,authorize,lookup,account,directory,mo
   async function projects(delegated=false){
     const choices=await catalog(delegated)
     const key=temporaryKey(delegated), {name}=manager.temporary
-    return {projects:[...choices.values()].map(({key,name,parent,source})=>({key,name,parent,source})),temporary:{key,name,parent:'',source:'',temporary:true},manage:true,reviewSupported:!!reviews}
+    const projects=[...choices.values()].map(({key,name,parent,source,cwd,projectId,primary})=>({
+      key,name,parent,source,groupKey:hashProjectKey(projectId?'project:'+projectId:'cwd:'+cwd),
+      ...(primary&&{primary:true})
+    }))
+    return {projects,temporary:{key,name,parent:'',source:'',temporary:true},manage:true,reviewSupported:!!reviews}
   }
   async function manageProject(data,delegated=false){
     valid(!managing,'上一个项目操作仍在进行。')

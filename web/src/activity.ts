@@ -278,7 +278,7 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
           }
           publish()
         }
-        await Promise.all([list('codex'),list('hermes'),list('deepseek')])
+        await Promise.all([list('codex'),list('hermes'),list('deepseek'),...(!peer?[list('dshphone')]:[])])
       }catch(error){
         if(n!==version)return
         if(error instanceof TemporaryFailure&&byDevice.has(device)){

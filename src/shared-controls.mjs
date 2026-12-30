@@ -85,6 +85,7 @@ export function sharedControls({ client, identity, available, models, events, gu
     for (const row of rows) {
       const key = digest([account, row.projectId, row.cwd]);
       if (!choices.has(key)) choices.set(key, row);
+      else if (row.primary) choices.get(key).primary = true;
     }
     return { manager, choices, verify };
   }
@@ -94,7 +95,8 @@ export function sharedControls({ client, identity, available, models, events, gu
     await verify();
     return { ...modelOptions, projects: [...choices].map(([key, r]) => ({
       key, name: r.name, parent: r.parent, temporary: !!r.temporary, source: r.source ?? '',
-      ...(r.projectId && { groupKey: hashProjectKey(`project:${r.projectId}`) })
+      ...(!r.temporary && { groupKey: hashProjectKey(r.projectId ? 'project:' + r.projectId : 'cwd:' + r.cwd) }),
+      ...(r.primary && { primary: true })
     })) };
   }
   async function removeProject(key, confirm, verifySession, onDispatch) {

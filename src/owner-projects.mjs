@@ -27,7 +27,7 @@ export function projectManager({client,authorize,alone,canCreate=alone,account,r
         for(const root of p.roots){
           const cwd=root?.path
           if(typeof cwd!=='string'||!isAbsolute(cwd))continue
-          projects.push({projectId:p.id,cwd,name:p.name||basename(cwd),parent:basename(dirname(cwd)),source:''})
+          projects.push({projectId:p.id,cwd,name:p.name||basename(cwd),parent:basename(dirname(cwd)),source:'',primary:root===p.roots[0]})
         }
       }
       if(!page.nextCursor)return projects

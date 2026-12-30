@@ -9,4 +9,4 @@ export function previewUrl(href: string) {
   }
 }
 
-export const previewAction = '<button type="button" class="link-preview-action" title="浮窗显示">浮窗</button>'
+export type PreviewLink = { anchor: HTMLAnchorElement; url: URL }

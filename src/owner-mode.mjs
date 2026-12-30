@@ -640,8 +640,8 @@ export function createOwnerMode({sharedWorkspace=false,host=createOwnerHost(),ga
         : path==='/threads'||path==='/projects'||readReceipt.test(path)||
           thread&&['send','resume','steer','interrupt','answer','pin','rename','settings','review'].includes(data.action)||
           path==='/take'&&data.automatic===true||path==='/release'||path==='/cancel'||path==='/recheck')
-      const platformPoll=data===undefined&&/^[/]platforms[/](hermes|deepseek)[/]activity$/.test(path)
-      const external=control&&!Object.hasOwn(data??{},'files')&&(platformPoll||/^\/platforms(?:\/(?:hermes|deepseek)(?:\/[\w-]{43}(?:\/\d{1,12})?)?)?$/.test(path))
+      const platformPoll=data===undefined&&/^[/]platforms[/](hermes|deepseek|dshphone)[/]activity$/.test(path)
+      const external=control&&!Object.hasOwn(data??{},'files')&&(platformPoll||/^\/platforms(?:\/(?:hermes|deepseek|dshphone)(?:\/[\w-]{43}(?:\/\d{1,12})?)?)?$/.test(path))
       check(allowed||external,'此操作超出副端授权范围。',403)
       const result=await request(path,data,target)
       check(permitted(),'授权已变化，请在副端核对操作结果。',403)

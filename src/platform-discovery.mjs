@@ -16,6 +16,11 @@ export async function discoverPlatforms({platform=process.platform,home=homedir(
   const runtime=Object.fromEntries(Object.entries(env).filter(([name])=>
     /^(?:SystemRoot|windir|SystemDrive|ProgramFiles(?:\(x86\))?|ProgramW6432|ComSpec|PATHEXT|PATH|LOCALAPPDATA|APPDATA|ALLUSERSPROFILE|ProgramData|USERPROFILE|USERNAME|USERDOMAIN|HOMEDRIVE|HOMEPATH|HOME|USER|SHELL|TEMP|TMP|TMPDIR|LANG|LC_ALL|HERMES_HOME|DSH_HOME)$/i.test(name)))
   if(platform==='win32'){
+    // Only the explicitly provisioned per-user bridge may run. Never execute downloads.
+    const phone=join(home,'.tailagent','dsh-phone-acp.mjs')
+    if(await available(phone)&&(await lstat(phone).catch(()=>null))?.isFile()){
+      found.dshphone={executable:process.execPath,acpArgs:[phone],env:{SystemRoot:env.SystemRoot}}
+    }
     const local=env.LOCALAPPDATA||join(home,'AppData','Local')
     const hermes=join(local,'Microsoft','WindowsApps','hermes.exe')
     if(await available(hermes,true))found.hermes={executable:hermes,acpArgs:['acp'],env:runtime}

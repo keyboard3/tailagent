@@ -1,6 +1,6 @@
 import { codeBlocks } from './codeBlocks'
 import MarkdownIt from 'markdown-it'
-import { previewAction, previewUrl } from './previewLink'
+import { previewUrl } from './previewLink'
 import { buttonsFor, suggestionButtons, type Suggestion } from './markdownSuggestions'
 import { windowsLinks } from '../../src/markdown-windows.mjs'
 
@@ -53,6 +53,7 @@ markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => 
   if (!externalLink(href)) {
     return '<span class="markdown-local-link"><button class="markdown-local-toggle" type="button" aria-expanded="false">'
   }
+  if (previewUrl(href)) token.attrSet('data-preview-link', '')
   token.attrSet('target', '_blank')
   token.attrSet('rel', 'noopener noreferrer')
   return renderer.renderToken(tokens, index, options)
@@ -62,7 +63,6 @@ markdown.renderer.rules.link_close = (tokens, index) => {
   let opener = index - 1
   while (opener >= 0 && tokens[opener].type !== 'link_open') opener--
   const href = String(tokens[opener]?.attrGet('href') ?? '')
-  if (previewUrl(href)) return '</a>' + previewAction
   const path = localPath(href)
   if (!path) return '</a>'
   return `</button><span class="markdown-local-path" hidden><code>${escape(path)}</code> <button class="markdown-local-copy" type="button">复制路径</button></span></span>`

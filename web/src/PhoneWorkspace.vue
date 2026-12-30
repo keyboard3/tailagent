@@ -327,7 +327,7 @@ function toggleProject(key: string) {
 function draftContext(key = '', sources: string[] = []) {
   const id = key ? 'project:' + key : ''
   const scope = (name: string) => name === 'new-model' || name === 'new-effort' ? '' : id
-  return { id, sources, groupKey: shared ? key : undefined,
+  return { id, sources, groupKey: key,
     restore: (name: string) => restore(name, scope(name)),
     store: (name: string, value: string) => store(name, value, scope(name)) }
 }

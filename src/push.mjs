@@ -305,13 +305,28 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
     return current.scope === session.scope && current.sessionId === session.sessionId && current.epoch === session.epoch;
   }
 
+  // A short, in-memory lease per tab. A crashed tab must not mute a device indefinitely.
+  const views = new WeakMap();
+  function viewing(subscription, field, scope, threadId) {
+    const tabs = views.get(subscription);
+    if (!tabs || !threadId) return false;
+    for (const view of tabs.values()) {
+      if (view.until > Date.now() && view.field === field && view.scope === scope && view.threadId === threadId) return true;
+    }
+    return false;
+  }
+
   async function handle(body, channel = { desktopScope: 'mac' }) {
     const web = Object.hasOwn(channel, 'ownerScope');
     const field = web ? 'ownerScope' : 'desktopScope';
     const scope = channel[field];
     if (!(scope === 'mac' && !web && !gateway.forScope) && !scopePattern.test(scope)) throw failure(403, invalidInput);
     const now = Date.now();
-    if (!objectWith(body, ['action', 'subscription', 'seen']) ||
+    if (body?.action === 'view') {
+      if (!objectWith(body, ['action','subscription','tab','seq','threadId']) ||
+          !uuid.test(body.tab) || !Number.isSafeInteger(body.seq) || body.seq < 0 ||
+          (body.threadId !== '' && (typeof body.threadId !== 'string' || !uuid.test(body.threadId)))) throw failure(400, invalidInput);
+    } else if (!objectWith(body, ['action', 'subscription', 'seen']) ||
         !['subscribe', 'sync', 'unsubscribe', 'test'].includes(body.action)) throw failure(400, invalidInput);
     const { action, seen = [] } = body;
     const subscription = subscriptionFrom(body.subscription);
@@ -352,6 +367,17 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
       const current = devices.get(endpoint);
       if (current && (current.subscription.keys.auth !== keys.auth || current.subscription.keys.p256dh !== keys.p256dh))
         throw failure(409, 'Web Push 订阅密钥不匹配。');
+      if (action === 'view') {
+        if (current?.[field] !== scope) return { subscribed: false };
+        const tabs = views.get(current.subscription) ?? new Map();
+        for (const [id, view] of tabs) if (view.until <= now) tabs.delete(id);
+        const last = tabs.get(body.tab);
+        if (last ? last.seq < body.seq : tabs.size < 32) {
+          tabs.set(body.tab, { field, scope, seq: body.seq, threadId: body.threadId, until: now + 25000 });
+          views.set(current.subscription, tabs);
+        }
+        return { subscribed: true };
+      }
       if (action === 'unsubscribe') {
         if (current) await commit(endpoint);
         return { subscribed: false };
@@ -426,6 +452,11 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
         if (session && !await sameSession(session)) return;
         const device = current();
         if (!device || closed || (!session && owner && owner.mode !== mode) || device[seen].includes(key)) return;
+        if (viewing(subscription, field, scope, value.threadId)) {
+          delays.delete(key);
+          await commit(endpoint, { ...device, [seen]: [...device[seen], key].slice(-recentLimit) }, true);
+          return;
+        }
         const retry = delays.get(key);
         if (retry?.after > Date.now()) return;
         const eventId = retry?.eventId ?? randomUUID();
@@ -469,6 +500,14 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
         if (closed || device?.subscription !== subscription || device.desktopScope !== scope ||
             (!session && owner && owner.mode !== 'desktop') || !shouldSend(device, reply)) return;
         if (session && device.recent.get(reply.threadId)?.turnId === reply.turnId) return;
+        if (viewing(subscription, 'desktopScope', scope, reply.threadId)) {
+          delayed.delete(reply.threadId);
+          const recent = new Map(device.recent);
+          remember(recent, { ...reply, unread: true });
+          trimRecent(recent, now);
+          await commit(endpoint, { ...device, recent }, true);
+          return;
+        }
         const retry = delayed.get(reply.threadId);
         const attempts = retry?.key === replyKey(reply) ? retry.attempts : 0;
         if (attempts && retry.after > now) return;

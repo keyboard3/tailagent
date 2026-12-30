@@ -5,7 +5,7 @@ import codex from './assets/codex.png'
 import hermes from './assets/hermes.svg'
 import deepseek from './assets/deepseek.png'
 
-const icons = { codex, hermes, deepseek }
+const icons = { codex, hermes, deepseek, dshphone: deepseek }
 defineProps<{ name: Platform | 'all' }>()
 </script>
 <template>

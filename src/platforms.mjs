@@ -13,7 +13,7 @@ import {createDeepSeekArchive,createDeepSeekHistory} from './deepseek-history.mj
 import {createProjectFolders} from './project-folders.mjs'
 import {updateAcpInfo,capabilities} from './platform-capabilities.mjs'
 
-const names=['hermes','deepseek']
+const names=['hermes','deepseek','dshphone']
 const fail=(message,statusCode=409)=>{throw Object.assign(new Error(message),{publicMessage:message,statusCode})}
 const key=(...values)=>createHash('sha256').update(JSON.stringify(values)).digest('base64url')
 const valid=value=>typeof value==='string'&&value.length>0&&value.length<=1024&&!/[\x00-\x1f]/.test(value)
@@ -44,12 +44,46 @@ function enrich(row,metadata){
   if(valid(metadata?.title))row.title=metadata.title.slice(0,120)
   if(Number.isFinite(metadata?.updatedAt))row.updatedAt=metadata.updatedAt
 }
+const cancelled=()=>({outcome:{outcome:'cancelled'}})
+function clearPermissions(s){
+  for(const item of [...(s.permissions??[])])item.finish(false)
+}
+function requestPermission(s,data){
+  if(!s?.run||!s.runId||s.cancelling||s.stop||!Array.isArray(data.options))return cancelled()
+  const choices=data.options.filter(o=>o?.kind==='allow_once'||(o?.kind==null&&o?.optionId==='allow-once'))
+  const optionId=choices[0]?.optionId
+  const tool=data.toolCall
+  if(choices.length!==1||!valid(optionId)||data.options.filter(o=>o?.optionId===optionId).length!==1||
+     typeof tool?.title!=='string'||!tool.title.trim()||tool.title.length>4096||!valid(tool.toolCallId))return cancelled()
+  const queue=s.permissions??=[]
+  if(queue.length>=16||queue.some(item=>item.toolId===tool.toolCallId))return cancelled()
+  const view={id:randomUUID(),title:tool.title}
+  return new Promise(resolve=>{
+    const item={view,toolId:tool.toolCallId,finish(allow){
+      const index=queue.indexOf(item)
+      if(index<0)return
+      clearTimeout(timer)
+      queue.splice(index,1)
+      s.revision++
+      resolve(allow?{outcome:{outcome:'selected',optionId}}:cancelled())
+    }}
+    const timer=setTimeout(()=>{
+      s.notice='工具审批已超时，本次未授权。'
+      item.finish(false)
+    },300000)
+    timer.unref()
+    s.notice=''
+    queue.push(item)
+    s.revision++
+  })
+}
 const snapshot=s=>({...summary(s),info:s.info,messages:s.messages,revision:s.revision,notice:s.notice,
+  ...(s.permissions?.length&&{permission:s.permissions[0].view}),
   ...(s.modelConfig&&{modelOptions:[...s.modelConfig.choices.values()],
     modelValue:s.modelConfig.choices.has(s.modelConfig.value)?s.modelConfig.value:undefined}),
   ...(s.effortConfig&&{effortOptions:[...s.effortConfig.choices.values()].map(({value,label})=>({value,label})),
     effortValue:s.effortConfig.choices.has(s.effortConfig.value)?s.effortConfig.value:undefined}),
-  phase:s.run?s.phase:'',tools:s.tools.size,activity:[...s.tools.values()].slice(-12),
+  phase:s.permissions?.length?'等待工具审批':s.run?s.phase:'',tools:s.tools.size,activity:[...s.tools.values()].slice(-12),
   partial:s.partial,stop:s.stop,runId:s.cancelling?undefined:s.runId})
 function append(s,role,text){
   if(typeof text!=='string'||!text)return
@@ -62,6 +96,11 @@ function append(s,role,text){
     s.length-=s.messages.shift().text.length;s.partial=true
   }
   if(s.length>800000){s.messages[0].text=s.messages[0].text.slice(-800000);s.length=800000;s.partial=true}
+}
+function acpTime(value){
+  if(typeof value!=='string'||!/^\d{4}-\d\d-\d\dT/.test(value))return
+  const ms=Date.parse(value)
+  if(Number.isFinite(ms))return Math.floor(ms/1000)
 }
 function update(s,u){
   if(!u||!s)return
@@ -91,6 +130,7 @@ function update(s,u){
       break
     case 'session_info_update':
       if(valid(u.title))s.title=u.title.slice(0,120)
+      s.updatedAt=acpTime(u.updatedAt)??s.updatedAt
       break
     default:return
   }
@@ -109,7 +149,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
   async function connect(name,entry,scope){
     const cwd=join(workspace,name)
     await mkdir(cwd,{recursive:true,mode:0o700})
-    const p={cwd,name,scope,channels:new Map(),rows:new Map(),sessions:new Map(),previews:new Map(),activity:new Map(),revision:0,epoch:randomUUID()}
+    const p={cwd:name==='dshphone'?'/root/workspace':cwd,name,scope,channels:new Map(),rows:new Map(),sessions:new Map(),previews:new Map(),activity:new Map(),revision:0,epoch:randomUUID()}
     if(name==='hermes'&&entry.desktop){
       const bridge=makeClient({...entry.desktop,cwd,
         onEvent(method,state){
@@ -151,6 +191,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         // No file or terminal capabilities and no implicit permission grants.
         if(method!=='session/request_permission')return
         const s=p.sessions.get(data?.sessionId)
+        if(name==='dshphone'&&!p.dead)return requestPermission(s,data)
         if(s){
           s.notice='本次工具请求未授权，请在原平台处理。'
           if(s.run&&!s.cancelling)s.phase='工具请求未授权'
@@ -158,7 +199,10 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         }
         return {outcome:{outcome:'cancelled'}}
       },
-      onExit(){p.dead=true}
+      onExit(){
+        p.dead=true
+        for(const s of p.sessions.values())clearPermissions(s)
+      }
     })
     p.client=client
     try{
@@ -187,7 +231,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
   function describe(p,raw){
     if(!valid(raw?.sessionId)||!valid(raw.cwd)||!isAbsolute(raw.cwd)||/^[\\/]{2}/.test(raw.cwd))return
     const id=key(p.name,raw.sessionId,raw.cwd)
-    return {id,sessionId:raw.sessionId,cwd:raw.cwd,title:valid(raw.title)?raw.title.slice(0,120):
+    return {id,sessionId:raw.sessionId,cwd:raw.cwd,updatedAt:acpTime(raw.updatedAt),title:valid(raw.title)?raw.title.slice(0,120):
       (basename(raw.cwd)||'会话')+' · '+id.slice(0,6)}
   }
   function visibleAnswer(state){
@@ -314,7 +358,14 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     }
     // ACP omits attached sessions. A detached disk preview is never a membership grant.
     for(const id of p.previews.keys())if(!rows.has(id))p.previews.delete(id)
-    for(const s of p.sessions.values())rows.set(s.id,s)
+    for(const s of p.sessions.values()){
+      const fresh=rows.get(s.id)
+      if(p.name==='dshphone'&&fresh?.updatedAt>(s.updatedAt??0)){
+        s.updatedAt=fresh.updatedAt
+        s.title=fresh.title
+      }
+      rows.set(s.id,s)
+    }
     p.rows=rows
     return listing(p)
   }
@@ -519,7 +570,11 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       s.replaying=false;s.separate=true;s.tools.clear()
       p.rows.set(s.id,s)
       return snapshot(s)
-    }catch(e){p.sessions.delete(s.sessionId);throw e}
+    }catch(e){
+      p.sessions.delete(s.sessionId)
+      if(p.name==='dshphone'&&e.sessionBusy)fail('这条会话正被其他连接占用。请在手机或其他客户端退出该会话后重试。')
+      throw e
+    }
   }
   function checkText(data){
     if(typeof data.text!=='string'||(!data.text.trim()&&!data.files?.length)||data.text.length>60000)fail('请输入消息或选择附件，正文最多 60000 个字符。',400)
@@ -535,7 +590,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     s.run=true;s.runId=randomUUID();s.stop='';s.notice='';s.phase='正在处理';s.tools.clear()
     s.cancelling=false;s.answer=undefined
     s.separate=true;append(s,'user',input.display);s.revision++
-    if(p.history)s.updatedAt=Math.floor(Date.now()/1000)
+    if(p.history||p.name==='dshphone')s.updatedAt=Math.floor(Date.now()/1000)
     if(s.created&&s.title==='新会话')s.title=input.display.trim().slice(0,55)
     void p.client.request('session/prompt',{sessionId:s.sessionId,prompt:[{type:'text',text:input.text},...(input.blocks??[])]})
       .then(result=>{
@@ -559,6 +614,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         for(const tool of s.tools.values()){
           if(tool.state==='running')tool.state='failed'
         }
+        clearPermissions(s)
         s.run=false;s.runId=undefined;s.revision++
       })
     return snapshot(s)
@@ -595,9 +651,9 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
   }
   async function request(path,data,principal,recheck,access={}){
     const result=await dispatch(path,data,principal,recheck,access)
-    if(result?.epoch&&Array.isArray(result.rows))result.capabilities=capabilities(result,access)
+    if(result?.epoch&&Array.isArray(result.rows))result.capabilities=capabilities(result,path.startsWith('/platforms/dshphone')?{}:access)
     if(result?.id&&Array.isArray(result.messages)){
-      if(data?.action!=='older'&&!result.channel)result.attachments=true
+      if(!path.startsWith('/platforms/dshphone')&&data?.action!=='older'&&!result.channel)result.attachments=true
       // Project only the browser copy. Replayed text and history signatures
       // must retain their original values for the next revision check.
       result.messages=result.messages.map(m=>m.role==='user'&&typeof m.text==='string'
@@ -609,9 +665,9 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     if(closed)fail('平台连接正在关闭。')
     let scope=key('platforms',home,principal)
     // Device overviews are cache-only. Only an attached workspace polls the live list.
-    const poll=data===undefined&&/^[/]platforms[/](hermes|deepseek)[/]activity$/.test(path)
+    const poll=data===undefined&&/^[/]platforms[/](hermes|deepseek|dshphone)[/]activity$/.test(path)
     if(poll)path=path.slice(0,-'/activity'.length)
-    const match=/^[/]platforms[/](hermes|deepseek)(?:[/]([A-Za-z0-9_-]{43})(?:[/](\d+))?)?$/.exec(path)
+    const match=/^[/]platforms[/](hermes|deepseek|dshphone)(?:[/]([A-Za-z0-9_-]{43})(?:[/](\d+))?)?$/.exec(path)
     // A connection started on loopback is still owned by the local browser
     // when Serve goes offline. Its original remote identity is never rebound.
     const existing=match&&instances.get(match[1])
@@ -632,6 +688,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     const automatic=action==='ensure'
     const connecting=automatic||action==='connect'
     const folder=['browse','create','add'].includes(action)
+    if(name==='dshphone'&&(folder||data?.projectKey!==undefined||data?.files!==undefined))fail('手机端仅支持手机工作目录和文本消息。',400)
     if((connecting||folder||action==='new')&&id)fail('无效的平台操作。',400)
     if(access.proxy&&(automatic||folder||data?.projectKey!==undefined))fail('请使用目标主机的直接入口。',403)
     const pauseKey=name+':'+scope
@@ -753,9 +810,19 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       const s=p.sessions.get(row.sessionId)
       if(!s||s.id!==id||s.replaying)fail('请重新打开会话。')
       if(!data)return String(s.revision)===version?{unchanged:true}:snapshot(s)
+      if(action==='permission'&&name==='dshphone'&&version===undefined){
+        if(access.proxy)fail('请在直连的主控端审批。',403)
+        const item=s.permissions?.[0]
+        if(!item||item.view.id!==data.requestId||!s.run||s.cancelling||s.stop||
+           s.runId!==data.runId||typeof data.allow!=='boolean')fail('审批请求已变化，请刷新会话。')
+        item.finish(data.allow)
+        s.notice=data.allow?'已选择仅允许本次。':'已拒绝本次工具请求。'
+        return snapshot(s)
+      }
       if((action==='model'||action==='effort')&&version===undefined)return await selectConfig(p,s,data)
       if(action==='send')return await send(p,s,data,recheck)
       if(action==='cancel'&&s.run&&!s.cancelling&&data.runId===s.runId){
+        clearPermissions(s)
         s.cancelling=true;s.phase='正在停止';s.revision++
         try{await p.client.cancelSession(s.sessionId)}
         catch(e){
