@@ -76,6 +76,11 @@ try{
   await page.waitForTimeout(300)
   const top=await position()
   await page.locator('.phone-reading').waitFor()
+  // A reveal/focus during the slide must not pan the header and composer together.
+  assert.equal(await page.locator('.phone-mobile-thread').evaluate(el=>{
+    el.scrollTop=100
+    return el.scrollTop
+  }),0)
   await go(1)
   await page.getByText('已自动更新网页',{exact:true}).waitFor()
   await draft.waitFor()
@@ -85,6 +90,11 @@ try{
   const restored=await position()
   assert.ok(Math.abs(restored-top)<6,'preserve reading anchor '+top+' vs '+restored)
   await page.locator('.phone-timeline').tap()
+  await page.waitForFunction(()=>{
+    const header=document.querySelector('.phone-top').getBoundingClientRect()
+    const footer=document.querySelector('.phone-composer-region').getBoundingClientRect()
+    return Math.abs(header.top)<1 && Math.abs(footer.bottom-innerHeight)<1
+  })
   assert.equal(loads,2)
   await page.getByLabel('附件文件').setInputFiles({name:'draft.txt',mimeType:'text/plain',buffer:Buffer.from('test')})
   await page.getByRole('button',{name:'移除 draft.txt'}).waitFor()

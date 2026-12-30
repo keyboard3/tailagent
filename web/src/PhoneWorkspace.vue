@@ -167,6 +167,8 @@ const threads = computed(() => [...pendingRows.value.values(), ...sourceThreads.
 const models = ref<Model[]>([])
 const modelsLoading = ref(true)
 const resumed=props.resume?.view==='codex'&&props.resume.scope===props.scope?props.resume:undefined
+// The browser may pan the page during unload, after the update captured its anchor.
+if (resumed?.id && typeof resumed.reading === 'string') store('reading', resumed.reading, resumed.id)
 const feed=inject(activityKey)
 const incoming=incomingRequest()
 let notice = takeNotice(props.scope)
@@ -994,7 +996,8 @@ beforeWebUpdate(()=>{
   if(creating.value?!newPage.value?.canReload():id&&restore('draft',id)!==draft.value)
     return '草稿尚未安全保存，已暂停更新'
   if(!saveReading())return '正在保留阅读位置，暂缓更新'
-  return {view:'codex',scope:props.scope,id:id||undefined,drawer:drawerOpen.value,creating:creating.value,immersive:immersive.value}
+  return {view:'codex',scope:props.scope,id:id||undefined,drawer:drawerOpen.value,creating:creating.value,immersive:immersive.value,
+    reading:id ? restore('reading',id) : undefined}
 })
 async function restoreReading(id: string) {
   followLatest.value = false

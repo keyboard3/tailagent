@@ -297,6 +297,8 @@
 @media (max-width: 700px) {
   .phone-mobile-thread {
     position: fixed; inset-inline: 0; top: var(--phone-top, 0px);
+    /* The sliding composer must never make the whole workspace scrollable. */
+    overflow: clip;
     grid-template-rows: minmax(0, 1fr);
   }
   .phone-mobile-thread .phone-main { grid-area: 1 / 1; grid-template-rows: minmax(0, 1fr); }

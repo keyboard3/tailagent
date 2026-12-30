@@ -51,6 +51,7 @@ const key = 'tailagent:pending-ui-update'
 export type WorkspaceResume = {
   view:'codex'|'hermes'|'deepseek'|'read'|'desktop'
   scope:string; id?:string; drawer?:boolean; offset?:number; creating?:boolean; immersive?:boolean
+  reading?:string
 }
 type Prepare = () => WorkspaceResume | string
 const updateGuard:InjectionKey<(guard:Prepare)=>()=>void> = Symbol('workspace-update')

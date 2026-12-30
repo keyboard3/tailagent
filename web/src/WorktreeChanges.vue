@@ -11,6 +11,11 @@ const props = defineProps<{
   revision: string
 }>()
 const panel = ref<HTMLElement>()
+const trigger = ref<HTMLButtonElement>()
+function positionPanel() {
+  const header = trigger.value?.closest('header')
+  if (panel.value && header) panel.value.style.top = header.getBoundingClientRect().bottom + 'px'
+}
 const dialog = ref<HTMLDialogElement>()
 const count = ref<number>()
 const files = ref<Change[]>([])
@@ -212,13 +217,13 @@ const lines = computed(() => {
 </script>
 
 <template>
-  <button type="button" class="tree-trigger" popovertarget="thread-worktree" @click="toggleTree"
+  <button ref="trigger" type="button" class="tree-trigger" popovertarget="thread-worktree" @click="toggleTree"
     :aria-expanded="docked && selected ? showFiles : undefined"
     :aria-label="'工作树 ' + tree.name + '，分支 ' + tree.branch" :aria-description="count == null ? undefined : count + ' 个变更文件'">
     <GitBranch :size="15"/><span>{{ tree.name }} · {{ tree.branch }}</span>
     <b v-if="count" class="change-count">{{ count }}</b>
   </button>
-  <div id="thread-worktree" ref="panel" popover="auto" @toggle="panel?.matches(':popover-open') && refresh()">
+  <div id="thread-worktree" ref="panel" popover="auto" @beforetoggle="positionPanel" @toggle="panel?.matches(':popover-open') && refresh()">
     <div class="tree-info">
       <div><small>工作树</small>{{ tree.name }}</div>
       <div><small>分支</small>{{ tree.branch }}</div>
