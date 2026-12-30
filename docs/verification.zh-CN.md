@@ -60,14 +60,6 @@ R6 的[双端回传测试](../test/collaboration-roundtrip.test.mjs)在两个本
 
 同一段模拟会话，同样的字号与起点。在 Windows Web 主控模式下，用 Edge 模拟 **390 × 820 CSS 像素**的触屏视口，阅读区从 640 增至 820 像素，**一屏多出 180 像素，约 28% 的阅读空间**。占比按可用阅读高度除以应用可视高度计算。系统栏、浏览器外框和软键盘不计入，段落留白计入阅读区。不同设备和页面状态下结果会变化。
 
-<p align="center">
-  <img src="assets/threads.png" width="30%" alt="置顶与项目列表">
-  <img src="assets/conversation.png" width="30%" alt="会话阅读界面">
-  <img src="assets/demo.gif" width="30%" alt="打开会话，填写草稿，切换侧栏">
-</p>
-
-截图与动图均使用模拟会话，可能显示更名前的 MobiDesk Relay 标识。
-
 ## 维护迭代计划
 
 迭代开始、受阻或通过验收时，在同一次变更中更新本页中英文版 的日期、状态和下一步。受阻时写明原因，通过验收后附测试记录或版本链接。迭代编号表示交付顺序，发布日期另行确定。

@@ -10,11 +10,9 @@
 
 ## Windows 管理器与系统更新
 
-已有受管安装请先核对[更新来源迁移](docs/updates.md#已有安装的更新来源)。旧管理器使用固定地址，更新网页或修改 Git 的 `origin` 都无法切换更新来源。
+手机端从 10443 侧栏进入 **切换平台 → 系统更新**。请先阅读[启用管理器和版本回退](docs/updates.md)。启用管理器后，可以在手机上检查 GitHub main、确认版本、等待空闲更新或重启，也可取消等待。刷新网页不会将手动启动的进程交给管理器。
 
-手机端从 10443 侧栏进入 **切换平台 → 系统更新**。请先阅读[首次迁移和版本回退](docs/updates.md)。启用管理器后，可以在手机上检查 GitHub main、确认版本、等待空闲更新或重启，也可取消等待。旧进程无法通过刷新网页变成受管进程。
-
-如需登录时自动启动，在已完成构建和版本标记的安装目录运行 `./scripts/install-windows-manager.ps1 -Tailscale`。省略 `-Tailscale` 仅在本机运行。新任务名为 `TailAgent - <SID>`，重启工具也能识别旧任务。计划任务以当前交互用户的普通权限在下次登录时运行。注册后沿用这一个任务，避免同时使用原来的手动或自启动入口。
+如需登录时自动启动，在已完成构建和版本标记的安装目录运行 `./scripts/install-windows-manager.ps1 -Tailscale`。省略 `-Tailscale` 仅在本机运行。任务名为 `TailAgent - <SID>`。计划任务以当前交互用户的普通权限在下次登录时运行。注册后沿用这一个任务，避免同时使用原来的手动或自启动入口。
 
 已注册登录任务的安装，在安装根目录用 PowerShell 操作。网页打不开时先用第一条检查或恢复。需要重启时单独用第二条。
 
@@ -42,7 +40,7 @@ node scripts/supervisor.mjs stop
 
 Use `status` to check completion. Restart and stop wait for active work, handoffs and writes to finish. Use `cancel` while the request is waiting. Planned restarts close the managed child before starting a new one. A restart clears device grants. Relay checks the shared connection and account after restart. Recheck the connection and conversation history before submitting anything again. Crash recovery has a bounded retry count and does not replay messages. The supervisor itself does not register a Windows task.
 
-For a one-time migration, add `--standby` to the start command while a legacy TailAgent still holds port 4327. The supervisor waits for that instance to exit on its own. Finishing a chat alone does not free the port. In standby, `stop` only stops the waiting supervisor.
+To switch from manual startup to managed updates, add `--standby` to the start command while a standalone TailAgent still holds port 4327. The supervisor waits for that instance to exit on its own. Finishing a chat alone does not free the port. In standby, `stop` only stops the waiting supervisor.
 
 ## 旧版电脑主控模式（自 0.2.0-rc.2 起）
 

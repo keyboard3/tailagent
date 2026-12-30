@@ -58,14 +58,6 @@ These screenshots and the animation document an earlier layout. See the [README]
 
 Same sample conversation, text size and starting point. In Edge touch emulation with a **390 × 820 CSS pixel** viewport and Web control on Windows, the reading area grew from 640 to 820 pixels. That’s **180 extra pixels, or about 28% more vertical room**. The percentages measure available conversation height divided by the visible app height. They include whitespace and exclude system bars, browser chrome and the soft keyboard. Results vary by device and screen state.
 
-<p align="center">
-  <img src="assets/threads.png" width="30%" alt="Project and pinned conversation list">
-  <img src="assets/conversation.png" width="30%" alt="Markdown answer on a phone">
-  <img src="assets/demo.gif" width="30%" alt="Opening a thread, drafting a reply and returning to the sidebar">
-</p>
-
-The screenshots and animation use fictional conversations and may show the earlier MobiDesk Relay name.
-
 ## Maintaining the roadmap
 
 When an iteration starts, gets blocked or passes verification, update the date, status and next step in both versions of this document in the same change. Record blockers and link to test results or a release when verified. Iteration numbers give the delivery order. Release dates are still open.

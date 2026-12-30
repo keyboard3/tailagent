@@ -1,41 +1,20 @@
 # TailAgent 系统更新
 
-管理器独立于 TailAgent 工作进程。它在本机提供版本检查、更新排队、取消、重启和回退，不监听新的 Web 端口。网页上的旧版「发现新版本」提示只刷新前端。系统更新会在本机运行 GitHub 仓库 `https://github.com/keyboard3/tailagent.git` 的 main 分支代码及构建、测试流程，仅在信任该仓库、提交者和私网设备时启用。构建使用独立目录，不提供操作系统级代码沙箱。
+管理器独立于 TailAgent 工作进程。它在本机提供版本检查、更新排队、取消、重启和回退，不监听新的 Web 端口。网页上的「发现新版本」提示只刷新前端。系统更新会在本机运行 GitHub 仓库 `https://github.com/keyboard3/tailagent.git` 的 main 分支代码及构建、测试流程，仅在信任该仓库、提交者和私网设备时启用。构建使用独立目录，不提供操作系统级代码沙箱。
 
-## 名称迁移
+## 安装目录与更新来源
 
-新安装建议使用 Windows 的 `%USERPROFILE%\TailAgent` 或 macOS 的 `~/TailAgent`。新管理器也能读取旧的 `.mobidesk-revision` 和 `.mobidesk-releases/`，旧版工作进程仍需保留原目录结构。新版优先读取 `TAILAGENT_PROJECT_ROOTS`、`TAILAGENT_GIT_PROXY`，未设置时沿用旧环境变量。浏览器首次启动会迁移旧版草稿和偏好。
-
-包名更新会改变锁文件。旧管理器会要求手动升级，请在空闲时备份安装目录和登录任务，在独立目录构建并验证新版，再停止旧管理器、迁移数据、切换登录任务并核验共享连接。不要让两个管理器同时使用同一份数据。仅更改更新来源时按下节操作。
-
-## 已有安装的更新来源
-
-保留原安装目录、登录任务或 LaunchAgent 及其数据路径。管理器从安装根的 `src/release-source.mjs` 读取固定仓库地址。若 `const remote` 已指向 `https://github.com/keyboard3/tailagent.git`，无需迁移。旧地址 `https://github.com/keyboard3/mobidesk-relay.git` 依赖 GitHub 改名跳转，旧管理器设置了 `http.followRedirects=false`。修改 Git 的 `origin`、更新网页或切换工作进程版本都无法替换安装根的管理器。
-
-### Windows 已注册登录任务的安装
-
-1. 备份完整安装目录。确认所有任务、交接和待核对消息已结束，保存草稿并交还电脑。10444 独立平台服务有活动任务时请等任务结束再迁移。
-2. 在单独的新版可信代码目录中，用原 Windows 用户打开 PowerShell，指定现有安装根。
-
-   ```powershell
-   .\scripts\migrate-tailagent-source.ps1 -InstallRoot '现有安装根路径'
-   ```
-
-3. 迁移后沿用原登录任务。控制状态与设备授权会重置。请核对网页、会话和授权，再从 10443 的「系统更新」检查 main。遇到失败时先在原安装根运行 `.\scripts\restart-windows-manager.ps1 -EnsureRunning` 核对状态，避免重复迁移或强制结束进程。
-
-### macOS 或手动启动的管理器
-
-任务结束并交还电脑后，先卸载自动重启的 LaunchAgent，或在手动启动的管理器所在目录运行 `node scripts/supervisor.mjs stop`。确认管理器已退出，在安装目录外备份 `src/release-source.mjs`。只将上述旧地址替换成新地址，保留 TLS 校验和禁止跳转的设置。按原方式重启并检查更新。若启动失败，恢复备份后按原方式重启。
+建议将 TailAgent 安装在 Windows 的 `%USERPROFILE%\TailAgent` 或 macOS 的 `~/TailAgent`。管理器从安装根目录的 `src/release-source.mjs` 读取固定仓库地址。修改 Git 的 `origin` 不会改变管理器的更新来源。请勿让两个管理器同时使用同一份数据。
 
 完整更换根目录代码前，请核对 `.local/supervisor/release.json` 中的 `version` 和 `previous`。版本号与 `.tailagent-revision` 一致时使用安装根，否则使用 `.tailagent-releases/<提交号>`。保留完整备份，确保当前版本与回退版本的目录都可用。
 
-## Windows 旧实例等待空闲后迁移
+## Windows 从手动启动切换到管理器
 
-仅适用于独立控制台中的旧版 Windows TailAgent 与它自己的 Tailscale Serve。先备份和部署新文件，检查登录任务的目录和参数，启动管理器并确认它处于 `standby`。在单独的 PowerShell 进程中运行 `powershell.exe -NoProfile -File scripts/migrate-windows-manager.ps1 -LegacyPid <旧实例 PID> -ServePid <该实例的 Serve PID>` 只做检查。核实后加上 `-WhenIdle` 才会启动一次迁移。
+仅适用于独立控制台中的Windows TailAgent 与它自己的 Tailscale Serve。先备份和部署新文件，检查登录任务的目录和参数，启动管理器并确认它处于 `standby`。在单独的 PowerShell 进程中运行 `powershell.exe -NoProfile -File scripts/migrate-windows-manager.ps1 -LegacyPid <旧实例 PID> -ServePid <该实例的 Serve PID>` 只做检查。核实后加上 `-WhenIdle` 才会启动一次迁移。
 
-工具最多等待 30 分钟，要求连续 5 次观察到空闲。通过原服务交还电脑后，只在确认控制台成员仅为旧 TailAgent、其 Serve 和迁移程序时发送一次 Ctrl+C。控制权、版本或进程变化会取消迁移。管理器等端口释放后启动新版。检查 `.local/supervisor/migration.log` 中的 `verified` 和版本号。检查失败时请先核对服务状态，避免重复操作。迁移不会注销系统，也不会强制终止旧 TailAgent。
+工具最多等待 30 分钟，要求连续 5 次观察到空闲。通过原服务交还电脑后，只在确认控制台成员仅为手动启动的 TailAgent、其 Serve 和迁移程序时发送一次 Ctrl+C。控制权、版本或进程变化会取消迁移。管理器等端口释放后启动新版。检查 `.local/supervisor/migration.log` 中的 `verified` 和版本号。检查失败时请先核对服务状态，避免重复操作。迁移不会注销系统，也不会强制终止手动启动的 TailAgent。
 
-## 手动迁移
+## 手动启用管理器
 
 1. 备份完整安装目录，特别是私有的 `.local`。在干净、固定的安装副本内安装锁定依赖、完成构建并核对版本。不要在托管期间对该目录执行 git pull、重新构建或覆盖文件。Windows 双入口安装需保留 10443 入口的 data-companion 标记。
 2. 首次构建后把对应的 40 位提交号写到安装根目录的 `.tailagent-revision`，UTF-8 无 BOM 或 ASCII。Windows 的干净 Git 副本可用 `git rev-parse HEAD | Set-Content .tailagent-revision -Encoding ascii`，Mac 用 `git rev-parse HEAD > .tailagent-revision`。版本未登记时，管理器仍可重启，禁止切换未知版本。

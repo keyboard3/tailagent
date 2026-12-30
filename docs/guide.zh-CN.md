@@ -119,10 +119,6 @@ Windows 和 Mac 的桌面应用与 Relay 使用同一 App Server。Windows 沿�
 
 ## 系统更新与回退
 
-**从 MobiDesk Relay 升级**时，请备份整个安装目录，尤其是 `.local/` 和 `.local/submissions/`。保留原来的计划任务名、LaunchAgent 标识、环境变量、`.mobidesk-revision` 和 `.mobidesk-releases/`。
-
-旧版管理器禁止跟随 GitHub 重定向。请按[迁移指南](updates.md)升级安装根目录的管理器，核对 `src/release-source.mjs` 中的固定仓库地址。仅修改 Git 的 `origin`、更新网页或工作进程，管理器仍会访问旧仓库。已注册 Windows 登录任务时，按指南从独立的新版可信副本运行 `scripts/migrate-tailagent-source.ps1`。macOS 或手动启动的管理器按指南在原目录更新地址。
-
 按[更新指南](updates.md)登记版本并启用独立管理器后，在目标电脑的直连页面打开「切换平台 → 系统更新」。管理器会在本机运行 GitHub 上 `keyboard3/tailagent` 的 `main` 分支代码。请确认信任仓库和提交者后再启用。依赖变化时需手动升级。完整重启会清空设备授权。发送前请核对共享连接和账号。回退仅切换软件版本。
 
 已注册 Windows 登录任务时，在安装根目录运行 `.\scripts\restart-windows-manager.ps1 -EnsureRunning` 检查或恢复服务。日常重启用 `.\scripts\restart-windows-manager.ps1`。若显示 `PENDING`，先核对状态，避免重复重启。详见 [Windows 管理器说明](../WINDOWS.md#windows-管理器与系统更新)。

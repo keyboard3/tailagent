@@ -139,10 +139,6 @@ The desktop app runs queued tasks. A queue receipt confirms that the desktop rec
 
 ## Updates and rollback
 
-**Upgrading from MobiDesk Relay?** Back up the full installation, especially `.local/` and `.local/submissions/`. Keep the existing task names, LaunchAgent identifiers, environment variables, `.mobidesk-revision` and `.mobidesk-releases/`.
-
-Older managers block GitHub redirects. Follow the [migration guide](updates.md) to update the manager in the installation root, including its fixed repository URL in `src/release-source.mjs`. Changing Git's `origin` or updating the web app or worker alone leaves the old manager pointing at the old repository. For a registered Windows login task, the guide uses `scripts/migrate-tailagent-source.ps1` from a separate trusted copy. For macOS or a manually started manager, follow the instructions for updating the source URL in place.
-
 For managed updates, record the installed revision and enable the optional manager as described in [updates and rollback](updates.md). On the host's direct page, open **切换平台 → 系统更新**. The manager runs code from `keyboard3/tailagent` on GitHub's `main` branch locally. Enable it only if you trust the repository and its contributors. Dependency changes require manual upgrades. A full restart clears device grants. On Windows, TailAgent attempts to restore Web control after verifying the host, account and Desktop state. Check control before sending. Rollback restores software only.
 
 For a registered Windows login task, run `.\scripts\restart-windows-manager.ps1 -EnsureRunning` from the installation root to check or recover the service. Use `.\scripts\restart-windows-manager.ps1` for a planned restart. If the result is `PENDING`, check status before retrying. See [Windows supervisor instructions](../WINDOWS.md#windows-管理器与系统更新).

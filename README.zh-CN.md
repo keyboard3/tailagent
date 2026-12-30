@@ -26,7 +26,7 @@ TailAgent 在你的 Windows 电脑或 Mac 上运行。通过 Tailscale 私网，
 > [!WARNING]
 > **应用没有登录。** 能访问服务的人，包括其他本机用户，可能读取会话、查看图片、上传文件、修改置顶并向助手发送指令。请只在可信的个人电脑上使用。远程访问前先将 Tailscale 权限限制在自己的设备上，切勿开放到公网或共享局域网，也不要启用 Funnel。
 
-从 MobiDesk Relay 升级时，请保留原安装目录，先看[迁移指南](docs/updates.md)。首次安装请在运行助手的电脑上执行以下命令。
+首次安装请在运行助手的电脑上执行以下命令。
 
 ```sh
 git clone https://github.com/keyboard3/tailagent.git

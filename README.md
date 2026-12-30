@@ -26,7 +26,7 @@ Run TailAgent on your Windows PC or Mac. Connect over your private Tailscale net
 > [!WARNING]
 > **There is no app login.** Anyone who can reach the service, including other local users, may be able to read conversations and images, upload files, change pins and send instructions to your assistants. Use a trusted personal computer. Restrict Tailscale access to your own devices before enabling remote access. Keep the service off the public internet and shared LANs. Never enable Funnel.
 
-Upgrading from MobiDesk Relay? Keep the original installation directory and follow the [migration guide](docs/updates.md). For a new installation, run these commands on the computer that runs your assistant.
+For a new installation, run these commands on the computer that runs your assistant.
 
 ```sh
 git clone https://github.com/keyboard3/tailagent.git
