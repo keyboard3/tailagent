@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { ArrowUp, Box, LoaderCircle, Square } from 'lucide-vue-next'
+import ContextUsage from './ContextUsage.vue'
 
 defineProps<{
+  info?: { contextUsed?: number; contextSize?: number }
   model: string; running: boolean; canStop: boolean; stopping: boolean
   stopDisabled: boolean; pendingStop: boolean; sending: boolean; sendDisabled: boolean
 }>()
@@ -12,6 +14,7 @@ defineEmits<{ stop: [] }>()
   <div class="platform-tools">
     <slot />
     <span class="model-summary"><Box :size="15" aria-hidden="true" /><span :title="model">{{ model }}</span></span>
+    <ContextUsage :used="info?.contextUsed" :size="info?.contextSize" />
     <button v-if="running && canStop" class="phone-stop phone-icon" type="button" :disabled="stopDisabled"
       :aria-label="pendingStop ? '正在停止' : '停止当前轮次'" @click="$emit('stop')">
       <LoaderCircle v-if="pendingStop" class="spinning" :size="16" /><Square v-else :size="15" />

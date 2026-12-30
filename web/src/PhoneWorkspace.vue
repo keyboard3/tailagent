@@ -25,6 +25,7 @@ import PhoneNew from './PhoneNew.vue'
 import OwnerAttachments from './OwnerAttachments.vue'
 import { useOwnerAttachments } from './useOwnerAttachments'
 import PhoneAccount from './PhoneAccount.vue'
+import ContextUsage from './ContextUsage.vue'
 import PhonePicker from './PhonePicker.vue'
 import QuickSwitch from './QuickSwitch.vue'
 import ChangePreview from './ChangePreview.vue'
@@ -90,6 +91,7 @@ const macVerificationTemplate = [
 ].join('\n')
 
 type Detail = {
+  contextUsage?: { used: number; size: number }
   worktree?: { name: string; branch: string }
   reviewSupported?: boolean
   review?: Review
@@ -2200,7 +2202,7 @@ onBeforeUnmount(() => {
                       </button>
                     </template>
                   </PhonePicker>
-
+                  <ContextUsage :key="selectedId" :used="detail?.contextUsage?.used" :size="detail?.contextUsage?.size" />
                 </div>
                 <button v-if="activeId && !desktop" class="phone-stop phone-icon" type="button" aria-label="停止当前轮次"
                   title="停止当前轮次" :disabled="!writeAllowed" @click="perform('interrupt', { turnId: activeId })">

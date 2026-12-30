@@ -99,7 +99,7 @@ function focusOption(button: HTMLButtonElement | undefined) {
 async function open(kind: Kind, event: MouseEvent) {
   if (!panel.value || active.value) return
   if (kind === 'permissions') {
-    if (!props.permissions?.allowed) return
+    if (!props.permissions) return
     emit('openingPermissions')
     draft.value = {access:props.permissions.access ?? '', approval:props.permissions.approval ?? ''}
     confirmed.value = false
@@ -189,9 +189,9 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
     <span>{{ settingsRows && !effort ? '默认' : effortText }}</span><ChevronDown :size="13" aria-hidden="true" />
   </button>
   <button v-if="permissions" type="button" class="picker-trigger access-choice" :class="{elevated:permissions.full}"
-    :disabled="!permissions.allowed" :title="permissions.allowed ? permissions.hint : '当前会话暂不可更改权限'"
+    :title="permissions.label + ' · ' + permissions.hint"
     aria-haspopup="dialog" :aria-expanded="active === 'permissions'" @click="open('permissions', $event)">
-    <span>{{ permissions.label }}</span><ChevronDown :size="13" aria-hidden="true" />
+    <ShieldCheck :size="16" aria-hidden="true" /><span class="sr-only">{{ permissions.label }}</span>
   </button>
   <template v-if="sharedSettings">
     <button class="picker-trigger" type="button" :disabled="disabled" aria-haspopup="dialog"
@@ -220,6 +220,7 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
       <slot v-if="active === 'model'" name="model-action" :close="close" />
       <template v-if="active === 'permissions' && permissions">
         <div ref="list" class="picker-options permission-list" @keydown="navigate">
+          <p>当前权限：{{ permissions.label }}</p>
           <p v-if="permissions.queued">下轮发送时生效，本轮追加沿用当前设置。</p>
           <section v-for="group in groups" :key="group.key" class="permission-group" role="group" :aria-label="group.label">
             <h3>{{ group.label }}</h3>
@@ -228,7 +229,7 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
               <span>{{ permissions[group.key] ? '自定义' : '未同步' }}（当前）</span>
             </button>
             <button v-for="option in group.options" :key="option.value" type="button" class="picker-option"
-              :aria-pressed="draft[group.key] === option.value"
+              :disabled="!permissions.allowed" :aria-pressed="draft[group.key] === option.value"
               @click="draft[group.key] = option.value; if (group.key === 'access') confirmed = false">
               <span>{{ option.label }}</span><Check v-if="draft[group.key] === option.value" :size="19" aria-hidden="true" />
             </button>
@@ -239,7 +240,8 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
         </div>
         <div class="permission-actions">
           <p v-if="permissions.stale" role="alert">会话设置已变化，请重新打开设置。</p>
-          <button type="button" :disabled="!canApply" @click="applyPermissions">{{ permissions.queued ? '预选下轮设置' : '确认修改' }}</button>
+          <button v-if="permissions.allowed" type="button" :disabled="!canApply" @click="applyPermissions">{{ permissions.queued ? '预选下轮设置' : '确认修改' }}</button>
+          <p v-else>当前会话暂不可更改权限。</p>
         </div>
       </template>
       <div v-else ref="list" class="picker-options" role="group" :aria-label="title" @keydown="navigate">
@@ -273,12 +275,13 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
 .picker-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .picker-trigger svg { flex: none; color: var(--muted); }
 .picker-trigger:disabled { color: var(--muted); }
-.access-choice { flex: none; }
+.access-choice { flex: none; width: 32px; justify-content: center; }
+.access-choice .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .access-choice.elevated, .access-choice.elevated svg, .permission-warning { color: light-dark(#984600, #ffb37e); }
 .permission-list { grid-auto-rows: max-content; }
 .permission-group { display: grid; gap: 4px; }
 .permission-group h3, .permission-list p, .permission-actions p {
-  margin: 8px 12px 4px; font-size: 13px; line-height: 1.5; color: var(--muted); font-weight: 500;
+  margin: 8px 12px 4px; font-size: 12px; line-height: 1.5; color: var(--muted); font-weight: 500;
 }
 .permission-warning { display: flex; gap: 9px; align-items: flex-start; padding: 8px 12px; font-size: 14px; line-height: 1.5; }
 .permission-warning input { flex: none; margin: 2px 0; width: 18px; height: 18px; accent-color: var(--ink); }
@@ -323,7 +326,7 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
   padding-inline: 7px 0;
   border-block-end: 1px solid var(--line);
 }
-.picker-header h2 { margin: 0; font-size: 17px; font-weight: 650; }
+.picker-header h2 { margin: 0; font-size: 15px; font-weight: 600; }
 .picker-close {
   display: grid;
   place-items: center;
@@ -348,6 +351,8 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
   justify-content: space-between;
   gap: 12px;
   min-block-size: 48px;
+  font-size: 13px;
+  font-weight: 400;
   padding: 8px 12px;
   border: 1px solid transparent;
   border-radius: 12px;
@@ -361,7 +366,7 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
 .picker-option[aria-pressed="true"] {
   border-color: var(--line);
   background: var(--control-active);
-  font-weight: 650;
+  font-weight: 400;
 }
 .picker-option:disabled { color: var(--muted); }
 .session-settings .picker-trigger {

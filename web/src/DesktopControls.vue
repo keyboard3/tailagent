@@ -229,7 +229,7 @@ label, .efforts span { font-weight: 600; font-size: 14px; }
 .select-wrap { margin: 9px 0 18px; display: block; position: relative; }
 .select-wrap svg { pointer-events: none; position: absolute; top: 50%; right: 14px; transform: translateY(-50%); color: var(--green); }
 .select-wrap select:disabled + svg { color: var(--muted); }
-select { display: block; appearance: none; border: 1px solid var(--line); padding: 0 42px 0 13px; font-size: 16px; text-overflow: ellipsis; }
+select { display: block; appearance: none; border: 1px solid var(--line); padding: 0 42px 0 13px; font-size: 13px; font-weight: 400; text-overflow: ellipsis; }
 .apply.cancel { background: var(--control); color: var(--ink); }
 @media (forced-colors: active) { select { appearance: auto; } .select-wrap svg { display: none; } }
 .efforts { display: flex; gap: 7px; flex-wrap: wrap; }

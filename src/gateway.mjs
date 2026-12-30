@@ -1,7 +1,7 @@
 import { worktreeChanges } from './worktree-changes.mjs';
 import { worktreeInfo } from './worktree.mjs';
 import { readWindowsIndex } from './windows-index.mjs';
-import { readWindowsHeader } from './windows-rollout.mjs';
+import { readWindowsHeader, readContextUsage } from './windows-rollout.mjs';
 import { hashProjectKey, sharedTitle, temporaryDirectory } from './shared-display.mjs';
 import { sharedSteps } from './shared-steps.mjs';
 import { desktopActivity } from './owner-activity.mjs';
@@ -1198,6 +1198,12 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       turns.unshift(view);
     }
     const page = { turns, nextCursor, writable: !reason, reason, settings };
+    if (!cursor && !historyOnly && scope === 'current') {
+      const measured = sharedEvents.usage.get(id, data[0]?.id);
+      const usage = measured === undefined && thread?.path
+        ? await readContextUsage({ home: dirname(dirname(rolloutRoot)), path: thread.path, id }) : measured;
+      if (usage) page.contextUsage = usage;
+    }
     if (currentOnly && !cursor && includeUnread) {
       // This request already checked ownership. Never reuse that check across requests.
       pageCache?.entries.delete(id);

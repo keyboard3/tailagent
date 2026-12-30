@@ -41,6 +41,17 @@ async function fixture(t,{cold=false,lock,change,queue=false,malformed=false}={}
   return {send,calls,probes:()=>probes,checks:()=>checks,prior,marker:join(dir,'pending-'+id),s,id,head,client}
 }
 
+test('detail exposes only the context measurement for this thread and head turn',async t=>{
+  const {s,id,head}=await fixture(t)
+  const notification={threadId:id,turnId:head,tokenUsage:{last:{totalTokens:85},total:{totalTokens:777},modelContextWindow:200}}
+  s.event('thread/tokenUsage/updated',{...notification,threadId:randomUUID()})
+  assert.equal((await s.detail(id,false)).contextUsage,undefined)
+  s.event('thread/tokenUsage/updated',notification)
+  assert.deepEqual((await s.detail(id,false)).contextUsage,{used:85,size:200})
+  s.event('thread/compacted',{threadId:id,turnId:head})
+  assert.equal((await s.detail(id,false)).contextUsage,undefined)
+})
+
 test('transcript reads older turns once, in order, without writing or returning progress',async t=>{
   const {s,id,client}=await fixture(t)
   const turn=text=>({id:text,status:'completed',items:[{type:'agentMessage',id:text,phase:'final_answer',text}]})

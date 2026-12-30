@@ -59,6 +59,7 @@ try {
       if(target==='/threads/'+other||target==='/threads/'+old)return route.fulfill({json:{activeId:null,requests:[],settings,
         turns:[{id:randomUUID(),status:'completed',items:[{id:'back',kind:'answer',text:'[回到任务](https://chatgpt.com/c/'+id+')'}]}]}})
       const json = target===thread ? {
+        contextUsage:{used:running?64000:32000,size:128000},
         activeId:running?turnId:null,requests:[],settings:running&&!windows?{...settings,version:undefined}:settings,
         turns:[{id:turnId,status:running?'inProgress':'completed',finalId:'answer',
           items:[{id:'question',kind:'user',text:'当前任务'},{id:'links',kind:'answer',
@@ -77,12 +78,16 @@ try {
   await page.locator('[data-thread-id="'+id+'"] .phone-thread').first().click()
   const draft = page.getByLabel('会话草稿',{exact:true})
   await draft.fill('下一轮草稿')
+  const usage = page.locator('.context-usage')
+  await usage.getByRole('button',{name:/上下文已用 50%/}).tap()
+  await usage.getByText('64,000 / 128,000 tokens').waitFor()
   await page.getByRole('link',{name:'网页会话'}).click()
   await page.getByText(/没有找到这段会话/).waitFor()
   await page.getByText('留在当前会话').click()
   assert.equal(await page.getByRole('link',{name:'无效'}).count(),0)
   assert.equal(await page.getByRole('link',{name:'codex://threads/'+id}).getAttribute('href'),'#reply='+id)
   await page.getByRole('link',{name:'扩展消息安全治理新会话'}).click()
+  await usage.waitFor({state:'detached'})
   await page.getByRole('link',{name:'回到任务'}).click()
   const pins = page.locator('[data-group="已置顶"] [data-thread-id]')
   assert.deepEqual(await pins.evaluateAll(rows=>rows.map(row=>row.dataset.threadId)),[other,id])
@@ -122,6 +127,7 @@ try {
   assert.deepEqual(writes,[])
   running = false
   await page.getByText('本轮结束',{exact:true}).waitFor()
+  await usage.getByRole('button',{name:/上下文已用 25%/}).waitFor()
   assert.deepEqual(writes,[])
   const send = page.locator('.phone-send')
   await send.click()

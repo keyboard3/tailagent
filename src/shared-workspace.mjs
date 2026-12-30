@@ -87,6 +87,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       ? page.unreadReply : undefined;
     return {
       turns, nextCursor, requests,
+      ...(page.contextUsage && { contextUsage: page.contextUsage }),
       ...(unreadReply && { unreadReply }),
       ...(page.worktree ? { worktree: page.worktree } : {}),
       activeId: state?.active ? state.turnId : approvals?.turnId ?? null,

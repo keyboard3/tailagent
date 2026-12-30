@@ -2,7 +2,7 @@ import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import { createSharedEvents } from '../src/shared-events.mjs';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, rmdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -24,6 +24,7 @@ async function fixture(t, platform) {
     shared,
     list: async () => ({ unreadIds: new Set([id]), threads: [{ id }, { id: randomUUID(), sharedPin: true }] }),
     history: async () => ({
+      contextUsage: { used: 1234, size: 32000 },
       turns: [{ id: turnId, items: [{ images: [{ url: '/api/threads/' + id + '/images/key' }] }] }],
       shared: { turnId, version: 'settings', active: false }
     })
@@ -101,6 +102,7 @@ test('shared reads check account and connection on both sides of a snapshot', as
   const { gateway, shared, account, call, id } = await fixture(t);
   const page = await call('/threads/' + id);
   assert.equal(page.settings.version, 'settings');
+  assert.deepEqual(page.contextUsage, { used: 1234, size: 32000 });
   const image = page.turns[0].items[0].images[0].url.slice('/api/shared/workspace'.length);
   gateway.image = async () => { account.userId = 'changed'; return { bytes: Buffer.from('a') }; };
   await assert.rejects(call(image), { statusCode: 409 });
@@ -292,11 +294,22 @@ test('shared first page dispatches independent reads before the main list resolv
 });
 
 test('shared detail overlaps metadata with the write guard and stays blocked on denial', async t => {
-  const { id, turnId } = await fixture(t);
+  const { id, turnId, records } = await fixture(t);
   const guard = Promise.withResolvers();
-  const thread = { id, ephemeral: false, source: 'vscode', status: { type: 'idle' }, canAcceptDirectInput: true };
+  const rolloutRoot = join(await realpath(records), '.codex', 'sessions');
+  const day = join(rolloutRoot, '2026', '12', '21');
+  await mkdir(day, { recursive: true });
+  const path = join(day, 'rollout-2026-12-21T10-20-30-' + id + '.jsonl');
+  await writeFile(path, [
+    { type: 'session_meta', payload: { id } },
+    { type: 'event_msg', payload: { type: 'token_count', info: {
+      last_token_usage: { total_tokens: 42 }, model_context_window: 1000
+    } } }
+  ].map(row => JSON.stringify(row) + '\n').join(''));
+  const thread = { id, path, ephemeral: false, source: 'vscode', status: { type: 'idle' }, canAcceptDirectInput: true };
   const calls = [];
   const gateway = createGateway({
+    rolloutRoot,
     transport: {
       close() {},
       async request(method) {
@@ -319,6 +332,7 @@ test('shared detail overlaps metadata with the write guard and stays blocked on 
   assert.deepEqual(pending.slice(2).sort(), ['guard', 'thread/read']);
   assert.deepEqual(calls, pending);
   assert.equal(result.writable, false);
+  assert.deepEqual(result.contextUsage, { used: 42, size: 1000 });
   assert.equal(result.shared, undefined);
 });
 

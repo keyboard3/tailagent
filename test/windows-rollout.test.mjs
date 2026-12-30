@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import test from 'node:test';
 import * as zlib from 'node:zlib';
-import { readWindowsHeader, readWindowsEvent } from '../src/windows-rollout.mjs';
+import { readWindowsHeader, readWindowsEvent, readContextUsage } from '../src/windows-rollout.mjs';
+import { createContextUsage } from '../src/context-usage.mjs';
 
 const id = '01234567-89ab-cdef-0123-456789abcdef';
 const other = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -24,6 +25,49 @@ async function fixture(t) {
   await fs.mkdir(dirname(path), { recursive: true });
   return { home, path, id };
 }
+
+test('context usage follows the last measurement, compaction and verified rollout identity', async t => {
+  const args = await fixture(t);
+  const row = (type, payload) => JSON.stringify({ type, payload }) + '\n';
+  const token = info => row('event_msg', { type: 'token_count', info });
+  const usage = token({ last_token_usage: { total_tokens: 123 }, model_context_window: 400,
+    total_token_usage: { total_tokens: 65000 } });
+  const end = row('event_msg', { type: 'task_complete', turn_id: 'turn' });
+  for (const [suffix, expected] of [
+    [end, { used: 123, size: 400 }],
+    [row('response_item', { output: 'x'.repeat(70000) }), { used: 123, size: 400 }],
+    [row('compacted', {}), null],
+    [row('compacted', {}) + token({ last_token_usage: { total_tokens: 40 }, model_context_window: 400 }), { used: 40, size: 400 }],
+    [token({ total_token_usage: { total_tokens: 3000 }, model_context_window: 400 }), null],
+    [token({ last_token_usage: { total_tokens: 12 }, model_context_window: 0 }), null],
+    ['incomplete', null]
+  ]) {
+    await fs.writeFile(args.path, meta() + usage + suffix);
+    assert.deepEqual(await readContextUsage(args), expected);
+  }
+  await fs.writeFile(args.path, meta({ id: other }) + usage);
+  assert.equal(await readContextUsage(args), null);
+  if (zlib.zstdCompressSync) {
+    await fs.unlink(args.path);
+    await fs.writeFile(args.path + '.zst', zlib.zstdCompressSync(Buffer.from(meta() + usage + end)));
+    assert.deepEqual(await readContextUsage(args), { used: 123, size: 400 });
+  }
+});
+
+test('live context measurements are scoped to thread and turn, invalidated on compaction and close', () => {
+  const usage = createContextUsage();
+  const p = { threadId: id, turnId: 'a', tokenUsage: { last: { totalTokens: 0 }, total: { totalTokens: 999 }, modelContextWindow: 80 } };
+  usage.receive('thread/tokenUsage/updated', p);
+  assert.deepEqual(usage.get(id, 'a'), { used: 0, size: 80 });
+  assert.equal(usage.get(id, 'b'), undefined);
+  assert.equal(usage.get(other, 'a'), undefined);
+  usage.receive('thread/compacted', p);
+  assert.equal(usage.get(id, 'a'), null);
+  usage.receive('thread/tokenUsage/updated', { ...p, tokenUsage: { modelContextWindow: 80, total: { totalTokens: 9 } } });
+  assert.equal(usage.get(id, 'a'), null);
+  usage.receive('thread/closed', p);
+  assert.equal(usage.get(id, 'a'), undefined);
+});
 
 test('old task starts are not proof of ongoing activity, confirmed aborts remain valid', async t => {
   const args = { ...await fixture(t), requireRecentStart: true };

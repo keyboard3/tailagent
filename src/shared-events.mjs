@@ -1,4 +1,5 @@
 import { createOwnerLive } from './owner-live.mjs';
+import { createContextUsage } from './context-usage.mjs';
 import { settingView } from './shared-controls.mjs';
 import { randomUUID } from 'node:crypto';
 import { cuaToolInfo } from './shared-steps.mjs';
@@ -36,6 +37,7 @@ export function createSharedEvents() {
   const requests = new Map();
   const settings = new Map();
   const runningTools = new Map();
+  const usage = createContextUsage();
   let epoch = randomUUID();
   let live = createOwnerLive();
   function listen(id, res, verify) { live.listen(id, res, verify); }
@@ -47,11 +49,13 @@ export function createSharedEvents() {
   function reset() {
     live.dispose();
     live = createOwnerLive();
+    usage.clear();
     requests.clear(); settings.clear(); runningTools.clear(); epoch = randomUUID();
   }
   function receive(message, reply) {
     const { id, method, params: p } = message;
     if (!p || typeof p.threadId !== 'string') return;
+    if (usage.receive(method, p) && method !== 'thread/closed') live.refresh(p.threadId);
     // Tool data and approval requests stay on the existing snapshot path.
     if (method === 'item/agentMessage/delta') {
       live.event(method, p);
@@ -159,5 +163,5 @@ export function createSharedEvents() {
       kind: message.method === 'item/tool/requestUserInput' ? 'answer' : 'approval'
     }));
   }
-  return { receive, reset, listen, list, liveToolSteps, answer, settings, pendingSignals, get pending() { return requests.size; }, get epoch() { return epoch; } };
+  return { receive, reset, listen, list, liveToolSteps, answer, settings, usage, pendingSignals, get pending() { return requests.size; }, get epoch() { return epoch; } };
 }

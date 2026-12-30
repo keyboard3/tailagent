@@ -1,5 +1,5 @@
 import {createHmac, createHash, randomBytes, randomUUID} from 'node:crypto';
-import {win32} from 'node:path';
+import {join,win32} from 'node:path';
 import {createImageRegistry} from './images.mjs';
 import {createWindowsLedger} from './windows-ledger.mjs';
 import {createWindowsGuard,windowsGuard,wakeWindows,ownsThread,openThread} from './windows-guard.mjs';
@@ -406,6 +406,7 @@ export function createWindowsBrowser(connection,{
           }
         };
         const gateway=createGateway({transport,images,uploadStore,
+          ...(desktop.home&&{rolloutRoot:join(desktop.home,'.codex','sessions')}),
           guard:async()=>{
             // The final lock and login sample is taken after any attachment work.
             if (write) return {ok:true};

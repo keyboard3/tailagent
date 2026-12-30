@@ -8,7 +8,8 @@ import {mkdir,readFile,writeFile,unlink} from 'node:fs/promises'
 import {localPath} from './install-root.mjs'
 import {identity,candidates} from './windows-browser.mjs'
 import {readWindowsIndex,readHistoryIndex} from './windows-index.mjs'
-import {readWindowsHeader,readHistoryHeader,readWindowsEvent} from './windows-rollout.mjs'
+import {readWindowsHeader,readHistoryHeader,readWindowsEvent,readContextUsage} from './windows-rollout.mjs'
+import {createContextUsage} from './context-usage.mjs'
 import {publicTurn,threadSummary} from './gateway.mjs'
 import {createBrowserTools} from './browser-tools.mjs'
 import {orderedRows,setOwnerPin} from './owner-pins.mjs'
@@ -71,6 +72,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
   const {ended}=active
   const newerTurns=new Map()
   const live=createOwnerLive()
+  const usage=createContextUsage()
   const team=createCollaboration({active,requests,refresh:id=>live.refresh(id),authorize,inspect:inspectCollaborationRevision})
   let choices
   const rpc=(method,params)=>client.request(method,params)
@@ -401,6 +403,8 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
         review={turnId,state,...evidence}
       }
     }
+    const measured=loaded.has(id)&&!desktop.has(id)?usage.get(id,s.head?.id):undefined
+    const contextUsage=measured===undefined&&row.path?await readContextUsage({home:homedir(),path:row.path,id}):measured
     await authorize()
     stage?.('render')
     // A preview never grants control. A full read must recheck the current
@@ -422,7 +426,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     const collaboration=shared&&previews&&team.view(id,browser)
     const supportsMac=shared&&previews&&browser&&host.platform==='win32'&&!desktop.has(id)&&
       row.cwd&&!isScratch(row.cwd)&&(!loaded.has(id)||team.enabled(id))
-    return {turns,...(direct&&row.desktopIneligible&&{desktopIneligible:true}),
+    return {turns,...(contextUsage&&{contextUsage}),...(direct&&row.desktopIneligible&&{desktopIneligible:true}),
       ...(fullAccess.has(id)&&{fullAccess:true}),...(collaboration&&{collaboration}),
       ...(supportsMac&&{macVerificationSupported:true}),...(ownership&&{desktop:ownership}),...(shared?{activityRevision:active.revision}:{}),...(unreadReply?{unreadReply}:{}),
       settings:settingsView(s.info,row,canUseFullAccess),
@@ -442,6 +446,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
   function event(method,p){
     const id=p?.threadId,turn=p?.turn
     if(!loaded.has(id))return
+    if(usage.receive(method,p)&&method!=='thread/closed')live.refresh(id)
     if(method==='thread/settings/updated'){
       if(recordPermissions(id,p.threadSettings))live.refresh(id)
       return
@@ -530,6 +535,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       if(row.cwd)params.cwd=row.cwd
       if(bridge&&host.platform==='win32')params.dynamicTools=macTools
       clearPermissions(id)
+        usage.forget(id)
       const result=await rpc('thread/resume',params)
       requireOk(result.thread?.id===id,'未恢复原会话。')
       const view=recordPermissions(id,result)
@@ -818,6 +824,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     requireOk(!active.size&&!requests.size,'仍有任务运行。')
   }
   function dispose(){
+    usage.clear()
     team.dispose()
     live.dispose()
     active.dispose()

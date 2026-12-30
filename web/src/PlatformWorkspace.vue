@@ -815,7 +815,7 @@ onBeforeUnmount(()=>{
             <textarea ref="textarea" :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
               :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="1" maxlength="60000"></textarea>
           </OwnerAttachments>
-          <PlatformComposerTools :model="model || source" :running="current.running" :can-stop="!!current.runId"
+          <PlatformComposerTools :key="current.id" :info="current.info" :model="model || source" :running="current.running" :can-stop="!!current.runId"
             :stopping="!!pendingStop || current.phase==='正在停止'" :pending-stop="!!pendingStop" :sending="sending"
             :stop-disabled="unavailable||!!pendingStop||!!error||!!syncing||!!pendingCheck"
             :send-disabled="unavailable||!!error||!!syncing||!!pendingCheck||!canSend||current.stop==='unknown'"

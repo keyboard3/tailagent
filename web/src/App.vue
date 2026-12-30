@@ -5,6 +5,7 @@ import WorkspaceHeading from './WorkspaceHeading.vue'
 import { useProjectPreview } from './projectPreview'
 import { composerKeys, useSlowSend } from './composer'
 import QuickSwitch from './QuickSwitch.vue'
+import ContextUsage from './ContextUsage.vue'
 import ChangePreview from './ChangePreview.vue'
 import { activate, takeVisitTarget, visit } from './recent'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
@@ -225,6 +226,7 @@ async function interruptShared() {
 }
 const reason = ref('')
 const threadSettings = ref<ThreadSettings>()
+const contextUsage = ref<HistoryPage['contextUsage']>()
 const settingsChange = ref<SettingsChange | null>(null)
 const waitingForModel = computed(() => ['waiting','applying'].includes(settingsChange.value?.state ?? ''))
 const controlPanel = ref<InstanceType<typeof DesktopControls>>()
@@ -1281,6 +1283,7 @@ function mergeLatest(id: string, page: HistoryPage, initial = false) {
   writeAccess.value = page.writable
   reason.value = page.reason
   if (page.settings) threadSettings.value = page.settings
+  contextUsage.value = page.contextUsage
   if (scope && !controlling.value) settingsChange.value = page.settingsChange ?? null
   reconcile(id, page.turns)
   if (pendingReplyJump?.epoch !== selectionEpoch) {
@@ -1321,6 +1324,7 @@ async function refreshHistory(initial = false) {
       previewing.value = false
       writeAccess.value = false; sharedTurn.value = undefined
       threadSettings.value = undefined
+      contextUsage.value = undefined
       settingsChange.value = null
       historyCursor.value = null
       turns.value = []
@@ -1478,6 +1482,7 @@ async function openThread(thread: Thread, reveal = true, waitForHistory = false,
   writeAccess.value = false; sharedTurn.value = undefined
   reason.value = ''
   threadSettings.value = undefined
+  contextUsage.value = undefined
   settingsChange.value = null
   slideToBottom.value = restoringPosition
   draft.value = memoryDrafts.get(thread.id) ?? getDraft(thread.id)
@@ -2241,13 +2246,14 @@ onBeforeUnmount(() => {
                 :request="json" @busy="controlBusy" @changed="threadSettings = $event" />
               <button v-else-if="sharedTurn" type="button" class="model-summary shared-settings"
                 :disabled="sharedTurn.active || !!pending || controlling || connection!=='live'"
-                aria-label="共享会话设置" @click="sharedPanel?.open(selected.id,sharedTurn.turnId)">
-                <Settings :size="15"/><span>{{modelLabel}}{{sharedTurn.access ? ' · '+accessLabel[sharedTurn.access] : ''}}</span>
+                :aria-label="'共享会话设置' + (sharedTurn.access ? '，'+accessLabel[sharedTurn.access] : '')" @click="sharedPanel?.open(selected.id,sharedTurn.turnId)">
+                <Settings :size="15"/><span>{{modelLabel}}</span>
               </button>
               <span v-else class="model-summary">
                 <Box :size="15" aria-hidden="true" />
                 <span>{{ modelLabel }}</span>
               </span>
+              <ContextUsage :key="selected.id" :used="contextUsage?.used" :size="contextUsage?.size" />
               <span v-if="pending?.state === 'accepted' && slowSend" class="composer-state" role="status">
                 等待同步 <button class="text-button" type="button" @click="recover">重新核对</button>
               </span>

@@ -83,6 +83,7 @@ export type SettingsChange = {
   state: 'waiting' | 'applying' | 'confirmed' | 'expired' | 'stopped' | 'unknown'
 }
 export type HistoryPage = {
+  contextUsage?: { used: number; size: number }
   turns: Turn[]
   nextCursor: string | null
   shared?: { active: boolean; turnId: string; access?:string }

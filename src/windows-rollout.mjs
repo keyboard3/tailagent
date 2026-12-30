@@ -3,6 +3,7 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { join, normalize, relative, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import * as zlib from 'node:zlib';
+import { contextUsage } from './context-usage.mjs';
 
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const rolloutName = new RegExp(
@@ -192,7 +193,7 @@ async function checkFrame(file, size) {
   throw new Error();
 }
 
-async function compressedTail(file, size) {
+async function compressedTail(file, size, parse) {
   if (!zlib.createZstdDecompress || size > compressedLimit) return null;
   await checkFrame(file, size);
   const decoder = zlib.createZstdDecompress({
@@ -210,7 +211,7 @@ async function compressedTail(file, size) {
     }
   });
   if (decoder.bytesWritten !== size) return null;
-  return parseEvent(Buffer.concat(tail, kept), total > kept);
+  return parse(Buffer.concat(tail, kept), total > kept);
 }
 
 function parseEvent(tail, partial) {
@@ -238,11 +239,45 @@ function parseEvent(tail, partial) {
   return null;
 }
 
-async function readEvent(file, compressed, size) {
+async function readTail(file, compressed, size, parse) {
   if (!Number.isSafeInteger(size)) return null;
-  if (compressed) return compressedTail(file, size);
+  if (compressed) return compressedTail(file, size, parse);
   const offset = Math.max(0, size - tailLimit);
-  return parseEvent(await readBytes(file, offset, size - offset), offset > 0);
+  return parse(await readBytes(file, offset, size - offset), offset > 0);
+}
+
+function readEvent(file, compressed, size) {
+  return readTail(file, compressed, size, parseEvent);
+}
+
+function parseUsage(tail, partial) {
+  if (tail.at(-1) !== 10) return null;
+  const floor = partial ? tail.indexOf(10) + 1 : 0;
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  for (let end = tail.length - 1; end > floor;) {
+    const start = tail.lastIndexOf(10, end - 1) + 1;
+    if (end - start > maxLine) return null;
+    const { type, payload } = JSON.parse(decoder.decode(tail.subarray(start, end)));
+    if (!payload || typeof type !== 'string') return null;
+    if (type === 'compacted' || type === 'event_msg' &&
+        ['context_compacted', 'thread_rolled_back'].includes(payload.type)) return null;
+    if (type === 'event_msg' && payload.type === 'token_count') {
+      return contextUsage(payload.info?.last_token_usage?.total_tokens, payload.info?.model_context_window);
+    }
+    end = start - 1;
+  }
+  return undefined;
+}
+
+export function readContextUsage(args) {
+  return readRollout(args, async (file, compressed, size) => {
+    if (!compressed && size > 64 * 1024) {
+      const recent = await readBytes(file, size - 64 * 1024, 64 * 1024);
+      const usage = parseUsage(recent, true);
+      if (usage !== undefined) return usage;
+    }
+    return readTail(file, compressed, size, parseUsage);
+  }, true);
 }
 
 export function readHistoryHeader(args) {
