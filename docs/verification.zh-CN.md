@@ -1,6 +1,6 @@
 # TailAgent 测试与验收
 
-[返回首页](../README.zh-CN.md) · [真机验收记录](live-acceptance.md) · [English](verification.md)
+[返回首页](../README.md) · [真机验收记录](live-acceptance.md) · [English](verification.md)
 
 ## 本地验证
 
@@ -52,7 +52,7 @@ R6 的[双端回传测试](../test/collaboration-roundtrip.test.mjs)在两个本
 
 ## 早期版本的阅读区对比
 
-以下截图和动图记录了早期版本的布局。当前界面见[首页](../README.zh-CN.md)。
+以下截图和动图记录了早期版本的布局。当前界面见[首页](../README.md)。
 
 | 常规模式 · 阅读区占 78.0% | 沉浸模式 · 阅读区占 100% |
 | :---: | :---: |

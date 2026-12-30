@@ -1,6 +1,6 @@
 # TailAgent testing and verification
 
-[README](../README.md) · [Live checks (Chinese)](live-acceptance.md) · [简体中文](verification.zh-CN.md)
+[README](../README.en.md) · [Live checks (Chinese)](live-acceptance.md) · [简体中文](verification.zh-CN.md)
 
 ## Local tests
 
@@ -50,7 +50,7 @@ At the time, candidates for later work included Claude Code support, browser and
 
 ## Reading space in an earlier build
 
-These screenshots and the animation document an earlier layout. See the [README](../README.md) for the current interface.
+These screenshots and the animation document an earlier layout. See the [README](../README.en.md) for the current interface.
 
 | Standard · 78.0% reading height | Immersive · 100% reading height |
 | :---: | :---: |

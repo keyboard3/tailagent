@@ -1,12 +1,12 @@
 # TailAgent user guide
 
-[Back to the README](../README.md) · [简体中文](guide.zh-CN.md)
+[Back to the README](../README.en.md) · [简体中文](guide.zh-CN.md)
 
 [Connection checks](#connection-checks) · [Shared workspace](#codex-shared-workspace) · [Inbox](#respond-to-requests) · [Review](#review-results) · [Notifications](#windows-and-mac-notifications) · [Assistants](#local-assistants-experimental) · [Attachments](#images-and-documents) · [Updates](#updates-and-rollback)
 
 ## Connection checks
 
-Follow the [quick start](../README.md#quick-start) to start the server, then open **切换平台 → 连接手机** on the host. [See the connection panel](assets/connect.png).
+Follow the [quick start](../README.en.md#quick-start) to start the server, then open **切换平台 → 连接手机** on the host. [See the connection panel](assets/connect.png).
 
 1. Open [连接手机](http://127.0.0.1:4327/#connect) on the host. Checks leave Serve routes unchanged. If Windows fails to start with `--tailscale`, run `npm.cmd start` to diagnose the problem locally.
 2. Sign in to Tailscale on the phone with the same account and connect to the same tailnet. Once the host verifies the 10443 route and its own HTTPS home page, the browser generates a QR code locally. Scan it or copy the address, open it on your phone and select a thread. If the list is empty, create a thread on the desktop first.
@@ -24,7 +24,7 @@ Windows starts Serve in the foreground. Port 10443 must be free and no other rou
 
 ## Codex shared workspace
 
-On Windows and Mac, Desktop and Relay connect to the same App Server. Follow the [quick start](../README.md#quick-start) for your host. Once connected, open or create a thread locally or over a verified same-account direct connection. Continue in Desktop without handing the thread back. If the connection drops or a write is uncertain, check the thread in Desktop before resending.
+On Windows and Mac, Desktop and Relay connect to the same App Server. Follow the [quick start](../README.en.md#quick-start) for your host. Once connected, open or create a thread locally or over a verified same-account direct connection. Continue in Desktop without handing the thread back. If the connection drops or a write is uncertain, check the thread in Desktop before resending.
 
 ## Codex handoff
 
@@ -159,7 +159,7 @@ For phone access, [set the HTTPS hostname](#configure-phone-access) when install
 
 ### Configure phone access
 
-First restrict private access and check the port as described in the [quick start](../README.md#quick-start). For phone access, install the Tailscale CLI and `jq` and make sure you can configure [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve). For manual startup, use the command below. For login startup, replace `npm start` with `npm run shared:install` and follow the startup steps above. Run only one Relay.
+First restrict private access and check the port as described in the [quick start](../README.en.md#quick-start). For phone access, install the Tailscale CLI and `jq` and make sure you can configure [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve). For manual startup, use the command below. For login startup, replace `npm start` with `npm run shared:install` and follow the startup steps above. Run only one Relay.
 
 ```sh
 MOBILE_TAILNET_HOST="$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")'):10443" npm start

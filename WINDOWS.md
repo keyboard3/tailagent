@@ -80,7 +80,7 @@ node src/main.mjs --windows-shared-login
 
 Open http://127.0.0.1:4327 locally. For private mobile access, stop the local instance and run `node src/main.mjs --windows-shared-login --tailscale` with Tailscale running and MagicDNS enabled. Use the HTTPS address on port 10443 printed by Serve. The foreground route ends with the process. Never reset other Serve routes. Restrict access to trusted personal devices in your tailnet before enabling this. There is no separate web login. Do not expose the service publicly.
 
-在电脑上打开[连接手机](http://127.0.0.1:4327/#connect)，查看环境检查和私网二维码。如果带 `--tailscale` 启动失败，可先用 `node src/main.mjs --windows-shared-login` 启动本机服务，按[连接说明](README.zh-CN.md#扫码连接手机)排查。检查不会修改已有路由。
+在电脑上打开[连接手机](http://127.0.0.1:4327/#connect)，查看环境检查和私网二维码。如果带 `--tailscale` 启动失败，可先用 `node src/main.mjs --windows-shared-login` 启动本机服务，按[连接说明](README.md#扫码连接手机)排查。检查不会修改已有路由。
 
 Desktop and Relay share the official App Server through a local connection. Use the existing interactive login task if configured instead of starting a second instance. If a submission is uncertain, check the original thread before retrying. Preserve the private submission ledger on upgrades.
 

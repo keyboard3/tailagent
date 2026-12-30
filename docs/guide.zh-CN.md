@@ -1,12 +1,12 @@
 # TailAgent 使用指南
 
-[返回首页](../README.zh-CN.md) · [English](guide.md)
+[返回首页](../README.md) · [English](guide.md)
 
 [连接排查](#连接排查) · [共享工作区](#codex-共享工作区) · [处理待办](#处理待办) · [通知](#windows-与-mac-的系统通知) · [助手切换](#本机平台切换实验) · [图片和文档](#图片和文档) · [更新](#系统更新与回退)
 
 ## 连接排查
 
-先按[快速开始](../README.zh-CN.md#快速开始)启动服务，再从电脑本机打开「切换平台 → 连接手机」。[查看面板示例](assets/connect.png)。
+先按[快速开始](../README.md#快速开始)启动服务，再从电脑本机打开「切换平台 → 连接手机」。[查看面板示例](assets/connect.png)。
 
 1. 在运行 TailAgent 的电脑上打开[连接手机](http://127.0.0.1:4327/#connect)。检查只读取当前状态，不会创建或重置 Serve 路由。Windows 带 `--tailscale` 启动失败时，手动首次启动可先运行 `node src/main.mjs --windows-shared-login`，用本机入口排查。
 2. 确认手机用本人账号连接同一个 Tailscale 私网。电脑核验 10443 路由和 HTTPS 首页后会在本地生成二维码。扫码或复制地址，用手机浏览器打开并选择会话。列表为空时，先在桌面创建一条会话。
@@ -24,7 +24,7 @@ Windows 的前台 Serve 需要 10443 空闲，且不能已有其他路由代理�
 
 ## Codex 共享工作区
 
-Windows 和 Mac 的桌面应用与 Relay 使用同一 App Server。Windows 沿用[交互式登录任务](../WINDOWS.md)，手动首次启动用 `node src/main.mjs --windows-shared-login`。Mac 参阅[共享启动说明](../README.zh-CN.md#macos)。启动共享服务时，若桌面应用已独立运行，程序会等待空闲并正常退出后重新打开应用。
+Windows 和 Mac 的桌面应用与 Relay 使用同一 App Server。Windows 沿用[交互式登录任务](../WINDOWS.md)，手动首次启动用 `node src/main.mjs --windows-shared-login`。Mac 参阅[共享启动说明](../README.md#macos)。启动共享服务时，若桌面应用已独立运行，程序会等待空闲并正常退出后重新打开应用。
 
 连接就绪后，在本机或同账号验证的直连网页打开或新建会话。侧栏显示运行中、未读回复和置顶会话。回复进入可见区域后清除未读标记，各浏览器分别保存草稿。桌面和手机可继续同一会话，无需交还。连接中断或写入状态无法核实时，先检查原会话和桌面状态，避免重复发送。
 
@@ -139,7 +139,7 @@ Mac 的 Codex 工作区要求 Desktop 和 Relay 连接同一个官方 App Server
 
 ### 配置手机访问
 
-先按[快速开始](../README.zh-CN.md#快速开始)限制私网权限并检查端口。手机访问需要 Tailscale CLI、`jq` 和配置 [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) 的权限。手动启动网页时使用以下命令。若使用登录自启，将命令末尾的 `npm start` 换成 `npm run shared:install`，再按上节启动，不要同时启动两个 Relay。
+先按[快速开始](../README.md#快速开始)限制私网权限并检查端口。手机访问需要 Tailscale CLI、`jq` 和配置 [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) 的权限。手动启动网页时使用以下命令。若使用登录自启，将命令末尾的 `npm start` 换成 `npm run shared:install`，再按上节启动，不要同时启动两个 Relay。
 
 ```sh
 MOBILE_TAILNET_HOST="$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")'):10443" npm start

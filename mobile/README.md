@@ -1,8 +1,8 @@
 # Build and use the TailAgent mobile apps
 
-[简体中文](README.zh-CN.md) · [Project home](../README.md) · [iOS](#ios) · [Android](#android) · [Connect](#connect-to-your-computer) · [Notifications](#ios-notifications) · [Distribution](#distribution-builds) · [Troubleshooting](#troubleshooting) · [Developer checks](#developer-checks)
+[简体中文](README.zh-CN.md) · [Project home](../README.en.md) · [iOS](#ios) · [Android](#android) · [Connect](#connect-to-your-computer) · [Notifications](#ios-notifications) · [Distribution](#distribution-builds) · [Troubleshooting](#troubleshooting) · [Developer checks](#developer-checks)
 
-To try TailAgent without compiling an app, [open the site on your phone](../README.md#connect-a-phone). You can also add it to your Home Screen. To build an app from source, choose your platform below. **Run all commands from the repository root.**
+To try TailAgent without compiling an app, [open the site on your phone](../README.en.md#connect-a-phone). You can also add it to your Home Screen. To build an app from source, choose your platform below. **Run all commands from the repository root.**
 
 | Target | Build requirements | Debug output |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ Use this debug signature only for testing. The Android app has no native push in
 
 ## Connect to your computer
 
-1. Follow the [quick start](../README.md#quick-start) to start Relay and the private HTTPS route on Windows or macOS. Use the same Tailscale account on your phone and computer. Keep the computer awake. If a different service uses TCP 10443, leave its route intact and pause setup.
+1. Follow the [quick start](../README.en.md#quick-start) to start Relay and the private HTTPS route on Windows or macOS. Use the same Tailscale account on your phone and computer. Keep the computer awake. If a different service uses TCP 10443, leave its route intact and pause setup.
 2. On the host, open [连接手机](http://127.0.0.1:4327/#connect) or choose **切换平台 → 连接手机**. Test the private URL shown there in your phone’s browser.
 3. In the app, tap **扫码连接** or paste the full URL. The app accepts only private home URLs like `https://computer.example.ts.net:10443/`. Scanning just fills in the address. Verify the hostname and tap **连接电脑** (connect). Scanning uses VisionKit on iOS and ZXing on Android. Paste the address if the camera is unavailable.
 4. Send a message in a separate test conversation and check for the same reply on the phone and desktop. If the connection drops, check the thread before sending again.
