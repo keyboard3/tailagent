@@ -23,6 +23,7 @@ import { createTransport } from './transport.mjs';
 import { heartbeat, heartbeatInput } from './heartbeat.mjs';
 import { turnQuestions } from './turn-questions.mjs';
 import { createUploadStore, validateFiles } from './uploads.mjs';
+import { orderProjectsFromDesktopState } from './desktop-project-order.mjs';
 
 const historyLimit = 12;
 const listLimit = 24;
@@ -537,7 +538,9 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
           });
         }
       }
-      if (nextCursor === null) return { projects, complete: true };
+      if (nextCursor === null) {
+        return { projects: await orderProjectsFromDesktopState(projects, dirname(rolloutRoot)), complete: true };
+      }
       if (seenCursors.has(nextCursor)) throw failure(502, unavailable);
       seenCursors.add(nextCursor);
       cursor = nextCursor;
