@@ -42,6 +42,7 @@ export async function validateOptions(data, models, generation) {
 
 export function sharedControls({ client, identity, available, models, events, guard, recent, prepareInput }) {
   const loading = new Map();
+  const replayAfter = new Map();
   let folders;
   async function authorize() {
     requireState(await available(), '共享连接已变化，请重新打开会话。');
@@ -186,7 +187,19 @@ export function sharedControls({ client, identity, available, models, events, gu
     events.settings.set(id, view);
     return view;
   }
-  async function subscribe(id, fresh = false) {
+  async function subscribe(id, fresh = false, approvalTurn) {
+    // Settings can outlive a missed approval. Resume replays pending requests
+    // asynchronously, so avoid resuming again on every detail poll.
+    if (approvalTurn?.status === 'inProgress' && !events.hasApproval(id, approvalTurn.id)) {
+      const now = performance.now();
+      const key = JSON.stringify([events.epoch, id, approvalTurn.id]);
+      if (!(replayAfter.get(key) > now)) {
+        replayAfter.set(key, now + 5000);
+        if (replayAfter.size > 256) replayAfter.delete(replayAfter.keys().next().value);
+        fresh = true;
+      }
+    }
+    if (loading.has(id) && approvalTurn) return loading.get(id);
     if (!fresh && events.settings.has(id)) return events.settings.get(id);
     if (!loading.has(id)) {
       const promise = readSettings(id).finally(() => loading.delete(id));

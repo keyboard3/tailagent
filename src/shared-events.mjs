@@ -160,11 +160,18 @@ export function createSharedEvents() {
     await entry.reply(result);
     return { state: 'submitted' };
   }
+  function hasApproval(threadId, turnId) {
+    for (const { message } of requests.values()) {
+      if (message.params.threadId === threadId && message.params.turnId === turnId &&
+          message.method !== 'item/tool/requestUserInput') return true;
+    }
+    return false;
+  }
   function pendingSignals() {
     return Array.from(requests, ([key, { message }]) => ({
       key, thread: message.params.threadId,
       kind: message.method === 'item/tool/requestUserInput' ? 'answer' : 'approval'
     }));
   }
-  return { receive, reset, listen, list, liveToolSteps, answer, settings, usage, pendingSignals, get pending() { return requests.size; }, get epoch() { return epoch; } };
+  return { receive, reset, listen, list, liveToolSteps, answer, settings, usage, pendingSignals, hasApproval, get pending() { return requests.size; }, get epoch() { return epoch; } };
 }

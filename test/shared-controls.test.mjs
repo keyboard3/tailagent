@@ -10,6 +10,36 @@ const params = { threadId, turnId: turn.id, command: 'printf hello', cwd: '/tmp'
 const approval = { id: 22, method: 'item/commandExecution/requestApproval', params };
 const models = async () => ({ models: [{ id: 'a', efforts: ['low', 'high'] }] });
 
+test('missing approvals bypass cached settings once per turn and reconnect', async () => {
+  const events = createSharedEvents();
+  let calls = 0;
+  const client = { async request(method, args) {
+    assert.equal(method, 'thread/resume');
+    assert.deepEqual(args, { threadId, excludeTurns: true });
+    calls++;
+    return { thread: { id: threadId } };
+  } };
+  const controls = sharedControls({ client, events });
+  const recover = () => controls.subscribe(threadId, false, turn);
+  await controls.subscribe(threadId);
+  events.receive({ id: 23, method: 'item/tool/requestUserInput', params });
+  await Promise.all([recover(), recover()]);
+  await recover();
+  assert.equal(calls, 2);
+  events.reset();
+  await controls.subscribe(threadId);
+  events.receive(approval);
+  events.receive(approval);
+  await recover();
+  assert.equal(calls, 3);
+  assert.equal(events.list(threadId, turn).length, 1);
+  events.receive({ method: 'serverRequest/resolved', params: { threadId, requestId: 22 } });
+  await recover();
+  assert.equal(calls, 4);
+  await controls.subscribe(threadId, false, { ...turn, id: randomUUID() });
+  assert.equal(calls, 5);
+});
+
 test('shared approvals are scoped, one-shot and invalidated by Desktop resolution, disconnect or completion', async () => {
   const state = createSharedEvents(), replies = [];
   const push = () => {

@@ -1522,7 +1522,9 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       const opening = !!(loadSettings && currentOnly && verify && shared?.unloaded && !reason);
       if (waiting || opening || (page.shared && !shared.unloaded)) {
         await verifyScope(id, scope, verify);
-        const current = await controls.subscribe(id, opening).catch(() => null);
+        const approvalTurn = waiting && (page.waitingStatus === 'waitingApproval' || page.waitingStatus === 'waitingBoth')
+          ? latest : undefined;
+        const current = await controls.subscribe(id, opening, approvalTurn).catch(() => null);
         if (opening && current) {
           await verify();
           const resumed = await sharedState(id, latest).catch(() => null);
