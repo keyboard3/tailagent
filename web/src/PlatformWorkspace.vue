@@ -36,18 +36,19 @@ import { platformSuggestion } from './platformSuggestion'
 import AnswerActions from './AnswerActions.vue'
 import PlatformSteps from './PlatformSteps.vue'
 import ToolPermission from './ToolPermission.vue'
+import ArtifactCard, {type Artifact} from './ArtifactCard.vue'
 import HermesReport, { hermesNotice } from './HermesReport.vue'
 import { useImmersiveConversation } from './immersive'
 import PlatformPanels, { type Capabilities, type SessionInfo, type ProjectRequest } from './PlatformPanels.vue'
 
 type Row = {channel?:string; id:string; title:string; project:string; projectKey?:string; updatedAt?:number; running:boolean; pinned?:boolean; unreadReply?:string}
-type Message = {role:'user'|'answer'|'tool';text:string}
+type Message = {role:'user'|'answer'|'tool';text:string;artifacts?:Artifact[]}
 type Page = {id:string; messages:Message[]; partial:boolean; historyCursor?:string}
 type Detail = PlatformSettings & Row & Page & {revision:number; info?:SessionInfo
   permission?: {id:string;title:string;allowLabel:string}
   tools:number; phase:string; notice:string; stop?:string; runId?:string; desktop?:boolean; attachments?:boolean
   activity?: {name:string;state:string}[] }
-const props = defineProps<{startNew?:boolean;name:External;scope:string;remote?:boolean;resume?:WorkspaceResume;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
+const props = defineProps<{startNew?:boolean;name:External;scope:string;remote?:boolean;generation?:string;resume?:WorkspaceResume;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
 const base = '/platforms/' + props.name
 const resumed=props.resume?.scope===props.scope&&props.resume.view===props.name?props.resume:undefined
 let startNew=props.startNew===true
@@ -128,6 +129,10 @@ function newHistory(cursor?:string){
   return {cursor, messages:[] as Message[], visited:new Set<string>(), loading:false, error:'', partial:false, reset:false}
 }
 const history = ref(newHistory())
+function artifactText(message:Message){
+  if(!message.artifacts?.length)return message.text
+  return message.text.replace(/\[下载[^\]\n]*\](?=\(<?\/root\/workspace\/)/g,'[查看文件路径]')
+}
 const transcript = computed(()=>{
   const items: (Message & {index:number;notice:string;tools:string[]})[] = []
   const older = history.value.messages
@@ -879,7 +884,7 @@ onBeforeUnmount(()=>{
               <HermesReport v-else-if="m.notice" :text="m.text" :label="m.notice" v-slot="{body}">
                 <MessageBody :text="body" />
               </HermesReport>
-              <MessageBody v-else :text="m.text" :compact="m.role==='user' && name!=='hermes'" :class="{'phone-user-bubble':m.role==='user'}"
+              <MessageBody v-else :text="artifactText(m)" :compact="m.role==='user' && name!=='hermes'" :class="{'phone-user-bubble':m.role==='user'}"
                 :actions="suggestion?.message===m?suggestion.actions:undefined" @agree="agree(m,$event)" />
               <PlatformSentDiff v-for="(file,i) in sentDiffs.lookup(current.id,m.index,m.text)" :key="i" :file="file" />
               <PictureGallery v-if="sentDiffs.images(current.id,m.index,m.text)?.length">
@@ -887,6 +892,10 @@ onBeforeUnmount(()=>{
                   <PictureTile v-for="(file,i) in sentDiffs.images(current.id,m.index,m.text)" :key="i" :image="file" :name="file.name"/>
                 </div>
               </PictureGallery>
+              <template v-if="name==='dshphone' && !remote && generation && m.role==='answer'">
+                <ArtifactCard v-for="file in m.artifacts" :key="epoch+file.id" :file="file"
+                  :generation="generation" :session="current.id" :epoch="epoch" />
+              </template>
               <AnswerActions v-if="m.role==='answer' && m.text" :text="m.text" />
               <p v-if="name==='dshphone' && m.role==='answer' && /https?:\/\/(127\.0\.0\.1|localhost)[:/]/i.test(m.text)" class="ext-help">这个本地预览地址需要在运行 DSH 的手机上打开。</p>
             </article>

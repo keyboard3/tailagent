@@ -407,8 +407,12 @@ export function createOwnerMode({sharedWorkspace=false,host=createOwnerHost(),ga
             (mode==='desktop'||workspace(ctx))&&(!ctx.local||identity===await ctx.platformKey?.(true)),
             '项目访问权限已变化，请重新选择。',403)
         }
-        return await platforms.request(path,data,identity||'local',data?.files?recheckFiles:undefined,
-          {local:ctx.local===true,proxy,authorize:proxy?undefined:authorize})
+        const download=data?.action==='download'
+        if(download)check(!proxy&&ctx.download&&/^\/platforms\/dshphone\/[\w-]{43}$/.test(path),'请从主机直连入口下载。',403)
+        const result=await platforms.request(path,data,identity||'local',data?.files?recheckFiles:undefined,
+          {local:ctx.local===true,proxy,download,authorize:proxy?undefined:authorize})
+        if(download)return await ctx.download(result,authorize)
+        return result
       }
       finally{activeCalls--}
     }

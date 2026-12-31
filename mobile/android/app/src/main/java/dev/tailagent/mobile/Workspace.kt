@@ -25,6 +25,7 @@ fun Context.openExternal(uri: Uri) {
 fun WebView.configure(
     endpoint: Endpoint,
     attachments: Attachments,
+    artifacts: Artifacts,
     ready: () -> Unit,
     failed: (String) -> Unit
 ) {
@@ -35,7 +36,7 @@ fun WebView.configure(
         allowContentAccess = false
         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         javaScriptCanOpenWindowsAutomatically = false
-        userAgentString += " TailAgentMobile/0.1"
+        userAgentString += " TailAgentMobile/0.1 TailAgentArtifacts/1"
     }
     webChromeClient = object : WebChromeClient() {
         override fun onShowFileChooser(view: WebView, result: ValueCallback<Array<Uri>>,
@@ -48,6 +49,13 @@ fun WebView.configure(
     webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (!request.isForMainFrame) return true
+            if (request.url.scheme.equals("tailagent-artifact", ignoreCase = true)) {
+                if (request.hasGesture() && !request.isRedirect && request.method == "GET" &&
+                    endpoint.owns(view.url.orEmpty())) {
+                    artifacts.open(endpoint, request.url)
+                }
+                return true
+            }
             if (endpoint.owns(request.url.toString()) && request.method == "GET") return false
             if (request.hasGesture() && !request.isRedirect) context.openExternal(request.url)
             else if (request.isRedirect) failed("已阻止跳转到其他地址，请核对电脑上的私网入口。")

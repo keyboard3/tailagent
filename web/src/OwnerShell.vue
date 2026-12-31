@@ -523,6 +523,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
   </main>
   <ConnectionView v-else-if="!shared && state?.restoring" title="正在恢复 Web 主控" message="正在核对账号和会话归属，桌面任务会继续运行。"/>
   <PlatformWorkspace v-else-if="platform !== 'codex' && platformScope && state?.platforms" :key="platform + platformScope"
+    :generation="state.generation"
     :start-new="newAgent===platform" @agent-started="emit('agent-started')" :name="platform" :scope="platformScope" :api="api" :resume="resume" :remote="!!device" />
   <PhoneWorkspace v-else-if="shared && workspace" :key="workspace.generation+':'+workspace.scope"
     :host="device?.name || workspace.host || label" :host-alias="device ? props.device?.alias : props.localAlias"

@@ -1,8 +1,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:mimeType="application/vnd.android.package-archive"/>
+        </intent>
+    </queries>
     <application android:allowBackup="false" android:fullBackupContent="false" android:usesCleartextTraffic="false"
         android:label="TailAgent" android:theme="@style/TailAgentTheme"
         android:icon="@mipmap/launcher" android:dataExtractionRules="@xml/data_rules" android:supportsRtl="true">
@@ -18,6 +25,11 @@
             android:authorities="${applicationId}.camera" android:exported="false"
             android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/camera"/>
+        </provider>
+        <provider android:name=".ArtifactFileProvider"
+            android:authorities="${applicationId}.artifacts" android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/artifacts"/>
         </provider>
     </application>
 </manifest>

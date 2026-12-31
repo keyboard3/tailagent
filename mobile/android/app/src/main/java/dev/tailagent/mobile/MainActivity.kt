@@ -28,6 +28,7 @@ import com.journeyapps.barcodescanner.ScanOptions
 class MainActivity : ComponentActivity() {
     private lateinit var root: FrameLayout
     private lateinit var attachments: Attachments
+    private lateinit var artifacts: Artifacts
     private var web: WebView? = null
     private var server: Endpoint? = null
     private var connection: View? = null
@@ -51,6 +52,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         attachments = Attachments(this)
+        artifacts = Artifacts(this)
         root = FrameLayout(this).apply { setBackgroundColor(surface) }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
@@ -210,7 +212,7 @@ class MainActivity : ComponentActivity() {
         menuParams.marginEnd = dp(3)
         root.addView(menu, menuParams)
         menu.visibility = View.GONE
-        view.configure(endpoint, attachments, ready = {
+        view.configure(endpoint, attachments, artifacts, ready = {
             if (web === view) {
                 root.removeView(loading)
                 menu.visibility = View.VISIBLE
@@ -221,6 +223,7 @@ class MainActivity : ComponentActivity() {
                 root.removeView(view)
                 root.post { view.destroy() }
                 attachments.cancel()
+                artifacts.cancel()
                 root.removeView(loading)
                 root.removeView(menu)
                 root.addView(panel {
@@ -238,6 +241,7 @@ class MainActivity : ComponentActivity() {
         val old = web
         web = null
         attachments.cancel()
+        artifacts.cancel()
         old?.let {
             root.removeView(it)
             it.destroy()
@@ -246,6 +250,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         disposeWeb()
+        artifacts.close()
         super.onDestroy()
     }
 }

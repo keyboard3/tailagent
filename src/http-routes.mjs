@@ -9,6 +9,7 @@ import {browserBridge} from './collaboration.mjs';
 import {managementRequest} from './maintenance.mjs';
 import {isWebAsset} from './web-assets.mjs';
 import {serveReader} from './reader.mjs';
+import {sendArtifact} from './dsh-artifacts.mjs';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const unknown = {state:'unknown',message:'已记录此请求，请核对会话。消息仍可能稍后执行。'};
@@ -150,6 +151,8 @@ export function createRoutes({gateway,owner,workspace,startup,maintenance,record
           if(req.method==='GET'&&path.endsWith('/live'))ctx.stream=res
           const checked=performance.now()
           const route=path.slice('/api/owner'.length)
+          if(body?.action==='download'&&linkHeader===undefined&&/^\/platforms\/dshphone\/[\w-]{43}$/.test(route))
+            ctx.download=(file,authorize)=>sendArtifact(res,file,authorize)
           const stages=[]
           if(route==='/threads'||/^\/threads\/[0-9a-f-]{36}$/.test(route)){
             ctx.preview=req.method==='GET'&&searchParams.get('preview')==='1'

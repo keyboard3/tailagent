@@ -1,5 +1,6 @@
 import {createUploadStore} from './uploads.mjs'
 import {requestPermission,clearPermissions,decidePermission} from './acp-permissions.mjs'
+import {artifacts,resolveArtifact} from './dsh-artifacts.mjs'
 import {peerText} from './attachment-text.mjs'
 import {preparePlatformInput} from './platform-upload.mjs'
 import {createHash,randomUUID} from 'node:crypto'
@@ -619,8 +620,14 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       if(!path.startsWith('/platforms/dshphone')&&data?.action!=='older'&&!result.channel)result.attachments=true
       // Project only the browser copy. Replayed text and history signatures
       // must retain their original values for the next revision check.
-      result.messages=result.messages.map(m=>m.role==='user'&&typeof m.text==='string'
-        ?{...m,text:peerText(m.text)}:m)
+      result.messages=result.messages.map(m=>{
+        if(m.role==='user'&&typeof m.text==='string')return {...m,text:peerText(m.text)}
+        if(m.role==='answer'&&path.startsWith('/platforms/dshphone/')&&!access.proxy){
+          const files=artifacts(m.text,result.id)
+          if(files.length)return {...m,artifacts:files.map(({id,name,sha256})=>({id,name,sha256}))}
+        }
+        return m
+      })
     }
     return result
   }
@@ -773,6 +780,10 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       const s=p.sessions.get(row.sessionId)
       if(!s||s.id!==id||s.replaying)fail('请重新打开会话。')
       if(!data)return String(s.revision)===version?{unchanged:true}:snapshot(s)
+      if(action==='download'&&name==='dshphone'&&version===undefined){
+        if(access.proxy||!access.download)fail('请从主机直连入口下载。',403)
+        return resolveArtifact(s,data.artifact)
+      }
       if(action==='permission'&&version===undefined){
         decidePermission(s,data,access)
         return snapshot(s)
