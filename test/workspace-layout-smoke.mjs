@@ -21,7 +21,7 @@ const server = mobileServer({
   list: async () => ({ threads, nextCursor: null }),
   history: async () => ({ turns, writable: true, reason: '', nextCursor: null }),
   replies: async () => ({ now: Date.now(), replies: [] }),
-}, { records })
+}, { records, dist: process.env.WORKSPACE_LAYOUT_SMOKE_DIST })
 server.listen(0, '127.0.0.1')
 await once(server, 'listening')
 let browser
@@ -36,6 +36,8 @@ try {
     await page.locator('.owner-new').waitFor()
     await page.locator('.thread-button').filter({ hasText: threads[0].title }).first().click()
     await page.locator('.workspace-composer textarea').waitFor()
+    await page.locator('.composer-caption .quick-trigger').waitFor()
+    assert.equal(await page.locator('.sidebar-footer .quick-trigger').count(), 0)
     assert.equal(await page.locator('.workspace-heading h1').innerText(), threads[0].title)
     assert.match(await page.locator('.workspace-heading .breadcrumb').innerText(), /桌面主控/)
     for (const selector of ['.workspace-heading', '.workspace-composer', '.composer-caption', '.composer button[type=submit]']) {

@@ -765,7 +765,7 @@ onBeforeUnmount(()=>{
         <button class="phone-more" v-if="more && epoch" :disabled="unavailable" @click="connect(true)">更多会话</button>
       </nav>
       <div class="external-bar">
-        <QuickSwitch v-if="!small || drawer" :items="orderedRows" :current="current?.id||''" :storage="prefix+'quick'"
+        <QuickSwitch v-if="small ? drawer : !current || !!current.channel" :items="orderedRows" :current="current?.id||''" :storage="prefix+'quick'"
           :ready="!!epoch" :disabled="acting" @select="enter" />
         <button v-if="epoch" class="ext-disconnect phone-more" :disabled="unavailable || (!desktop&&list.some(row=>row.running))" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
       </div>
@@ -856,7 +856,7 @@ onBeforeUnmount(()=>{
             :stop-disabled="unavailable||!!pendingStop||!!error||!!syncing||!!pendingCheck"
             :send-disabled="unavailable||!!error||!!syncing||!!pendingCheck||!canSend||current.stop==='unknown'"
             @stop="act('cancel')" @model="act('model', $event)" @effort="act('effort', $event)">
-              <QuickSwitch v-if="small && !drawer" :items="orderedRows" :current="current.id" :storage="prefix+'quick'"
+              <QuickSwitch v-if="!small || !drawer" :items="orderedRows" :current="current.id" :storage="prefix+'quick'"
                 :ready="!!epoch" :disabled="unavailable" @select="enter" />
           </PlatformComposerTools>
         </form>

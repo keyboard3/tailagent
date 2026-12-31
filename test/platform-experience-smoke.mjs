@@ -28,6 +28,10 @@ async function checkComposer(page,mobile){
   assert.ok(await attach.isEnabled())
   assert.ok(await send.isDisabled())
   const composer=page.locator('.external-main footer form')
+  const quick=composer.getByRole('button',{name:'快速切换会话',exact:true})
+  await quick.waitFor()
+  assert.ok(await quick.isEnabled())
+  assert.equal(await page.locator('.external-side').getByRole('button',{name:'快速切换会话',exact:true}).count(),0)
   const frame=await composer.evaluate(form=>{
     const style=getComputedStyle(form)
     return {border:style.borderTopStyle,width:parseFloat(style.borderTopWidth),
@@ -84,7 +88,9 @@ async function scene(browser,companion,mobile,name,preview=false){
   page.setDefaultTimeout(8500)
   const errors=[]
   page.on('pageerror',error=>errors.push(error))
-  const asset=createWebAssets({dist:fileURLToPath(new URL(companion?'../platform-companion/dist/':'../dist/',import.meta.url))})
+  const dist=companion?fileURLToPath(new URL('../platform-companion/dist/',import.meta.url)):
+    process.env.PLATFORM_EXPERIENCE_SMOKE_DIST||fileURLToPath(new URL('../dist/',import.meta.url))
+  const asset=createWebAssets({dist})
   const api=companion?'/api/platforms':'/api/owner/platforms'
   const other=name==='hermes'?'deepseek':'hermes'
   const desktop=name==='hermes'
@@ -146,6 +152,7 @@ async function scene(browser,companion,mobile,name,preview=false){
       }
       const [platform,id,revision]=path.slice(api.length+1).split('/')
       const data=req.postDataJSON()
+      if(!companion&&platform==='dshphone'&&req.method()==='GET')return await reply({scope,connected:false,rows:[]})
       if(platform===other){
         if(req.method()==='GET')return await reply({scope,connected:true,rows:ensured.length?[{
           id:'z'.repeat(43),title:'另一平台的历史会话',project:'模拟项目',running:false
@@ -270,6 +277,7 @@ async function scene(browser,companion,mobile,name,preview=false){
       return
     }
     await button('选择项目').waitFor()
+    await page.locator('.external-side').getByRole('button',{name:'快速切换会话',exact:true}).waitFor()
     await account({})
     await button('选择项目').click()
     await panelButton('添加已有项目').click()

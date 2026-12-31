@@ -1992,7 +1992,7 @@ onBeforeUnmount(() => {
       </nav>
       <PhoneAccount :last-send="lastSend" :api="api" :visible="!isNarrow || drawerOpen" :thread="selectedId" :host="hostAlias || host"
         :shared="shared" :push-scope="shared ? scope : undefined" :push-generation="direct && !remoteShared ? generation : undefined">
-          <QuickSwitch :items="threads" :current="selectedId" :open-request="openRequest" :open-review="openReview"
+          <QuickSwitch v-if="isNarrow || creating || !selectedId" :items="threads" :current="selectedId" :open-request="openRequest" :open-review="openReview"
           :ready="!!detail" :disabled="busy || !!action || checking || !!listError" @select="selectOpened" />
       </PhoneAccount>
     </aside>
@@ -2235,10 +2235,10 @@ onBeforeUnmount(() => {
                 <button type="button" :disabled="!!action" @click="settingsByThread.delete(selectedId)">取消预选</button>
               </small>
               <div class="phone-tools">
-                <QuickSwitch v-if="isNarrow && !drawerOpen" :items="threads" :current="selectedId"
-                  :ready="!!detail" :disabled="busy || !!action || checking || !!listError"
-                  :open-request="openRequest" :open-review="openReview" @select="selectOpened" />
                 <div class="phone-model-options">
+                  <QuickSwitch v-if="!isNarrow || !drawerOpen" :items="threads" :current="selectedId"
+                    :ready="!!detail" :disabled="busy || !!action || checking || !!listError"
+                    :open-request="openRequest" :open-review="openReview" @select="selectOpened" />
                   <PhonePicker :models="models" :model="pickedModel"
                     :permissions="permissions" @opening-permissions="permissionSnapshot = permissionKey" @permissions="savePermissions"
                     :effort="pickedEffort" :disabled="!modelAllowed"

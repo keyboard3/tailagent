@@ -16,7 +16,7 @@ Run TailAgent on your Windows PC or Mac. Connect over your private Tailscale net
 
 ## Key features
 
-- **Track several projects.** Pin frequent conversations and open **会话与进度** to find questions, approvals and unread replies. Switching assistants leaves running tasks active.
+- **Track several projects.** Pin frequent conversations and open **会话与进度** to find questions, approvals and unread replies. On wide screens, the quick switch button sits to the left of the model selector in the composer toolbar. When the toolbar is unavailable, use the button in the sidebar. Switching assistants leaves running tasks active.
 - **Keep work moving.** Answer questions, review supported approvals and send follow-up instructions in a shared Codex thread. If a task stops and **恢复执行** appears, resume it in the same thread.
 - **Check the result.** Read replies, inspect execution steps and review code changes. Open links that allow embedding in a movable, resizable window alongside the conversation.
 - **Monitor context usage.** See how much of the context window a conversation uses when the assistant reports usage and capacity.

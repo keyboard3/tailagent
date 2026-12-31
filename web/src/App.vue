@@ -2093,9 +2093,13 @@ onBeforeUnmount(() => {
           <button class="text-button" type="button" @click="clearDrafts"><Trash2 :size="16" /> {{ scope ? '清除当前账号的全部草稿' : '清除此设备的全部草稿' }}</button>
           <button v-if="scope" class="text-button" type="button" :disabled="cacheCleared" @click="clearPreviews"><Trash2 :size="16" /> {{ cacheCleared ? '会话缓存已清除，本页暂停缓存' : '清除会话缓存' }}</button>
         </div>
-        <button class="text-button sidebar-menu" type="button" :aria-expanded="settingsOpen" @click="settingsOpen = !settingsOpen">
-          <Settings :size="17" /> 本地设置 <ChevronUp v-if="settingsOpen" :size="15" /><ChevronDown v-else :size="15" />
-        </button>
+        <div class="sidebar-footer-actions">
+          <QuickSwitch v-if="!narrowLayout && !selected" :items="quickThreads" current="" :ready="firstListReady"
+            :disabled="controlling || preparing || handoffLoading" @select="quickOpen" />
+          <button class="text-button sidebar-menu" type="button" :aria-expanded="settingsOpen" @click="settingsOpen = !settingsOpen">
+            <Settings :size="17" /> 本地设置 <ChevronUp v-if="settingsOpen" :size="15" /><ChevronDown v-else :size="15" />
+          </button>
+        </div>
       </footer>
     </aside>
 
@@ -2302,7 +2306,7 @@ onBeforeUnmount(() => {
               </div>
             </dialog>
             <div class="composer-caption">
-              <QuickSwitch v-if="narrowLayout" :items="quickThreads" :current="selected.id"
+              <QuickSwitch :items="quickThreads" :current="selected.id"
                 :ready="confirmedThread === selected.id && !selected.sharedPin"
                 :disabled="controlling || preparing || handoffLoading" @select="quickOpen" />
               <DesktopControls v-if="scope" :key="selected.id" ref="controlPanel" :thread-id="selected.id"
@@ -2346,6 +2350,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.sidebar-footer-actions { display: flex; align-items: center; gap: 4px; }
 .shared-new{display:flex;gap:10px;align-items:center;padding:0 12px;min-height:43px;color:var(--ink);background:transparent;border:0;border-radius:9px;margin:0 12px 4px;font-size:14px;font-weight:550}
 .shared-settings{border:0;background:transparent;color:var(--muted);padding:4px;min-width:0;border-radius:8px}
 .shared-new:hover,.shared-settings:hover{background:var(--control-hover)}

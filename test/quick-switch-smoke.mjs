@@ -121,6 +121,25 @@ try {
   second.running = true
   ++status.activityRevision
   await row(second.title).getByText('运行中', { exact: true }).waitFor()
+  await close()
+
+  await page.setViewportSize({ width: 1200, height: 800 })
+  const composerQuick = page.locator('.phone-composer .quick-trigger')
+  const sidebarQuick = page.locator('.phone-navigation .quick-trigger')
+  await composerQuick.waitFor()
+  assert.equal(await sidebarQuick.count(), 0)
+  const quickBox = await composerQuick.boundingBox()
+  const modelBox = await page.locator('.phone-composer .model-trigger').boundingBox()
+  assert.ok(quickBox && modelBox && quickBox.x + quickBox.width <= modelBox.x)
+  assert.ok(Math.abs(quickBox.y + quickBox.height / 2 - modelBox.y - modelBox.height / 2) <= 2)
+  await select(second)
+
+  await page.getByRole('button', { name: '新建会话', exact: true }).click()
+  await sidebarQuick.waitFor()
+  assert.equal(await composerQuick.count(), 0)
+  await select(first)
+  await composerQuick.waitFor()
+  assert.equal(await sidebarQuick.count(), 0)
   assert.deepEqual(errors, [])
 } finally {
   await browser.close()

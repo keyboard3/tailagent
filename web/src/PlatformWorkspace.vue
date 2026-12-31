@@ -832,7 +832,7 @@ onBeforeUnmount(()=>{
       </nav>
       </template>
       <div class="external-bar">
-        <QuickSwitch v-if="!small || drawer" :items="orderedRows" :current="current?.id||''"
+        <QuickSwitch v-if="small ? drawer : !current || current.channel" :items="orderedRows" :current="current?.id||''"
           :ready="!!epoch" :disabled="acting" @select="enterOpened" />
         <button v-if="epoch" class="ext-disconnect phone-more" :disabled="unavailable || (!desktop&&list.some(row=>row.running))" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
       </div>
@@ -934,7 +934,7 @@ onBeforeUnmount(()=>{
             :stop-disabled="unavailable||!!pendingStop||!!error||!!syncing||!!pendingCheck"
             :send-disabled="unavailable||!!error||!!syncing||!!pendingCheck||!canSend||current.stop==='unknown'"
             @stop="act('cancel')" @model="act('model', $event)" @effort="act('effort', $event)">
-              <QuickSwitch v-if="small && !drawer" :items="orderedRows" :current="current.id"
+              <QuickSwitch v-if="!small || !drawer" :items="orderedRows" :current="current.id"
                 :ready="!!epoch" :disabled="unavailable" @select="enterOpened" />
           </PlatformComposerTools>
         </form>
