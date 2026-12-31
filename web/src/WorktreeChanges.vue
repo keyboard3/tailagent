@@ -218,9 +218,10 @@ const lines = computed(() => {
 
 <template>
   <button ref="trigger" type="button" class="tree-trigger" popovertarget="thread-worktree" @click="toggleTree"
-    :aria-expanded="docked && selected ? showFiles : undefined"
+    :aria-expanded="docked && selected ? showFiles : undefined" :title="tree.name + ' · ' + tree.branch"
     :aria-label="'工作树 ' + tree.name + '，分支 ' + tree.branch" :aria-description="count == null ? undefined : count + ' 个变更文件'">
-    <GitBranch :size="15"/><span>{{ tree.name }} · {{ tree.branch }}</span>
+    <GitBranch :size="15" aria-hidden="true"/>
+    <span class="tree-label"><span>{{ tree.name }}</span><span class="tree-branch">{{ tree.branch }}</span></span>
     <b v-if="count" class="change-count">{{ count }}</b>
   </button>
   <div id="thread-worktree" ref="panel" popover="auto" @beforetoggle="positionPanel" @toggle="panel?.matches(':popover-open') && refresh()">
@@ -308,7 +309,6 @@ p { margin: 12px 16px; color: var(--phone-muted); }
 .meta { color: var(--phone-muted); background: var(--surface); padding-inline: 12px; }
 @media (max-width: 760px) {
   .code { font-size: 12px; }
-  .tree-trigger { max-width: none; padding-inline: 3px; }
 }
 .desktop[open] { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
 .desktop.with-files[open] { grid-template-columns:clamp(190px, 23%, 320px) minmax(0,1fr); }

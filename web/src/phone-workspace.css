@@ -501,8 +501,16 @@
 .phone-header:has(.diff.docked[open]) .breadcrumb { font-size: 11px; }
 .tree-trigger:hover { background: var(--line); }
 .tree-trigger svg { flex: none; }
-.tree-trigger span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-@media (max-width: 760px) { .tree-trigger span { display: none; } }
+.tree-label { min-width: 0; display: flex; align-items: baseline; gap: 4px; text-align: start; }
+.tree-label > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tree-branch { color: var(--phone-muted); }
+.tree-branch::before { content: '· '; }
+@media (max-width: 760px) {
+  .tree-trigger { max-width: min(40vw, 180px); padding: 3px; }
+  .tree-label { flex-direction: column; align-items: stretch; gap: 0; line-height: 1.2; }
+  .tree-branch { font-size: 11px; }
+  .tree-branch::before { content: none; }
+}
 .execution-host { display: flex; align-items: center; gap: 4px; max-width: min(16vw, 180px); color: var(--phone-muted); font-size: 12px; }
 .execution-host svg { flex: none; }
 .execution-host span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
