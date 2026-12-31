@@ -7,6 +7,7 @@ import {parseUpload} from './http-routes/uploads.mjs';
 import {validControl} from './windows-controller.mjs';
 import {browserBridge} from './collaboration.mjs';
 import {managementRequest} from './maintenance.mjs';
+import {deploymentInfo} from './build-identity.mjs';
 import {isWebAsset} from './web-assets.mjs';
 import {serveReader} from './reader.mjs';
 import {sendArtifact} from './dsh-artifacts.mjs';
@@ -33,7 +34,7 @@ function json(res, status, body) {
 }
 
 export function createRoutes({gateway,owner,workspace,startup,maintenance,records,tailnetHost,push,ios,diagnostics,windows,web,firstConnection,
-  windowsEvents,identify,devices,subscribe,subscribeList,serveAsset,uploads}) {
+  backendId,windowsEvents,identify,devices,subscribe,subscribeList,serveAsset,uploads}) {
   return async (req,res) => {
     res.setHeader('Cache-Control','no-store');
     res.setHeader('Referrer-Policy','no-referrer');
@@ -168,6 +169,7 @@ export function createRoutes({gateway,owner,workspace,startup,maintenance,record
           if(route==='/maintenance'){
             if(linkHeader!==undefined)return fail(403,'请直接访问本机管理页。')
             result=await managementRequest(owner,maintenance,body,ctx)
+            if(result.managed)result={...result,deployment:await deploymentInfo(serveAsset,backendId)}
           }else if(route==='/devices'||route.startsWith('/devices/')||route.startsWith('/via/')){
             if(!devices||!remote||!principal)return fail(403,'需要已验证的 Tailscale 私网入口。')
             const cookie='__Secure-md-device='

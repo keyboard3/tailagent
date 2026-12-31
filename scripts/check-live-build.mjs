@@ -21,10 +21,14 @@ export async function checkLiveBuild(dist,request=fetch){
     if(response.status!==200)throw Error()
     return response
   }
-  const expected=entries(await readFile(join(dist,'index.html'),'utf8'))
+  const html=await readFile(join(dist,'index.html'),'utf8')
+  const expected=entries(html)
   if(!expected.js||!expected.css)throw Error()
-  const actual=entries(await (await get('/')).text())
+  const served=await (await get('/')).text()
+  const actual=entries(served)
   const checks={}
+  const marker=html.match(/<meta name="tailagent-build" content="[^"]+"/)?.[0]
+  if(marker)checks.build=served.includes(marker)
   for(const [name,path] of Object.entries(expected)){
     checks[name]=false
     if(actual[name]!==path)continue

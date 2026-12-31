@@ -11,6 +11,10 @@ import {createWebAssets} from './web-assets.mjs';
 import {createWebProcess} from './web-process.mjs';
 import {createRoutes} from './http-routes.mjs';
 import {createFirstConnection} from './first-connection.mjs';
+import {sourceId} from './build-identity.mjs';
+
+// A staged route switch keeps the original listener and its shared services.
+const backendId=sourceId(fileURLToPath(new URL('.',import.meta.url)));
 
 export function mobileServer(gateway, {
   owner,
@@ -37,7 +41,7 @@ export function mobileServer(gateway, {
   // These objects belong to the listener, never to an individual release.
   const firstConnection=!diagnostics && createFirstConnection({...connectionOptions,gateway,owner,tailnetHost});
   const shared={gateway,owner,workspace,startup,maintenance,records,tailnetHost,push,ios,diagnostics,windows,firstConnection,
-    windowsEvents,identify,devices,subscribe,subscribeList,uploads:{count:0}};
+    backendId,windowsEvents,identify,devices,subscribe,subscribeList,uploads:{count:0}};
   let current={web,createRoutes,handle:createRoutes({...shared,web,serveAsset})};
   let staged,closed=false;
   const server=createServer({requestTimeout:15000},async (req,res)=>{

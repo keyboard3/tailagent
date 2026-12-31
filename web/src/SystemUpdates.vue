@@ -8,6 +8,7 @@ const writing = ref(false)
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted } from 'vue'
+import { currentBuild } from './updates'
 import { CircleAlert, CircleCheck, Clock3, Download, LoaderCircle, Monitor, PackageCheck, RefreshCw, RotateCcw, X } from 'lucide-vue-next'
 
 const phases = {
@@ -18,6 +19,7 @@ type Phase = keyof typeof phases
 type Action = 'check' | 'update' | 'restart' | 'rollback' | 'cancel'
 type Operation = { action: Action; revision?: string }
 type Status = {
+  deployment?: { base?: string; web?: string; backend: string; expectedBackend?: string; modified?: boolean }
   managed: boolean
   version: string
   latest: string
@@ -39,6 +41,8 @@ const mobileHeaders = { 'X-Mobile-Request': '1' }
 const dialog = ref<HTMLDialogElement>()
 const backButton = ref<HTMLButtonElement>()
 const status = ref<Status>()
+const deployment = computed(() => status.value?.deployment)
+const backendDiffers = computed(() => deployment.value?.expectedBackend && deployment.value.expectedBackend !== deployment.value.backend)
 const confirmation = ref<Operation>()
 const unavailable = ref('')
 const readFailure = ref('')
@@ -52,8 +56,8 @@ const inProgress = computed(() => ['checking', 'building', 'waiting', 'restartin
 const hasUpdate = computed(() => isRevision(status.value?.latest) && status.value?.latest !== status.value?.version)
 const phaseTitle = computed(() => {
   if (phase.value !== 'idle') return phases[phase.value]
-  if (hasUpdate.value) return '发现新版本'
-  return status.value?.latest && status.value.latest === status.value.version ? '已是最新版本' : '等待检查更新'
+  if (hasUpdate.value) return '主分支与受管版本不同'
+  return status.value?.latest && status.value.latest === status.value.version ? '受管版本与主分支一致' : '等待检查更新'
 })
 const phaseMessage = computed(() => {
   if (phase.value === 'waiting' && status.value?.activeCount) {
@@ -242,10 +246,17 @@ onBeforeUnmount(() => { open = false; stopPolling() })
 
         <template v-else-if="status">
           <dl class="update-versions">
-            <div><dt>当前版本</dt><dd><code v-if="status.version" :title="status.version">{{ shortVersion(status.version) }}</code><span v-else>未记录</span></dd></div>
+            <div><dt>受管版本</dt><dd><code v-if="status.version" :title="status.version">{{ shortVersion(status.version) }}</code><span v-else>未记录</span></dd></div>
             <div><dt>主分支最新</dt><dd><code v-if="status.latest" :title="status.latest">{{ shortVersion(status.latest) }}</code><span v-else>待检查</span></dd></div>
             <div><dt>可回滚版本</dt><dd><code v-if="status.previous" :title="status.previous">{{ shortVersion(status.previous) }}</code><span v-else>暂无</span></dd></div>
           </dl>
+          <div v-if="deployment" class="deployment-info">
+            <div>网页基于 <code :title="deployment.base">{{ deployment.base?.slice(0, 12) || '未知提交' }}</code>{{ deployment.modified ? '（含本地修改）' : '' }}</div>
+            <div>界面版本 <code>{{ deployment.web || '未识别' }}</code></div>
+            <div>服务端代码 <code>{{ deployment.backend }}</code></div>
+            <div v-if="backendDiffers">服务端代码与网页构建时不同。</div>
+            <div v-if="currentBuild && deployment.web && currentBuild !== deployment.web">当前页面仍在使用其他版本，请刷新。</div>
+          </div>
 
           <div class="update-status" :class="{ 'update-status-active': hasUpdate || inProgress }" role="status">
             <Clock3 v-if="phase === 'waiting'" :size="19" aria-hidden="true" />
@@ -336,6 +347,7 @@ onBeforeUnmount(() => { open = false; stopPolling() })
 .update-versions dt { color: var(--muted); font-size: 12px; }
 .update-versions dd { margin: 5px 0 0; font-size: 12px; }
 .update-versions code { overflow-wrap: anywhere; }
+.deployment-info { font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
 .update-status { display: flex; align-items: flex-start; gap: 9px; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
 .update-status-active { background: var(--control-active); }
 .update-status svg { flex: none; color: var(--green); }

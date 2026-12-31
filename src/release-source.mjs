@@ -300,7 +300,7 @@ export function createReleaseSource({root, run = execute, env = process.env}) {
       try {
         await command(process.execPath, [vue, '--noEmit'], source, privateEnv, 180_000)
         // The default Vite loader may write its bundled config to the running installation's node_modules.
-        await command(process.execPath, [vite, 'build', '--configLoader', 'native'], source, privateEnv, 180_000)
+        await command(process.execPath, [vite, 'build', '--configLoader', 'native'], source, {...privateEnv,TAILAGENT_BUILD_REVISION:sha}, 180_000)
       } catch (error) {
         throw new ReleaseError(messages.build, error)
       }
