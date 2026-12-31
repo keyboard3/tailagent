@@ -104,7 +104,18 @@ try {
     if (mobile) await page.locator('.phone-thread').filter({ hasText: rows[0].title }).click()
     const link = page.getByRole('link', { name: '预览项目' })
     await link.scrollIntoViewIfNeeded()
-    const direct = page.getByRole('button', { name: '浮窗', exact: true })
+    const openPreview = page.getByRole('menuitem', { name: '浮窗打开' })
+    async function hold(dx, dy) {
+      return link.evaluate(async (el, [dx, dy]) => {
+        const point = (x, y) => new Touch({ identifier: 1, target: el, clientX: x, clientY: y })
+        const send = (type, touches) => el.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches }))
+        send('touchstart', [point(50, 100)])
+        send('touchmove', [point(51, 100)])
+        send('touchmove', [point(50 + dx, 100 + dy)])
+        await new Promise(resolve => setTimeout(resolve, 550))
+        return send('touchend', [])
+      }, [dx, dy])
+    }
     const reader = page.getByRole('article', { name: '网页正文' })
     const endpoint = origin + '/api/reader?*'
     await page.route(endpoint, route => {
@@ -117,8 +128,15 @@ try {
       html: '<nav>排除导航</nav><main><h1>文档标题</h1><img src="test.gif" onload="throw Error()"><p>正文<a href="./more">更多</a></p><script>throw Error()</script><a href="javascript:alert(1)">危险</a><pre>code</pre></main>'
       }})
     })
-    if (mobile) await direct.tap()
-    else await direct.click()
+    if (mobile) {
+      assert.equal(await hold(8, 8), true)
+      assert.equal(await openPreview.isVisible(), false)
+      assert.equal(await hold(6, 8), false)
+      await openPreview.tap()
+    } else {
+      await link.click({ button: 'right' })
+      await openPreview.click()
+    }
     await reader.getByText('文档标题').waitFor()
     await reader.locator('img[src^="blob:"]').evaluate(img => img.decode())
     assert.equal(await reader.locator('[onload]').count(), 0)
@@ -146,7 +164,8 @@ try {
         assert.ok(await reader.locator('a[href^="https://"]').count())
         await page.getByRole('button', { name: '关闭浮窗' }).click()
         const reopened = Date.now()
-        await direct.click()
+        await link.click({ button: 'right' })
+        await openPreview.click()
         await reader.locator('h1').filter({hasText: title}).waitFor()
         console.log('PASS MDN', mobile ? 'touch' : 'desktop', title, first, Date.now() - reopened)
       }
@@ -157,20 +176,13 @@ try {
     await page.frameLocator('.floating-link-window iframe').getByText('预览已加载').waitFor()
     await page.getByRole('button', { name: '关闭浮窗' }).click()
     await page.locator('.floating-link-window').waitFor({ state: 'detached' })
-    assert.ok(await direct.evaluate(el => el === document.activeElement))
+    assert.ok(await link.evaluate(el => el === document.activeElement))
     // Check cancellation without opening an OS menu in the test runner.
-    assert.ok(await link.evaluate(async (el, touch) => {
-      const options = { bubbles: true, cancelable: true, isPrimary: true, pointerType: touch ? 'touch' : 'mouse' }
-      if (touch) {
-        el.dispatchEvent(new PointerEvent('pointerdown', options))
-        await new Promise(resolve => setTimeout(resolve, 600))
-      } else if (!el.dispatchEvent(new KeyboardEvent('keydown', { ...options, shiftKey: true, key: 'F10' }))) return false
-      const allowed = el.dispatchEvent(new PointerEvent('contextmenu', options))
-      el.dispatchEvent(new PointerEvent('pointerup', options))
-      return allowed && !document.querySelector('.floating-link-menu, .floating-link-window')
-    }, mobile))
-    if (mobile) await direct.tap()
-    else await direct.press('Enter')
+    assert.equal(await link.evaluate(el => el.dispatchEvent(
+      new PointerEvent('contextmenu', { bubbles: true, cancelable: true })
+    )), false)
+    if (mobile) await openPreview.tap()
+    else await openPreview.press('Enter')
     const panel = page.getByRole('region', { name: '网页浮窗' })
     const frame = panel.frameLocator('iframe')
     await panel.getByRole('button', { name: '原网页' }).click()
@@ -193,6 +205,8 @@ try {
     assert.equal(await external.getAttribute('target'), '_blank')
 
     if (mobile) {
+      // Reveal the composer if reading mode hid it while the preview was open.
+      await page.locator('.phone-timeline').dispatchEvent('click')
       const draft = page.getByRole('textbox', { name: '会话草稿' })
       const followup = '继续开发手机版'
       await draft.fill(followup)

@@ -44,8 +44,12 @@ watch(() => props.source, (source, _, cleanup) => {
   const controller = new AbortController()
   const { signal } = controller
   let timer: number | undefined
+  let start: Touch | undefined
   let held = false
-  function cancel() { window.clearTimeout(timer) }
+  function cancel() {
+    window.clearTimeout(timer)
+    start = undefined
+  }
   source.classList.add('floating-link-preview-source')
   source.addEventListener('contextmenu', event => {
     const link = linkAt(event)
@@ -62,13 +66,20 @@ watch(() => props.source, (source, _, cleanup) => {
     held = false
     const link = linkAt(event)
     if (!link || event.touches.length !== 1) return
-    const { clientX, clientY } = event.touches[0]
+    start = event.touches[0]
+    const { clientX, clientY } = start
     timer = window.setTimeout(() => {
+      start = undefined
       held = true
       void show(link, clientX, clientY)
     }, 480)
   }, { signal, passive: true })
-  source.addEventListener('touchmove', cancel, { signal, passive: true })
+  source.addEventListener('touchmove', event => {
+    if (!start) return
+    const touch = event.touches[0]
+    if (event.touches.length !== 1 || touch.identifier !== start.identifier ||
+        Math.hypot(touch.clientX - start.clientX, touch.clientY - start.clientY) > 10) cancel()
+  }, { signal, passive: true })
   source.addEventListener('touchcancel', () => { cancel(); held = false }, { signal })
   source.addEventListener('touchend', event => {
     cancel()
