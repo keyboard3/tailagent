@@ -35,6 +35,7 @@ import { parseMessage } from './markdown'
 import { platformSuggestion } from './platformSuggestion'
 import AnswerActions from './AnswerActions.vue'
 import PlatformSteps from './PlatformSteps.vue'
+import ToolPermission from './ToolPermission.vue'
 import HermesReport, { hermesNotice } from './HermesReport.vue'
 import { useImmersiveConversation } from './immersive'
 import PlatformPanels, { type Capabilities, type SessionInfo, type ProjectRequest } from './PlatformPanels.vue'
@@ -43,7 +44,7 @@ type Row = {channel?:string; id:string; title:string; project:string; projectKey
 type Message = {role:'user'|'answer'|'tool';text:string}
 type Page = {id:string; messages:Message[]; partial:boolean; historyCursor?:string}
 type Detail = PlatformSettings & Row & Page & {revision:number; info?:SessionInfo
-  permission?: {id:string;title:string}
+  permission?: {id:string;title:string;allowLabel:string}
   tools:number; phase:string; notice:string; stop?:string; runId?:string; desktop?:boolean; attachments?:boolean
   activity?: {name:string;state:string}[] }
 const props = defineProps<{startNew?:boolean;name:External;scope:string;remote?:boolean;resume?:WorkspaceResume;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
@@ -901,15 +902,8 @@ onBeforeUnmount(()=>{
         <JumpToLatest :key="current?.id" :message="transcript.at(-1)?.index" @follow="follow" />
       </div>
       <footer class="phone-composer-wrap" ref="footer" :inert="immersive">
-        <section v-if="current?.permission" :key="current.permission.id" class="tool-permission" aria-label="工具审批" aria-live="polite">
-          <strong>允许 DSH Phone 在手机上执行此操作？</strong>
-          <div class="tool-title" dir="auto">{{ current.permission.title }}</div>
-          <p v-if="remote">请到直连的主控端审批。</p>
-          <div v-else class="permission-actions">
-            <button type="button" :disabled="unavailable || !!syncing || !!pendingStop" @click="decidePermission(false)">拒绝</button>
-            <button type="button" :disabled="unavailable || !!syncing || !!pendingStop" @click="decidePermission(true)">仅允许本次</button>
-          </div>
-        </section>
+        <ToolPermission v-if="current?.permission" :key="current.permission.id" :request="current.permission"
+          :agent="names[name]" :remote="remote" :disabled="unavailable || !!syncing || !!pendingStop" @decide="decidePermission" />
         <p v-if="error" role="alert">{{ error }}<button class="phone-more" v-if="current" type="button" :disabled="unavailable" @click="enter(current.id)">重新核对</button><button class="phone-more" v-else @click="openList"><ChevronLeft :size="16"/>返回列表</button></p>
         <p v-else-if="pendingCheck && current" role="alert">{{ pendingCheck }}<button class="phone-more" type="button" :disabled="unavailable" @click="enter(current.id,false,true)">重新核对</button></p>
         <p v-else-if="syncing" role="status">{{ syncing }} 正在重新核对…</p>
@@ -949,12 +943,6 @@ onBeforeUnmount(()=>{
 <style scoped>
 .ext-timeline { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .sending-file { overflow-wrap:anywhere; }
-.tool-permission { margin: 0 0 8px; padding: 12px; background: var(--surface, Canvas); border: 1px solid var(--green); border-radius: 16px; font-size:14px; }
-.tool-title { margin:8px 0; white-space:pre-wrap; overflow-wrap:anywhere; max-height:18dvh; overflow:auto; }
-.permission-actions { display:flex; justify-content:flex-end; gap:10px; }
-.permission-actions button { border:1px solid var(--green); color:var(--green); background:transparent; border-radius:12px; min-height:42px; padding:0 16px; font-weight:600; }
-.permission-actions button:last-child { background:var(--green); color:var(--surface, Canvas); }
-.permission-actions button:disabled { opacity:.55; }
 .external .ext-older { color:var(--green); font-size:13px; }
 .ext-history { text-align:center; margin-bottom:12px; }
 .external p { color: var(--muted); font-size: 13px; line-height: 1.6; }

@@ -1,4 +1,5 @@
 import {createUploadStore} from './uploads.mjs'
+import {requestPermission,clearPermissions,decidePermission} from './acp-permissions.mjs'
 import {peerText} from './attachment-text.mjs'
 import {preparePlatformInput} from './platform-upload.mjs'
 import {createHash,randomUUID} from 'node:crypto'
@@ -43,39 +44,6 @@ function overviewRow(p,row){
 function enrich(row,metadata){
   if(valid(metadata?.title))row.title=metadata.title.slice(0,120)
   if(Number.isFinite(metadata?.updatedAt))row.updatedAt=metadata.updatedAt
-}
-const cancelled=()=>({outcome:{outcome:'cancelled'}})
-function clearPermissions(s){
-  for(const item of [...(s.permissions??[])])item.finish(false)
-}
-function requestPermission(s,data){
-  if(!s?.run||!s.runId||s.cancelling||s.stop||!Array.isArray(data.options))return cancelled()
-  const choices=data.options.filter(o=>o?.kind==='allow_once'||(o?.kind==null&&o?.optionId==='allow-once'))
-  const optionId=choices[0]?.optionId
-  const tool=data.toolCall
-  if(choices.length!==1||!valid(optionId)||data.options.filter(o=>o?.optionId===optionId).length!==1||
-     typeof tool?.title!=='string'||!tool.title.trim()||tool.title.length>4096||!valid(tool.toolCallId))return cancelled()
-  const queue=s.permissions??=[]
-  if(queue.length>=16||queue.some(item=>item.toolId===tool.toolCallId))return cancelled()
-  const view={id:randomUUID(),title:tool.title}
-  return new Promise(resolve=>{
-    const item={view,toolId:tool.toolCallId,finish(allow){
-      const index=queue.indexOf(item)
-      if(index<0)return
-      clearTimeout(timer)
-      queue.splice(index,1)
-      s.revision++
-      resolve(allow?{outcome:{outcome:'selected',optionId}}:cancelled())
-    }}
-    const timer=setTimeout(()=>{
-      s.notice='工具审批已超时，本次未授权。'
-      item.finish(false)
-    },300000)
-    timer.unref()
-    s.notice=''
-    queue.push(item)
-    s.revision++
-  })
 }
 const snapshot=s=>({...summary(s),info:s.info,messages:s.messages,revision:s.revision,notice:s.notice,
   ...(s.permissions?.length&&{permission:s.permissions[0].view}),
@@ -188,16 +156,8 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         }else if(s&&(s.run||s.replaying))update(s,data.update)
       },
       onRequest(method,data){
-        // No file or terminal capabilities and no implicit permission grants.
         if(method!=='session/request_permission')return
-        const s=p.sessions.get(data?.sessionId)
-        if(name==='dshphone'&&!p.dead)return requestPermission(s,data)
-        if(s){
-          s.notice='本次工具请求未授权，请在原平台处理。'
-          if(s.run&&!s.cancelling)s.phase='工具请求未授权'
-          s.revision++
-        }
-        return {outcome:{outcome:'cancelled'}}
+        return requestPermission(p.dead?undefined:p.sessions.get(data?.sessionId),data)
       },
       onExit(){
         p.dead=true
@@ -813,13 +773,8 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       const s=p.sessions.get(row.sessionId)
       if(!s||s.id!==id||s.replaying)fail('请重新打开会话。')
       if(!data)return String(s.revision)===version?{unchanged:true}:snapshot(s)
-      if(action==='permission'&&name==='dshphone'&&version===undefined){
-        if(access.proxy)fail('请在直连的主控端审批。',403)
-        const item=s.permissions?.[0]
-        if(!item||item.view.id!==data.requestId||!s.run||s.cancelling||s.stop||
-           s.runId!==data.runId||typeof data.allow!=='boolean')fail('审批请求已变化，请刷新会话。')
-        item.finish(data.allow)
-        s.notice=data.allow?'已选择仅允许本次。':'已拒绝本次工具请求。'
+      if(action==='permission'&&version===undefined){
+        decidePermission(s,data,access)
         return snapshot(s)
       }
       if((action==='model'||action==='effort')&&version===undefined)return await selectConfig(p,s,data)

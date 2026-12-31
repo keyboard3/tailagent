@@ -14,7 +14,7 @@ const host='test-machine.sample.ts.net:10444'
 const origin='https://'+host
 async function setup(t){
  const root=await mkdtemp(join(tmpdir(),'platform-check-'))
- const {platforms,events}=fixture(root)
+ const {platforms,events,pending}=fixture(root)
  const state={BackendState:'Running',Self:{ID:'testnode',UserID:1,Online:true,DNSName:'test-machine.sample.ts.net.'},User:{1:{ID:1,LoginName:'sample@example.test'}}}
  const {server}=createCompanion({host,platforms,identify:createServeIdentity(host,{read:async()=>state})})
  server.listen(0,'127.0.0.1')
@@ -30,8 +30,27 @@ async function setup(t){
   r.on('error',reject)
   r.end(body)
  })
- return {call,events,state}
+ return {call,events,state,pending}
 }
+test('companion accepts an explicit decision for an active ACP permission',async t=>{
+ const {call,pending}=await setup(t)
+ const api=async(path,data)=>{
+  const res=await call('/api/platforms/deepseek'+path,data&&JSON.stringify(data))
+  assert.equal(res.status,200)
+  return JSON.parse(res.body)
+ }
+ const {rows,epoch}=await api('',{action:'connect'})
+ const path='/'+rows[0].id
+ const {revision}=await api(path,{action:'open',epoch})
+ const {runId}=await api(path,{action:'send',text:'test',revision,epoch})
+ const agent=pending.get('deepseek')
+ const answer=agent.onRequest('session/request_permission',{sessionId:'same-id',
+   options:[{kind:'allow_once',optionId:'allow-build'}],toolCall:{toolCallId:'build'}})
+ const {permission}=await api(path)
+ await api(path,{action:'permission',allow:true,epoch,runId,requestId:permission.id})
+ assert.deepEqual(await answer,{outcome:{outcome:'selected',optionId:'allow-build'}})
+ agent.resolve({stopReason:'end_turn'})
+})
 test('separate tailnet origin, same owner and same-origin writes only',async t=>{
  const {call,events,state}=await setup(t)
  assert.equal((await call('/')).status,200)

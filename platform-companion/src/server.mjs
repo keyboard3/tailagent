@@ -12,7 +12,7 @@ const uploadLimit=20*1024**2+128*1024
 const activity=/^\/api\/platforms\/(hermes|deepseek)\/activity$/
 const route=/^\/api\/platforms(?:\/(hermes|deepseek)(?:\/([\w-]{43})(?:\/(\d{1,12}))?)?)?$/
 const actions=new Set(['connect','ensure','more','new','disconnect','browse','add','create'])
-const sessionActions=new Set(['open','older','read','send','cancel','model','effort'])
+const sessionActions=new Set(['open','older','read','send','cancel','model','effort','permission'])
 
 export function createCompanion({host,identify=createServeIdentity(host),platforms=createPlatforms(),assets=createWebAssets({dist:fileURLToPath(new URL('../dist/',import.meta.url)),windows:true})}){
   if(!/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:10444$/.test(host))throw Error('Invalid private host')

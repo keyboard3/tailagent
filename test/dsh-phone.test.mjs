@@ -5,6 +5,49 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {createPlatforms} from '../src/platforms.mjs'
 import {phones} from '../scripts/discover-dsh-phone.mjs'
+import {requestPermission,clearPermissions,decidePermission} from '../src/acp-permissions.mjs'
+
+test('approval remains pending, prefers once, labels persistent grants and times out',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const s={run:true,runId:'run',revision:1}
+  const always={kind:'allow_always',optionId:'persistent'}
+  const once={kind:'allow_once',optionId:'single'}
+  const ask=options=>requestPermission(s,{options})
+  const allow=()=>decidePermission(s,{runId:'run',allow:true,requestId:s.permissions[0].view.id},{})
+  const first=ask([always,once])
+  t.mock.timers.tick(100)
+  assert.equal(s.permissions[0].view.allowLabel,'仅允许本次')
+  allow()
+  assert.deepEqual(await first,{outcome:{outcome:'selected',optionId:'single'}})
+  const second=ask([always])
+  assert.equal(s.permissions[0].view.allowLabel,'始终允许')
+  t.mock.timers.tick(300000)
+  assert.deepEqual(await second,{outcome:{outcome:'cancelled'}})
+  assert.equal(s.permissions.length,0)
+})
+
+test('approval keeps legacy one-time IDs and rejects unknown, duplicate and excess requests',async t=>{
+  const session={run:true,runId:'run',revision:1}
+  t.after(()=>clearPermissions(session))
+  const cancelled={outcome:{outcome:'cancelled'}}
+  const ask=(toolCallId,options=[{optionId:'allow-once'}])=>
+    requestPermission(session,{toolCall:{toolCallId},options})
+  assert.deepEqual(await ask('unknown',[{kind:'allow_custom',optionId:'custom'}]),cancelled)
+  assert.deepEqual(await ask('ambiguous',[
+    {kind:'allow_once',optionId:'first'},{kind:'allow_once',optionId:'second'}
+  ]),cancelled)
+  const legacy=ask('legacy')
+  const [item]=session.permissions
+  assert.equal(item.view.allowLabel,'仅允许本次')
+  assert.deepEqual(await ask('legacy'),cancelled)
+  decidePermission(session,{runId:'run',allow:true,requestId:item.view.id},{})
+  assert.deepEqual(await legacy,{outcome:{outcome:'selected',optionId:'allow-once'}})
+  const queued=Array.from({length:16},(_,i)=>ask('tool-'+i))
+  assert.equal(session.permissions.length,16)
+  assert.deepEqual(await ask('overflow'),cancelled)
+  clearPermissions(session)
+  assert.deepEqual(await Promise.all(queued),queued.map(()=>cancelled))
+})
 
 async function approvalFixture(t){
   const workspace=await mkdtemp(join(tmpdir(),'phone-permission-'))
@@ -72,7 +115,7 @@ for(const event of ['cancel','end','exit'])test('phone approval fails closed on 
   const {call,ask,runId,end,exit}=await approvalFixture(t)
   const cancelled={outcome:{outcome:'cancelled'}}
   assert.deepEqual(await ask('x',{sessionId:'other'}),cancelled)
-  assert.deepEqual(await ask('x',{options:[{optionId:'always',kind:'allow_always'}]}),cancelled)
+  assert.deepEqual(await ask('x',{options:[{optionId:'deny',kind:'reject_once'}]}),cancelled)
   const reply=ask('x')
   if(event==='cancel')await call({action:'cancel',runId})
   if(event==='end')await end()

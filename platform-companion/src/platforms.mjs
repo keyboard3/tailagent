@@ -1,4 +1,5 @@
 import {createUploadStore} from './uploads.mjs'
+import {requestPermission,clearPermissions,decidePermission} from '../../src/acp-permissions.mjs'
 import {peerText} from './attachment-text.mjs'
 import {preparePlatformInput} from './platform-upload.mjs'
 import {createHash,randomUUID} from 'node:crypto'
@@ -44,11 +45,12 @@ function enrich(row,metadata){
   if(Number.isFinite(metadata?.updatedAt))row.updatedAt=metadata.updatedAt
 }
 const snapshot=s=>({...summary(s),info:s.info,messages:s.messages,revision:s.revision,notice:s.notice,
+  ...(s.permissions?.length&&{permission:s.permissions[0].view}),
   ...(s.modelConfig&&{modelOptions:[...s.modelConfig.choices.values()],
     modelValue:s.modelConfig.choices.has(s.modelConfig.value)?s.modelConfig.value:undefined}),
   ...(s.effortConfig&&{effortOptions:[...s.effortConfig.choices.values()].map(({value,label})=>({value,label})),
     effortValue:s.effortConfig.choices.has(s.effortConfig.value)?s.effortConfig.value:undefined}),
-  phase:s.run?s.phase:'',tools:s.tools.size,activity:[...s.tools.values()].slice(-12),
+  phase:s.permissions?.length?'等待工具审批':s.run?s.phase:'',tools:s.tools.size,activity:[...s.tools.values()].slice(-12),
   partial:s.partial,stop:s.stop,runId:s.cancelling?undefined:s.runId})
 function append(s,role,text){
   if(typeof text!=='string'||!text)return
@@ -143,17 +145,13 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         }else if(s&&(s.run||s.replaying))update(s,data.update)
       },
       onRequest(method,data){
-        // No file or terminal capabilities and no implicit permission grants.
         if(method!=='session/request_permission')return
-        const s=p.sessions.get(data?.sessionId)
-        if(s){
-          s.notice='本次工具请求未授权，请在原平台处理。'
-          if(s.run&&!s.cancelling)s.phase='工具请求未授权'
-          s.revision++
-        }
-        return {outcome:{outcome:'cancelled'}}
+        return requestPermission(p.dead?undefined:p.sessions.get(data?.sessionId),data)
       },
-      onExit(){p.dead=true}
+      onExit(){
+        p.dead=true
+        for(const s of p.sessions.values())clearPermissions(s)
+      }
     })
     p.client=client
     try{
@@ -554,6 +552,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         for(const tool of s.tools.values()){
           if(tool.state==='running')tool.state='failed'
         }
+        clearPermissions(s)
         s.run=false;s.runId=undefined;s.revision++
       })
     return snapshot(s)
@@ -746,9 +745,14 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       const s=p.sessions.get(row.sessionId)
       if(!s||s.id!==id||s.replaying)fail('请重新打开会话。')
       if(!data)return String(s.revision)===version?{unchanged:true}:snapshot(s)
+      if(action==='permission'&&version===undefined){
+        decidePermission(s,data,access)
+        return snapshot(s)
+      }
       if((action==='model'||action==='effort')&&version===undefined)return await selectConfig(p,s,data)
       if(action==='send')return await send(p,s,data,recheck)
       if(action==='cancel'&&s.run&&!s.cancelling&&data.runId===s.runId){
+        clearPermissions(s)
         s.cancelling=true;s.phase='正在停止';s.revision++
         try{await p.client.cancelSession(s.sessionId)}
         catch(e){

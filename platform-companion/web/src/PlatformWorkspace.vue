@@ -28,6 +28,7 @@ import FloatingLinkPreview from '../../../web/src/FloatingLinkPreview.vue'
 import { parseMessage } from './markdown'
 import { platformSuggestion } from '../../../web/src/platformSuggestion'
 import PlatformSteps from '../../../web/src/PlatformSteps.vue'
+import ToolPermission from '../../../web/src/ToolPermission.vue'
 import HermesReport, { hermesNotice } from '../../../web/src/HermesReport.vue'
 import { useImmersiveConversation } from './immersive'
 import PlatformPanels, { type Capabilities, type SessionInfo, type ProjectRequest } from '../../../web/src/PlatformPanels.vue'
@@ -36,6 +37,7 @@ type Row = {channel?:string; id:string; title:string; project:string; projectKey
 type Message = {role:'user'|'answer'|'tool';text:string}
 type Page = {id:string; messages:Message[]; partial:boolean; historyCursor?:string}
 type Detail = PlatformSettings & Row & Page & {revision:number; info?:SessionInfo
+  permission?: {id:string;title:string;allowLabel:string}
   tools:number; phase:string; notice:string; stop?:string; runId?:string; desktop?:boolean; attachments?:boolean
   activity?: {name:string;state:string}[] }
 const props = defineProps<{name:External;scope:string;remote?:boolean;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
@@ -197,7 +199,7 @@ if(!CSS.supports('field-sizing: content')){
     input.style.height=input.scrollHeight+'px'
   },{flush:'post'})
 }
-const chrome = useImmersiveConversation({active:computed(()=>small.value && !drawer.value && !!current.value),
+const chrome = useImmersiveConversation({active:computed(()=>small.value && !drawer.value && !!current.value && !current.value.permission),
   blocked:computed(()=>drawer.value),timeline,header,footer})
 const { immersive } = chrome
 const reconnecting = ref(false)
@@ -595,6 +597,29 @@ function agree(message:Message,text:string){
   if(choice?.message!==message||!choice.actions.some(a=>a.text===text))return
   void act('send',text)
 }
+async function decidePermission(allow:boolean){
+  const view=current.value
+  const connection=epoch.value
+  if(!view?.permission||!view.runId||unavailable.value||props.remote||syncing.value||pendingStop.value)return
+  const requestId=view.permission.id
+  acting.value=true
+  try{
+    await reading?.catch(()=>{})
+    if(gone||connection!==epoch.value||current.value?.id!==view.id||
+       current.value?.permission?.id!==requestId||current.value.runId!==view.runId)return
+    const result=await props.api(base+'/'+view.id,{action:'permission',epoch:connection,runId:view.runId,requestId,allow})
+    if(gone||connection!==epoch.value||current.value?.id!==view.id)return
+    if(result?.id!==view.id||!Array.isArray(result.messages))throw new Error('审批结果待核对，请刷新会话。')
+    error.value=''
+    accept(result)
+  }catch(e){
+    if(!gone)showError(e)
+  }finally{
+    acting.value=false
+    forceRefresh=true
+    schedule()
+  }
+}
 async function act(action:'send'|'cancel'|Setting,value?:string){
   let view=current.value
   if(!view||view.channel||unavailable.value||error.value||syncing.value||pendingCheck.value)return
@@ -832,6 +857,8 @@ onBeforeUnmount(()=>{
         <JumpToLatest :key="current?.id" :message="transcript.at(-1)?.index" @follow="follow" />
       </div>
       <footer class="phone-composer-wrap" ref="footer" :inert="immersive">
+        <ToolPermission v-if="current?.permission" :key="current.permission.id" :request="current.permission"
+          :agent="names[name]" :remote="remote" :disabled="unavailable || !!syncing || !!pendingStop" @decide="decidePermission" />
         <p v-if="error" role="alert">{{ error }}<button class="phone-more" v-if="current" type="button" :disabled="unavailable" @click="enter(current.id)">重新核对</button><button class="phone-more" v-else @click="openList"><ChevronLeft :size="16"/>返回列表</button></p>
         <p v-else-if="pendingCheck && current" role="alert">{{ pendingCheck }}<button class="phone-more" type="button" :disabled="unavailable" @click="enter(current.id,false,true)">重新核对</button></p>
         <p v-else-if="syncing" role="status">{{ syncing }} 正在重新核对…</p>
