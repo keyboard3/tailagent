@@ -60,6 +60,12 @@ try {
   }
   await page.goto(origin)
   await page.getByRole('heading', { name: restored.title, exact: true }).waitFor()
+  const sidebarQuick = page.locator('.phone-navigation .quick-trigger')
+  const menu = page.getByRole('button', { name: '最近会话', exact: true })
+  await menu.click()
+  await page.locator('.account-trigger').waitFor()
+  assert.equal(await sidebarQuick.count(), 0)
+  await menu.click()
   await quick.click()
   await row(pending.title).waitFor()
   assert.deepEqual(await names(), [pending.title])
@@ -125,7 +131,6 @@ try {
 
   await page.setViewportSize({ width: 1200, height: 800 })
   const composerQuick = page.locator('.phone-composer .quick-trigger')
-  const sidebarQuick = page.locator('.phone-navigation .quick-trigger')
   await composerQuick.waitFor()
   assert.equal(await sidebarQuick.count(), 0)
   const quickBox = await composerQuick.boundingBox()
@@ -135,9 +140,10 @@ try {
   await select(second)
 
   await page.getByRole('button', { name: '新建会话', exact: true }).click()
-  await sidebarQuick.waitFor()
+  await composerQuick.waitFor({ state: 'detached' })
+  assert.equal(await sidebarQuick.count(), 0)
   assert.equal(await composerQuick.count(), 0)
-  await select(first)
+  await page.locator('.phone-navigation').getByText(first.title, { exact: true }).first().click()
   await composerQuick.waitFor()
   assert.equal(await sidebarQuick.count(), 0)
   assert.deepEqual(errors, [])

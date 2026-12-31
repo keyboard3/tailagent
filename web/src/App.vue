@@ -2097,8 +2097,6 @@ onBeforeUnmount(() => {
           <button v-if="scope" class="text-button" type="button" :disabled="cacheCleared" @click="clearPreviews"><Trash2 :size="16" /> {{ cacheCleared ? '会话缓存已清除，本页暂停缓存' : '清除会话缓存' }}</button>
         </div>
         <div class="sidebar-footer-actions">
-          <QuickSwitch v-if="!narrowLayout && !selected" :items="quickThreads" current="" :ready="firstListReady"
-            :disabled="controlling || preparing || handoffLoading" @select="quickOpen" />
           <button class="text-button sidebar-menu" type="button" :aria-expanded="settingsOpen" @click="settingsOpen = !settingsOpen">
             <Settings :size="17" /> 本地设置 <ChevronUp v-if="settingsOpen" :size="15" /><ChevronDown v-else :size="15" />
           </button>

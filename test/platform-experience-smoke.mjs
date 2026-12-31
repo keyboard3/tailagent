@@ -277,7 +277,7 @@ async function scene(browser,companion,mobile,name,preview=false){
       return
     }
     await button('选择项目').waitFor()
-    await page.locator('.external-side').getByRole('button',{name:'快速切换会话',exact:true}).waitFor()
+    assert.equal(await page.locator('.external-side .quick-trigger').count(),0)
     await account({})
     await button('选择项目').click()
     await panelButton('添加已有项目').click()

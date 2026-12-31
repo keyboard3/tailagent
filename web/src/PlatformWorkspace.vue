@@ -837,10 +837,8 @@ onBeforeUnmount(()=>{
         <button class="phone-more" v-if="more && epoch" :disabled="unavailable" @click="connect(true)">更多会话</button>
       </nav>
       </template>
-      <div class="external-bar">
-        <QuickSwitch v-if="small ? drawer : !current || current.channel" :items="orderedRows" :current="current?.id||''"
-          :ready="!!epoch" :disabled="acting" @select="enterOpened" />
-        <button v-if="epoch" class="ext-disconnect phone-more" :disabled="unavailable || (!desktop&&list.some(row=>row.running))" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
+      <div v-if="epoch" class="external-bar">
+        <button class="ext-disconnect phone-more" :disabled="unavailable || (!desktop&&list.some(row=>row.running))" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
       </div>
       <button v-if="epoch" class="ext-account phone-new-action" aria-haspopup="dialog" :disabled="unavailable"
         @click="panel='account'"><CircleUserRound :size="18"/>账号与用量</button>

@@ -122,7 +122,6 @@ onBeforeUnmount(() => { ++request })
 
 <template>
   <footer v-if="visible" class="account-footer">
-    <slot />
     <button ref="opener" class="account-trigger" type="button" aria-haspopup="dialog"
       :aria-expanded="open" @click="show">
       <span class="account-icon"><CircleUserRound :size="19" aria-hidden="true" /></span>

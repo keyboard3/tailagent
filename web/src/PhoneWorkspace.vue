@@ -2095,10 +2095,7 @@ onBeforeUnmount(() => {
         <button v-if="shared&&listCursor" type="button" class="phone-more" :disabled="busy||loadingListPage" @click="loadNextPage">加载更多会话</button>
       </nav>
       <PhoneAccount :last-send="lastSend" :api="api" :visible="!isNarrow || drawerOpen" :thread="selectedId" :host="hostAlias || host"
-        :shared="shared" :push-scope="shared ? scope : undefined" :push-generation="direct && !remoteShared ? generation : undefined">
-          <QuickSwitch v-if="isNarrow || creating || !selectedId" :items="threads" :current="selectedId" :open-request="openRequest" :open-review="openReview"
-          :ready="!!detail" :disabled="busy || !!action || checking || !!listError" @select="selectOpened" />
-      </PhoneAccount>
+        :shared="shared" :push-scope="shared ? scope : undefined" :push-generation="direct && !remoteShared ? generation : undefined" />
     </aside>
 
     <main class="phone-main" :aria-label="selected ? titleOf(selected) : undefined" :inert="isNarrow && drawerOpen">
