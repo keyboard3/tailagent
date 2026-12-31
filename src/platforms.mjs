@@ -672,6 +672,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     // when Serve goes offline. Its original remote identity is never rebound.
     const existing=match&&instances.get(match[1])
     if(existing?.p?.dead&&!existing.busy)instances.delete(match[1])
+    else if(existing?.retiring)fail('平台连接仍在退出，请稍后重试。',503)
     else if(existing?.local&&access.local&&!access.proxy)scope=existing.scope
     if(!poll&&data===undefined&&match&&!match[2]){
       const slot=instances.get(match[1])
@@ -850,8 +851,17 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
   async function close(){
     if(busy())fail('其他平台还有任务或请求正在进行。')
     closed=true
-    await Promise.all([...instances.values()].map(slot=>slot.p?.client.close()))
-    instances.clear()
+    // Keep ownership of slow clients until exit. Never start a second writer.
+    const results=await Promise.allSettled([...instances].map(async ([name,slot])=>{
+      slot.retiring=true
+      if(!slot.p?.dead)await slot.p?.client.close()
+      instances.delete(name)
+    }))
+    const failed=results.find(result=>result.status==='rejected')
+    if(failed){
+      closed=false
+      throw failed.reason
+    }
   }
   return {request,busy,close}
 }
