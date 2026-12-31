@@ -483,6 +483,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     if(method==='item/tool/call'&&host.platform==='win32'&&macTools.some(t=>t.name===p.tool))return team.call(p)
     const id=randomUUID()
     const view={id,kind:'approval',title:'',detail:''}
+    let requestedPermissions
     if(method==='item/commandExecution/requestApproval'){
       requireOk(!p.additionalPermissions&&!p.networkApprovalContext&&typeof p.cwd==='string'&&p.cwd.length,'此授权需要在电脑上核对。')
       requireOk(typeof p.command==='string'&&p.command.length>0&&p.command.length<=16000,'无法展示完整命令。')
@@ -495,6 +496,15 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       }
       view.title='允许执行这条命令？'
       view.detail=[p.cwd,p.command,p.reason].filter(Boolean).join('\n')
+    }else if(method==='item/permissions/requestApproval'){
+      const profile=p.permissions
+      requireOk(profile&&typeof profile==='object'&&!Array.isArray(profile)&&
+        Object.keys(profile).length&&Object.keys(profile).every(key=>key==='fileSystem'||key==='network')&&
+        typeof p.cwd==='string'&&p.cwd.length,'无法确认请求的权限范围。')
+      requestedPermissions=structuredClone(profile)
+      view.title='授予本轮执行权限？'
+      view.detail=[p.reason,p.cwd,p.environmentId,JSON.stringify(requestedPermissions,null,2)].filter(Boolean).join('\n')
+      requireOk(view.detail.length<=16000,'无法展示完整权限范围。')
     }else if(method==='item/fileChange/requestApproval'){
       // A path alone cannot establish what would be changed.
       throw problem('暂不支持在手机批准未展示差异的文件变更。')
@@ -505,7 +515,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
         options:(q.options??[]).map(o=>({label:o.label,description:o.description}))}))
     }else throw problem('暂不支持这类请求。')
     return new Promise((resolve,reject)=>{
-      requests.set(id,{view,threadId,turnId,resolve,reject})
+      requests.set(id,{view,threadId,turnId,resolve,reject,requestedPermissions})
       live.refresh(threadId)
     })
   }
@@ -518,7 +528,11 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     if(q.view.kind==='approval'){
       requireOk(typeof data.accept==='boolean','请选择同意或拒绝。')
       if(data.accept&&!data.forSession)requireOk(q.view.canAccept!==false,'本次请求不支持单次批准。')
-      result={decision:data.forSession?'acceptForSession':data.accept?'accept':q.view.cancelOnly?'cancel':'decline'}
+      if(q.requestedPermissions){
+        result={permissions:data.accept?q.requestedPermissions:{},scope:'turn'}
+      }else{
+        result={decision:data.forSession?'acceptForSession':data.accept?'accept':q.view.cancelOnly?'cancel':'decline'}
+      }
     }else{
       const answers=Object.create(null)
       for(const item of q.view.questions){
