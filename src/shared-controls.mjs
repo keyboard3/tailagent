@@ -194,7 +194,7 @@ export function sharedControls({ client, identity, available, models, events, gu
     }
     return loading.get(id);
   }
-  async function update(id, data, recheck, generation) {
+  async function update(id, data, recheck, generation, verify) {
     const opts = await validateOptions(data, models, generation);
     requireState(Object.values(opts).some(v => v !== undefined), '请选择要修改的设置。');
     await recheck();
@@ -203,6 +203,7 @@ export function sharedControls({ client, identity, available, models, events, gu
     await recheck(true);
     requireState(events.settings.get(id)?.version === data.version, '桌面设置已变化，请重新打开设置。');
     await client.request('thread/settings/update', { threadId: id, ...opts });
+    await verify?.();
     const view = await readSettings(id);
     for (const k of ['model', 'effort', 'access', 'approval']) {
       requireState(data[k] === undefined || view[k] === data[k], '部分设置未生效，请重新核对。');

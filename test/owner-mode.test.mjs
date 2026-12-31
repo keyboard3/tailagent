@@ -5,7 +5,7 @@ import {mkdtemp,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 
-function fixture(platform='win32',currentAccountOnly){
+function fixture(platform='win32',currentAccountOnly,platforms){
   const f={running:true,reopened:0,quitRequests:0,events:[],account:{userId:'a',accountId:'b',sessionId:'c'}}
   const desktop={local:true},phone={local:false,principal:{key:'owner',recheck:async()=>true},setTicket(v){this.token=v}}
   const owner=createOwnerMode({
@@ -15,7 +15,7 @@ function fixture(platform='win32',currentAccountOnly){
     gateway:{checkHandoff(){if(f.pending)throw Error('pending')},ownerIdentity:async()=>f.account},
     verify:async()=>f.account,
     makeClient:opts=>f.client={alive:true,start:async()=>{},async close(){this.alive=false;opts.onExit()}},
-    platforms:{busy:()=>false,close:async()=>{},request:async(path,data,principal)=>({principal})},
+    platforms:platforms??{busy:()=>false,close:async()=>{},request:async(path,data,principal)=>({principal})},
     makeSession:({currentAccountOnly})=>({currentAccountOnly,loaded:new Set(),active:new Map(),get activityRevision(){return f.revision},
       image:(id,key)=>f.image(id,key),markRead:async(id,key)=>f.markRead(id,key),list:async()=>['ok'],dispose(){},
       action:async(...args)=>f.action(...args),listen:async(...args)=>f.listen(...args),
@@ -26,6 +26,17 @@ function fixture(platform='win32',currentAccountOnly){
   const claim=async()=>post('/claim')
   return Object.assign(f,{owner,status,post,claim,desktop,phone})
 }
+
+test('a platform shutdown timeout leaves Codex available for a maintenance retry',async()=>{
+  let attempts=0
+  const f=fixture('win32',undefined,{busy:()=>false,async close(){
+    if(++attempts===1)throw Error('platform timeout')
+  }})
+  await assert.rejects(f.owner.close({maintenance:true}),e=>!e.cleanupFailed&&e.message==='platform timeout')
+  assert.equal((await f.status()).mode,'desktop')
+  await f.owner.close({maintenance:true})
+  assert.equal(attempts,2)
+})
 
 test('history defaults to all accounts and invalid settings fall back to current account',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'history-config-'))

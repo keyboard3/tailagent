@@ -48,16 +48,34 @@ export function createOwnerLive(){
     msg.sent=msg.text.length
     emit(id,{type:'delta',turn:msg.turn,item:msg.item,kind:msg.kind,offset:before,text:msg.text.slice(before)})
   }
-  function listen(id,res,revalidate){
+  function listen(id,res,revalidate,{verifyBatches=false}={}){
     if(res.destroyed||res.writableEnded)return
     const group=listeners.get(id)??new Set()
     if(group.size>=5)throw Object.assign(Error('too many streams'),{statusCode:429,publicMessage:'实时连接过多，请关闭多余页面。'})
     listeners.set(id,group)
     let checking=false,closed=false,timer
+    let pending='',flushing=false
+    async function flush(){
+      try{
+        while(!closed&&pending){
+          // Frames arriving during verification require their own fresh grant.
+          const batch=pending
+          pending=''
+          await revalidate()
+          if(closed)return
+          if(res.destroyed||res.writableEnded||res.writableLength>512*1024)return close()
+          res.write(batch)
+        }
+      }catch{close()}finally{flushing=false}
+    }
     const sink={send(frame){
       if(closed)return
       if(res.destroyed||res.writableEnded||res.writableLength>512*1024)return close()
-      res.write(JSON.stringify(frame)+'\n')
+      const line=JSON.stringify(frame)+'\n'
+      if(!verifyBatches||frame.type==='ready'||frame.type==='ping')return res.write(line)
+      pending+=line
+      if(pending.length>1024*1024)return close()
+      if(!flushing){flushing=true;queueMicrotask(flush)}
     },close}
     function close(){
       if(closed)return

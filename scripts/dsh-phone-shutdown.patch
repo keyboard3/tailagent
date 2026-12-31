@@ -1,0 +1,79 @@
+--- a/dsh-phone-acp.mjs
++++ b/dsh-phone-acp.mjs
+@@ -170,7 +170,9 @@
+   }
+   try {
+     await request('POST', `v1/close?id=${encodeURIComponent(connectionId)}`, undefined, 5000);
+-  } catch { /* connection may already be gone */ }
++  } catch {
++    log('remote close unconfirmed; waiting for final response or local deadline');
++  }
+ }
+
+ async function pumpInput() {
+@@ -244,7 +246,31 @@
+   }
+ }
+
++function stop() {
++  if (stdinEnded || finished) return;
++  stdinEnded = true;
++  // Bound the entire drain, including connect, pending sends and stdout backpressure.
++  setTimeout(() => {
++    log('local shutdown deadline reached; remote cleanup unconfirmed');
++    agent.destroy();
++    process.exit(0);
++  }, 6000);
++  if (connectionId) pumpInput().catch(() => finish(1));
++}
++
+ async function main() {
++  process.stdin.on('data', (chunk) => {
++    if (stdinEnded) return;
++    pendingInput.push(Buffer.from(chunk));
++    if (connectionId) pumpInput().catch(() => finish(1));
++  });
++  process.stdin.on('end', stop);
++  process.stdin.on('error', stop);
++  process.stdin.on('close', stop);
++  process.stdout.on('error', () => finish(0));
++  process.on('SIGINT', stop);
++  process.on('SIGTERM', stop);
++
+   const connected = await request('POST', 'v1/connect', Buffer.alloc(0), 30_000);
+   if (!connected || typeof connected.id !== 'string') {
+     log('bridge did not return a connection id');
+@@ -254,32 +280,11 @@
+   connectionId = connected.id;
+   log(`connected to ${base.href} (${connectionId})`);
+
+-  process.stdin.on('data', (chunk) => {
+-    pendingInput.push(Buffer.from(chunk));
+-    pumpInput().catch((error) => { log(`input pump failed: ${error.message}`); finish(1); });
+-  });
+-  process.stdin.on('end', () => {
+-    stdinEnded = true;
+-    pumpInput().catch(() => finish(0));
+-  });
+-  process.stdin.on('error', () => {
+-    stdinEnded = true;
+-    pumpInput().catch(() => finish(0));
+-  });
+-  process.stdout.on('error', () => finish(0));
+-
+-  const stop = () => {
+-    closeConnection().then(() => finish(0), () => finish(0));
+-  };
+-  process.on('SIGINT', stop);
+-  process.on('SIGTERM', stop);
+-
++  if (pendingInput.length || stdinEnded) pumpInput().catch(() => finish(1));
+   recvLoop().catch((error) => {
+     log(`receive loop failed: ${error.message}`);
+     finish(1);
+   });
+-  // If stdin never closes, keep running; recvLoop drives output. `finish` exits on closure.
+-  if (stdinEnded && pendingInput.length === 0 && !pumping) await closeConnection();
+ }
+
+ main().catch((error) => {

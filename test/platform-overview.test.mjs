@@ -41,6 +41,29 @@ test('companion routes authenticated platform overview GETs without an HTTP body
   assert.deepEqual(calls.map(args=>args.slice(0,3)),[['/platforms/hermes',undefined,'owner'],['/platforms/hermes/activity',undefined,'owner']])
 })
 
+test('relay quarantines a slow platform until exit and then completes the drain',async t=>{
+  const workspace=await mkdtemp(join(tmpdir(),'platform-drain-'))
+  t.after(()=>rm(workspace,{recursive:true,force:true}))
+  let exit,starts=0
+  const platforms=createRelayPlatforms({workspace,discover:async()=>({deepseek:{}}),
+    makeClient({onExit}){
+      exit=onExit
+      return {
+        async start(){starts++;return {protocolVersion:1,agentCapabilities:{sessionCapabilities:{list:{},resume:{}}}}},
+        async request(){return {sessions:[]}},
+        async close(){throw Error('shutdown timeout')}
+      }
+    }
+  })
+  const connect=()=>platforms.request('/platforms/deepseek',{action:'connect'},'owner')
+  await connect()
+  await assert.rejects(platforms.close(),/shutdown timeout/)
+  await assert.rejects(connect(),{statusCode:503})
+  assert.equal(starts,1)
+  exit()
+  await platforms.close()
+})
+
 for(const [label,createPlatforms] of [['relay',createRelayPlatforms],['companion',createCompanionPlatforms]]){
   test(`${label} reports cached DeepSeek list and live ACP progress within the connected scope`,async t=>{
     const workspace=await mkdtemp(join(tmpdir(),'platform-overview-'))

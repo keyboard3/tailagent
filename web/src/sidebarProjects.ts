@@ -14,7 +14,7 @@ export function groupProjects<T extends Thread>(catalog: SidebarProject[], threa
   const other = new Map<string, Group<T>>()
   const latest = new Map<string, number>()
   for (const row of threads) {
-    if (!row.projectKey) continue
+    if (row.sharedPin || !row.projectKey) continue
     const key = aliases.get(row.projectKey) ?? row.projectKey
     const group = registered.get(key)
     if (group) group.rows.push(row)

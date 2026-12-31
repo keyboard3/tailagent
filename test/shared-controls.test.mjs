@@ -111,6 +111,21 @@ test('recheck settings version and roundtrip updates without forcing a new sandb
   assert.equal((await controls.subscribe(threadId)).effort, 'low');
 });
 
+test('revoking access during a settings write prevents a second resume', async () => {
+  const events = createSharedEvents();
+  const calls = [];
+  const client = { async request(method) {
+    calls.push(method);
+    return { thread: { id: threadId }, model: 'a', effort: 'low' };
+  } };
+  const controls = sharedControls({ client, models, events });
+  const { version } = await controls.subscribe(threadId);
+  calls.length = 0;
+  await assert.rejects(controls.update(threadId, { model: 'a', effort: 'high', version },
+    async () => {}, 'generation', async () => { throw Error('revoked'); }), /revoked/);
+  assert.deepEqual(calls, ['thread/resume', 'thread/settings/update']);
+});
+
 test('a settings read cannot overwrite a newer Desktop notification', async () => {
   const events = createSharedEvents();
   const pending = Promise.withResolvers();

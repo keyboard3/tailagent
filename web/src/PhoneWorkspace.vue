@@ -99,6 +99,9 @@ const macVerificationTemplate = [
 ].join('\n')
 
 type Detail = {
+  sharedPin?: boolean
+  sharedPinWritable?: boolean
+  sharedPinSession?: boolean
   contextUsage?: { used: number; size: number }
   worktree?: { name: string; branch: string }
   reviewSupported?: boolean
@@ -306,8 +309,23 @@ let timer: number | undefined
 let pollCount = 0
 
 const linkedThread = ref<Thread>()
+const checkingPin = ref<Thread>()
+watch(selectedId, () => {
+  checkingPin.value = undefined
+  if (linkedThread.value?.sharedPin && linkedThread.value.id !== selectedId.value) linkedThread.value = undefined
+}, { flush: 'sync' })
 const selected = computed(() => threads.value.find(thread => thread.id === selectedId.value)
   ?? (linkedThread.value?.id === selectedId.value ? linkedThread.value : undefined))
+const foreignPin = computed(() => shared && !!(checkingPin.value || selected.value?.sharedPin || detail.value?.sharedPin))
+// Older peers expose history or text-only pins. Require matching live authorization
+// before enabling the normal conversation controls and stream.
+const limitedPin = computed(() => foreignPin.value &&
+  !(selected.value?.sharedPinSession && detail.value?.sharedPinSession))
+const readOnlyPin = computed(() => foreignPin.value && (!detail.value?.sharedPinWritable ||
+  !selected.value?.sharedPinWritable))
+const canReorderPins = ref(false)
+const pinOrder = computed(() => canReorderPins.value && !listError.value
+  ? sourceThreads.value.filter(row => row.pinned).map(row => row.id) : [])
 const desktopProjects = ref<SidebarProject[]>([])
 const projects = computed(() => groupProjects(desktopProjects.value, threads.value, projectLabel))
 const expanded = ref(new Set(restore('expanded-projects').split(',').filter(Boolean)))
@@ -353,6 +371,7 @@ const groups = computed(() => {
   for (const thread of threads.value) {
     const current = thread.id === selectedId.value ? currentActivity.value : undefined
     if (thread.pinned) pinned.push(thread)
+    if (thread.sharedPin) continue
     if (current ? activeId.value : thread.running) running.push(thread)
     else if (current ? current.unreadReply : thread.unreadReply) unread.push(thread)
     else if (!thread.pinned) recent.push(thread)
@@ -378,7 +397,7 @@ const finishedTurnId = computed(() => {
       detail.value?.review?.turnId === turn.id || turn.items.some(item => item.questions?.length)) return
   return turn.id
 })
-const liveRequests = computed(() => detail.value?.requests ?? [])
+const liveRequests = computed(() => limitedPin.value ? [] : detail.value?.requests ?? [])
 const blocked = computed(() => detail.value?.blocked?.trim() ?? '')
 const uncertain = computed(() => Boolean(detail.value?.uncertain))
 const awaitingEcho = computed(() => !!pending.value && !actionError.value && (!!action.value || desktopSending.value || !!pending.value.accepted))
@@ -404,9 +423,9 @@ const reclaimBusy = computed(() => reclaiming.value.has(selectedId.value))
 const desktopTooLong = computed(() => !!desktop.value && draft.value.length > 16000)
 const blockedNotice = computed(() => !uncertain.value && blocked.value !== desktop.value?.message && blocked.value)
 const ready = computed(() => !rechecking.value && !!detail.value && (shared || !detail.value.pendingControl) && !loading.value && !syncError.value && !props.busy && !action.value && !reclaimBusy.value && !desktopSending.value && !checking.value && syncing.value !== selectedId.value)
-const canSubmit = computed(() => ready.value && !blocked.value && !uncertain.value && !pending.value)
+const canSubmit = computed(() => !readOnlyPin.value && (!limitedPin.value || !activeId.value) && ready.value && !blocked.value && !uncertain.value && !pending.value)
 const writeAllowed = computed(() => canSubmit.value && !desktop.value)
-const settingsAllowed = computed(() => writeAllowed.value && !activeId.value && !liveRequests.value.length)
+const settingsAllowed = computed(() => !limitedPin.value && writeAllowed.value && !activeId.value && !liveRequests.value.length)
 const showMacVerificationTemplate = computed(() => !shared && direct && props.host === 'Windows' &&
   detail.value?.macVerificationSupported === true && settingsAllowed.value)
 const hasMacVerificationTemplate = computed(() => draft.value.includes(macVerificationHeading))
@@ -417,6 +436,7 @@ const canReclaim = computed(() => desktopSupported.value && ready.value && !!des
   !liveRequests.value.length && !pending.value?.queued && !!latestTurn.value?.id)
 const canSend = computed(() => {
   if (!canSubmit.value || liveRequests.value.length || !hasContent.value || attachments.value.state.preparing) return false
+  if (limitedPin.value) return !!latestTurn.value && !!draft.value.trim() && !attachments.value.state.items.length
   if (!desktop.value) return true
   return desktopSupported.value && desktop.value.phase === 'desktop' && desktop.value.canSend === true &&
     !activeId.value && !!latestTurn.value?.id && !desktopTooLong.value && !attachments.value.state.items.length
@@ -440,7 +460,7 @@ const modelAllowed = computed(() => shared
 const composerHint = computed(() => desktop.value
   ? (desktop.value.canSend && !activeId.value ? '给桌面 Codex 发文字消息…' : '暂时无法发送，可先写草稿…')
   : shared && blocked.value ? '暂时无法发送，可先写草稿…' : activeId.value ? '追加给当前轮次…' : '给 Codex 发消息…')
-const sendLabel = computed(() => desktop.value ? '发送文字到桌面' : activeId.value ? '追加给当前轮次' : '发送消息')
+const sendLabel = computed(() => limitedPin.value ? '发送消息' : desktop.value ? '发送文字到桌面' : activeId.value ? '追加给当前轮次' : '发送消息')
 const syncLabel = computed(() => {
   if (shared && props.busy) return '正在重新连接'
   if (syncError.value) return '连接中断'
@@ -466,7 +486,7 @@ const chrome = useImmersiveConversation({
   timeline, header: phoneTop, footer: composerRegion,
 })
 const { immersive } = chrome
-const streamThread = computed(() => remoteShared || props.busy ? '' : selectedId.value)
+const streamThread = computed(() => remoteShared || props.busy || limitedPin.value || (shared && !selected.value && !detail.value) ? '' : selectedId.value)
 const { connected, message, activity } = usePhoneLive(streamThread, props.generation, async initial => {
   const id = selectedId.value
   if (initial && detailInFlight?.id === id) return
@@ -632,12 +652,45 @@ async function renameThread(id: string, name: string) {
   feed?.refresh()
   void readList(true)
 }
+async function movePin(id: string, step: -1 | 1) {
+  if (props.busy || checking.value || action.value || pinning.value) return
+  const order = pinOrder.value
+  const from = order.indexOf(id)
+  const to = from + step
+  if (from < 0 || !order[to]) return
+  const beforeThreadId = step === -1 ? order[to] : order[to + 1] ?? null
+  pinning.value = id
+  clearTimeout(pinTimer)
+  pinFeedback.value = '正在调整置顶顺序…'
+  try {
+    const result = await props.api(threadPath(id), { action: 'reorder', beforeThreadId })
+    if (destroyed) return
+    const refreshed = await readList(true)
+    if (destroyed) return
+    notifyPin(result.state === 'confirmed' && refreshed && pinOrder.value[to] === id
+      ? '已调整置顶顺序。' : result.message || '置顶顺序待核对，请刷新会话列表。')
+  } catch (error) {
+    if (!destroyed) {
+      notifyPin(readableError(error, '置顶顺序未确认。'))
+      void readList(true)
+    }
+  } finally { pinning.value = '' }
+}
+function closeSharedPin(id: string) {
+  recentTurns.delete(id)
+  settingsByThread.value.delete(id)
+  if (linkedThread.value?.id === id) linkedThread.value = undefined
+  if (selectedId.value !== id) return
+  clearSelection()
+  store('selected', '')
+  drawerOpen.value = true
+}
 async function togglePin(thread: Thread) {
   if (pinning.value) return
   if (props.busy || checking.value || action.value || !showPinAction(thread)) return notifyPin('暂时无法修改置顶，请稍后刷新重试。')
   const original = sourceThreads.value.find(row=>row.id===thread.id) ?? pendingRows.value.get(thread.id)
     ?? (linkedThread.value?.id === thread.id ? linkedThread.value : undefined)
-  if (!original || original.pinned !== thread.pinned) {
+  if (!original || !showPinAction(original) || original.pinned !== thread.pinned) {
     notifyPin('会话列表已变化，正在刷新，请核对后重试。')
     return readList(true)
   }
@@ -652,8 +705,12 @@ async function togglePin(thread: Thread) {
       throw Error(result.message || '置顶状态待核对，请刷新会话列表。')
     }
     confirmed = true
-    original.pinned = pinned
-    if (!sourceThreads.value.some(row => row.id === original.id)) {
+    if (destroyed) return
+    if (original.sharedPin && !pinned) {
+      sourceThreads.value = sourceThreads.value.filter(row => row.id !== thread.id)
+      closeSharedPin(thread.id)
+    } else original.pinned = pinned
+    if (!original.sharedPin && !sourceThreads.value.some(row => row.id === original.id)) {
       linkedThread.value = original
       pendingRows.value.delete(original.id)
     }
@@ -697,7 +754,7 @@ async function resolveMissing(id: string) {
   finally { resolving.delete(id) }
 }
 watch(() => shared && !listLoading.value && !selected.value && selectedId.value, id => {
-  if (id) void resolveMissing(id)
+  if (id && !checkingPin.value) void resolveMissing(id)
 })
 async function loadNextPage() {
   if (!listCursor.value || loadingListPage.value) return
@@ -772,6 +829,7 @@ async function readList(force = false, refresh = false, extend = false) {
         for (const row of page.threads) if (!rows.has(row.id)) rows.set(row.id, row)
       }
       result.threads = [...rows.values()]
+      canReorderPins.value = head.canReorderPins === true
       loadedPages = pages
       feed?.rememberPages(props.scope, props.generation, pages)
       listCursor.value = pages.at(-1)?.nextCursor
@@ -782,9 +840,26 @@ async function readList(force = false, refresh = false, extend = false) {
       filterReceipt(thread.id, thread)
     }
     listActivityRevision.value = result.activityRevision ?? 0
+    // A missing row can mean truncation or a failed pin query. Suspend on the
+    // transition out of the list, then let the per-thread check decide access.
+    const removedPin = selected.value?.sharedPin && selected.value !== linkedThread.value &&
+      !result.threads.some(row => row.id === selectedId.value) ? selected.value : undefined
+    if (removedPin) {
+      checkingPin.value = removedPin
+      ++detailRead
+      detail.value = undefined
+      older.value = undefined
+      cachedTurns.value = []
+      loading.value = true
+      linkedThread.value = undefined
+    }
     sourceThreads.value = result.threads
-    // Revalidate links beyond the loaded pages instead of retaining an old pin snapshot.
-    if (linkedThread.value) {
+    if (removedPin) void readDetail()
+    // A separately authorized pin can stay outside the list indefinitely.
+    // Keep polling detail without tearing down the stream on every list refresh.
+    if (linkedThread.value?.sharedPin) {
+      if (result.threads.some(row => row.id === linkedThread.value?.id)) linkedThread.value = undefined
+    } else if (linkedThread.value) {
       linkedThread.value = result.threads.find(row => row.id === linkedThread.value?.id)
       if (!linkedThread.value && selectedId.value) void resolveMissing(selectedId.value)
     }
@@ -847,10 +922,23 @@ async function readThread(id: string, read: number, preview = false): Promise<bo
     const known = preview && desktop.value?.canSend && latestTurn.value?.status === 'completed' ? latestTurn.value.id : ''
     const query = preview ? '?preview=1' + (known ? '&knownTurn=' + encodeURIComponent(known) : '') : ''
     const result = await props.api(threadPath(id) + query) as Detail & { unchanged?: boolean }
-    if (destroyed || read !== detailRead) return false
+    if (destroyed || read !== detailRead || selectedId.value !== id) return false
     // An idle poll can leave an unchanged, already verified view in place.
     // Explicit refreshes and writes always go through the full checks.
     if (known && result.unchanged) return true
+    if (checkingPin.value && !result.sharedPin) {
+      closeSharedPin(id)
+      return false
+    }
+    if (result.sharedPin && !threads.value.some(row => row.id === id)) {
+      const prior = checkingPin.value ?? selected.value
+      linkedThread.value = {
+        id, title: prior?.title ?? '', updatedAt: prior?.updatedAt ?? 0, project: '',
+        pinned: true, sharedPin: true, canPin: !!result.sharedPinWritable,
+        sharedPinWritable: result.sharedPinWritable, sharedPinSession: result.sharedPinSession
+      }
+    }
+    checkingPin.value = undefined
     if(shared&&older.value?.id===id){
       const recent=result.turns
       result.turns=[...older.value.turns.filter(t=>!recent.some(v=>v.id===t.id)),...recent]
@@ -860,7 +948,7 @@ async function readThread(id: string, read: number, preview = false): Promise<bo
     const resume = !detail.value && !cachedTurns.value.length && !!restore('reading', id)
     cachedTurns.value = []
     recentTurns.delete(id)
-    if (result.turns.length) recentTurns.set(id, result.turns)
+    if (!result.sharedPin && result.turns.length) recentTurns.set(id, result.turns)
     if (recentTurns.size > 5) recentTurns.delete(recentTurns.keys().next().value!)
     if (preview && result.pendingControl && detail.value?.waitingStatus && !result.waitingStatus &&
         detail.value.turns.at(-1)?.id === result.turns.at(-1)?.id && result.turns.at(-1)?.status === 'inProgress')
@@ -936,9 +1024,14 @@ async function readThread(id: string, read: number, preview = false): Promise<bo
     else if (followLatest.value) void scrollLatest()
     return true
   } catch (error) {
-    if (!destroyed && read === detailRead) {
+    if (!destroyed && read === detailRead && selectedId.value === id) {
       cachedTurns.value = []
       recentTurns.delete(id)
+      if (foreignPin.value && error instanceof Error && 'status' in error && error.status === 404) {
+        closeSharedPin(id)
+        void readList(true)
+        return false
+      }
       if (shared) detail.value = undefined
       // Discovery can lag even after the first successful read. Only show the
       // local message while access is unverified, never cached server content.
@@ -1022,21 +1115,7 @@ async function restoreReading(id: string) {
   } catch { /* Fall back to the newest visible turn when the bookmark is stale. */ }
   follow()
 }
-function composeNew(key = '', rows: Thread[] = []) {
-  if (action.value || props.busy) return
-  const sources = rows.map(row => row.id)
-  const context = draftContext(key, sources)
-  newDraft.value = context
-  store('writing-project', key ? JSON.stringify({key,sources}) : '')
-  newNotice.value = context.restore('new-pending') ? '上次新建的消息还在核对，请查看下方结果。'
-    : context.restore('new-text') ? '已恢复未发送的草稿。发送首条消息后创建会话。'
-    : key && restore('new-pending') ? '已打开独立的项目草稿。上次发送的结果可在侧栏「新建会话」中核对。'
-    : ''
-  closeDrawer()
-  if (selectedId.value) {
-    previousId.value = selectedId.value
-    store('previous', previousId.value)
-  }
+function clearSelection() {
   ++detailRead
   pendingVisit = ''
   jump.value=undefined
@@ -1053,9 +1132,26 @@ function composeNew(key = '', rows: Thread[] = []) {
   actionError.value = ''
   cachedTurns.value = []
   detail.value = undefined
+  emit('selected', '')
+}
+function composeNew(key = '', rows: Thread[] = []) {
+  if (action.value || props.busy) return
+  const sources = rows.map(row => row.id)
+  const context = draftContext(key, sources)
+  newDraft.value = context
+  store('writing-project', key ? JSON.stringify({key,sources}) : '')
+  newNotice.value = context.restore('new-pending') ? '上次新建的消息还在核对，请查看下方结果。'
+    : context.restore('new-text') ? '已恢复未发送的草稿。发送首条消息后创建会话。'
+    : key && restore('new-pending') ? '已打开独立的项目草稿。上次发送的结果可在侧栏「新建会话」中核对。'
+    : ''
+  closeDrawer()
+  if (selectedId.value) {
+    previousId.value = selectedId.value
+    store('previous', previousId.value)
+  }
+  clearSelection()
   creating.value = true
   store('writing', 'new')
-  emit('selected', '')
   void nextTick(() => document.querySelector<HTMLTextAreaElement>('.new-work textarea:not([readonly])')?.focus())
 }
 function created(id: string, message: string) {
@@ -1118,7 +1214,7 @@ function rememberVisit(id: string) {
   pendingVisit = ''
   const row = threads.value.find(item => item.id === id) ??
     feed?.rows.value.find(item => item.id === id && item.scope === props.scope && item.platform === 'codex')
-  if (!row?.sharedPin) visit('codex', id, row?.title || '')
+  if (!row?.sharedPin && !foreignPin.value) visit('codex', id, row?.title || '')
 }
 function selectOpened(id: string, target?: RequestTarget) {
   select(id, target, true)
@@ -1375,6 +1471,7 @@ async function reclaimThread(id: string) {
   }
 }
 async function perform(kind: Action, payload: Record<string, unknown>, submission?: Pending) {
+  if (limitedPin.value && kind !== 'send' && kind !== 'resume') return
   if (kind === 'desktop') {
     if (!canHandoff.value) return
   } else if (kind === 'reclaim') {
@@ -1680,7 +1777,7 @@ watch(() => props.activityRevision, () => {
 
 const unreadTarget = computed(() => {
   const reply = detail.value?.unreadReply
-  if (!reply || props.busy || syncError.value || (isNarrow.value && drawerOpen.value)) return
+  if (foreignPin.value || !reply || props.busy || syncError.value || (isNarrow.value && drawerOpen.value)) return
   if (!currentActivity.value && selected.value && !sameReply(selected.value.unreadReply, reply)) return
   const turn = detail.value?.turns.find(t => t.id === reply.turnId)
   const item = turn?.items.find(i => i.id === reply.itemId)
@@ -1861,14 +1958,14 @@ onBeforeUnmount(() => {
           <button v-if="liveRequests.length" class="phone-request-link" type="button" @click="showRequests">
             {{ liveRequests.length }} 项待处理
           </button>
-          <WorktreeChanges v-if="detail?.worktree" :key="[base, selectedId, detail.worktree.name, detail.worktree.branch].join(':')"
+          <WorktreeChanges v-if="!foreignPin && detail?.worktree" :key="[base, selectedId, detail.worktree.name, detail.worktree.branch].join(':')"
             :tree="detail.worktree" @dock="diffWidth = $event" :api="api" :path="threadPath(selectedId) + '/changes'"
             :revision="activeId || latestTurn?.id + ':' + latestTurn?.status" />
           <span v-if="shared && devices?.autoShared.value" class="execution-host" :title="'执行设备 · ' + executionHost">
             <Monitor :size="13" aria-hidden="true" /><span>{{ executionHost }}</span>
           </span>
-          <RenameThread v-if="selected && !selected.sharedPin" :key="selected.id" :thread="selected" :save="renameThread" />
-          <CopyConversation v-if="selected && detail" :key="'copy-'+selected.id" :thread="selected" :turns="detail.turns" :api="api" :direct="direct" />
+          <RenameThread v-if="selected && (foreignPin ? !readOnlyPin && !activeId && !blocked : !selected.sharedPin)" :key="selected.id" :thread="selected" :save="renameThread" />
+          <CopyConversation v-if="selected && detail && !limitedPin" :key="'copy-'+selected.id" :thread="selected" :turns="detail.turns" :api="api" :direct="direct" />
           <button class="phone-sync" type="button" :disabled="checking || !!action"
             :class="{ 'has-error': syncError || (uncertain && !awaitingEcho) }"
             aria-label="重新同步会话" :title="syncLabel" @click="checkSync">
@@ -1908,7 +2005,7 @@ onBeforeUnmount(() => {
         <p v-if="pinFeedback" class="phone-list-note" role="status">{{ pinFeedback }}</p>
       </div>
       <CombinedThreads v-if="combinedList" :selected="selectedId" :scope="scope" :disabled="busy || !!action || checking"
-        :list-error="listError" :loading-more="loadingListPage"
+        :pin-order="pinOrder" @move-pin="movePin" :list-error="listError" :loading-more="loadingListPage"
         :local-rows="(listLoading || listError) && !loadedPages.length ? undefined : threads" :projects="(listLoading || listError) && !loadedPages.length ? undefined : desktopProjects" :pinning="pinning" :more="!!listCursor"
         :api="props.api" :can-remove-projects="canRemoveProjects" @project-removed="projectRemoved"
         @open="row=>row.request?openRequest(row.request):selectOpened(row.id)" @toggle-pin="togglePin" @create="composeNew" @more="loadNextPage" />
@@ -1961,6 +2058,7 @@ onBeforeUnmount(() => {
           </template>
           <template v-if="group.name === '已置顶'">
             <PinnedThreadRow v-for="thread in (showPins ? group.rows : group.rows.slice(0, 5))" :key="thread.id"
+              :pin-order="pinOrder" @move="movePin(thread.id, $event)"
               :thread="thread" :selected="thread.id === selectedId" :disabled="!!action || checking"
               :busy="busy || !!pinning || !!action || checking" :waiting="pinning === thread.id"
               :running="!!(thread.id === selectedId && currentActivity ? activeId : thread.running)"
@@ -2059,14 +2157,14 @@ onBeforeUnmount(() => {
                   :text="item.text" :compact="item.kind === 'user'"
                   :actions="settingsAllowed && turn.id === detail?.turns.at(-1)?.id && suggestion?.itemId === item.id ? suggestion.actions : undefined"
                   @agree="agree(turn.id, item.id, $event)"
-                  :pictures="direct && item.kind !== 'user' ? item.assistantPreviews : undefined"
+                  :pictures="direct && !foreignPin && item.kind !== 'user' ? item.assistantPreviews : undefined"
                   :thread-id="selectedId" :shared="shared" :generation="props.generation" />
                 <PhoneQuestions v-if="item.questions?.length" :hide-answered="shared" :questions="item.questions" :replies="replies"
-                  :current="turn.id === detail?.turns.at(-1)?.id && turn.items.at(-1)?.id === item.id && !liveRequests.length"
+                  :current="!limitedPin && turn.id === detail?.turns.at(-1)?.id && turn.items.at(-1)?.id === item.id && !liveRequests.length"
                   :disabled="!writeAllowed" @submit="submitChoices(turn.id, item.id, $event)" />
                 <p v-if="shared && item.missingImages" class="phone-byline">有 {{ item.missingImages }} 张粘贴图片已失效或无法读取</p>
-                <ChatImages v-if="direct && item.images?.length" :thread-id="selectedId" :scope="scope" :shared-generation="shared ? generation : undefined" :images="item.images" />
-                <EditLastMessage v-if="shared && turn.id === latestTurn?.id && turn.editItemId === item.id && item.kind === 'user' && !activeId"
+                <ChatImages v-if="direct && !limitedPin && item.images?.length" :thread-id="selectedId" :scope="scope" :shared-generation="shared ? generation : undefined" :images="item.images" />
+                <EditLastMessage v-if="shared && !limitedPin && turn.id === latestTurn?.id && turn.editItemId === item.id && item.kind === 'user' && !activeId"
                   :text="item.text" :disabled="!settingsAllowed || !!draft || !!attachments.state.items.length"
                   @resend="resend(turn, item.id, $event)" />
                 <AnswerActions v-if="shared && item.kind === 'answer' && item.text && !item.questions?.length" :text="item.text">
@@ -2080,10 +2178,10 @@ onBeforeUnmount(() => {
                 <ul v-if="item.files?.length" class="sent-files" aria-label="已发文件"
                   :class="{ 'sent-files--pictures': direct && item.files.some((_, index) => item.uploadPreviews?.[index]) }">
                   <template v-for="(file, index) in item.files" :key="index">
-                    <SentPicture v-if="direct && item.uploadPreviews?.[index]"
+                    <SentPicture v-if="direct && !foreignPin && item.uploadPreviews?.[index]"
                       :key="selectedId + ':' + props.generation + ':' + item.uploadPreviews[index]"
                       :thread-id="selectedId" :shared="shared" :generation="props.generation" :token="item.uploadPreviews[index]" :name="file" />
-                    <SentDiff v-else-if="direct && item.diffPreviews?.[index]"
+                    <SentDiff v-else-if="direct && !foreignPin && item.diffPreviews?.[index]"
                       :key="selectedId + ':' + props.generation + ':' + item.diffPreviews[index]"
                       :thread-id="selectedId" :shared="shared" :generation="props.generation" :token="item.diffPreviews[index]" :name="file" />
                     <li v-else class="sent-file"><FileText :size="15" />{{ file }}</li>
@@ -2187,7 +2285,10 @@ onBeforeUnmount(() => {
         </div>
 
         <div ref="composerRegion" class="phone-composer-region" :inert="immersive">
-          <div class="phone-composer-wrap">
+          <div v-if="readOnlyPin" class="phone-composer-wrap">
+            <p class="phone-note" role="status">{{ syncError || blocked || (loading ? '正在核对共享置顶会话…' : '其他账号的置顶会话仅供查看。') }}</p>
+          </div>
+          <div v-else class="phone-composer-wrap">
             <WaitingNotice v-if="!syncError && !answerHolds.length" :status="detail?.waitingStatus"
               :approval="liveRequests.some(r=>r.kind==='approval' && !r.collaboration)"
               :question="liveRequests.some(r=>r.kind==='question')" :busy="busy || checking || !!action" @refresh="checkRequests" />
@@ -2230,12 +2331,12 @@ onBeforeUnmount(() => {
               <label v-if="!shared && detail?.reviewSupported && !desktop && !activeId && (hasContent || needsReview)" class="phone-review-option">
                 <input v-model="needsReview" type="checkbox" :disabled="!settingsAllowed" />完成后验收
               </label>
-              <OwnerAttachments :direct="direct && !desktop" :key="selectedId" :thread-id="selectedId" :draft="attachments"
-                :disabled="!writeAllowed || !!liveRequests.length">
+              <OwnerAttachments :direct="direct && !desktop && !limitedPin" :key="selectedId" :thread-id="selectedId" :draft="attachments"
+                :disabled="limitedPin || !writeAllowed || !!liveRequests.length">
                 <textarea :value="draft" :placeholder="composerHint" aria-label="会话草稿" rows="2"
                   v-on="sendKeys" @input="rememberDraft(($event.target as HTMLTextAreaElement).value)"></textarea>
               </OwnerAttachments>
-              <small v-if="shared && detail && !detail.settings?.version && !activeId && !blocked" class="phone-note">暂未获取会话设置，可继续编辑草稿。请刷新会话后再调整设置。</small>
+              <small v-if="shared && !limitedPin && detail && !detail.settings?.version && !activeId && !blocked" class="phone-note">暂未获取会话设置，可继续编辑草稿。请刷新会话后再调整设置。</small>
               <small v-if="action==='settings'" class="phone-note" role="status">正在同步设置…</small>
               <small v-else-if="nextSettings" class="phone-note" role="status">
                 <span v-if="nextSettings.changes.access">{{ accessLabel(nextSettings.changes.access) }} · </span>
@@ -2244,7 +2345,7 @@ onBeforeUnmount(() => {
                 <button type="button" :disabled="!!action" @click="settingsByThread.delete(selectedId)">取消预选</button>
               </small>
               <div class="phone-tools">
-                <div class="phone-model-options">
+                <div v-if="!limitedPin" class="phone-model-options">
                   <QuickSwitch v-if="!isNarrow || !drawerOpen" :items="threads" :current="selectedId"
                     :ready="!!detail" :disabled="busy || !!action || checking || !!listError"
                     :open-request="openRequest" :open-review="openReview" @select="selectOpened" />
@@ -2262,7 +2363,7 @@ onBeforeUnmount(() => {
                   </PhonePicker>
                   <ContextUsage :key="selectedId" :used="detail?.contextUsage?.used" :size="detail?.contextUsage?.size" />
                 </div>
-                <button v-if="activeId && !desktop" class="phone-stop phone-icon" type="button" aria-label="停止当前轮次"
+                <button v-if="activeId && !desktop && !limitedPin" class="phone-stop phone-icon" type="button" aria-label="停止当前轮次"
                   title="停止当前轮次" :disabled="!writeAllowed" @click="perform('interrupt', { turnId: activeId })">
                   <Square :size="15" aria-hidden="true" />
                 </button>

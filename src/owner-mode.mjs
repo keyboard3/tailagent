@@ -590,7 +590,9 @@ export function createOwnerMode({sharedWorkspace=false,host=createOwnerHost(),ga
       if(job){job.cancel();await job.done;job=undefined}
       if(session&&mode==='phone')await session.canRelease({preserveDesktop:!!recovery&&threadDesktop})
     }catch(error){closing=false;throw error}
-    try{await platforms.close();await stopOwner()}catch(error){
+    // A platform drain can be retried before Codex ownership has been touched.
+    try{await platforms.close()}catch(error){closing=false;throw error}
+    try{await stopOwner()}catch(error){
       change('blocked')
       closing=false
       throw Object.assign(error,{cleanupFailed:true})

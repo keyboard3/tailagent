@@ -20,7 +20,7 @@ export type ActivityRow = SourceRow & {
   request?:RequestTarget
   access?:'手机可处理'|'需在电脑处理'|'仅查看'|'仅发起浏览器可批准'|'打开会话核对'
 }
-export type ThreadPage = UnreadPage & {activityRevision?:number; nextCursor?:string; projects?:SidebarProject[]; indexedPaging?:boolean; indexedPage?:boolean}
+export type ThreadPage = UnreadPage & {canReorderPins?:boolean; activityRevision?:number; nextCursor?:string; projects?:SidebarProject[]; indexedPaging?:boolean; indexedPage?:boolean}
 export type DeviceCatalog = {
   device:string; host:string; scope:string; generation:string; projects:SidebarProject[]
   pages:ThreadPage[]; more:boolean
@@ -39,7 +39,7 @@ type Feed = {
   rememberPages:(scope:string,generation:string,pages:ThreadPage[])=>void
   rows:ShallowRef<ActivityRow[]>; loading:ShallowRef<boolean>; note:ShallowRef<string>
   focus:(opened:boolean)=>void; select:(row:ActivityRow)=>void
-  seen:(row:ActivityRow)=>void; refresh:()=>void
+  seen:(row:ActivityRow)=>void; refresh:()=>void; resetWorkspace:(device:string)=>void
 }
 export const activityKey:InjectionKey<Feed>=Symbol('activity')
 export const rowKey=(r:ActivityRow)=>[r.device,r.platform,r.scope,r.id].join(':')
@@ -324,6 +324,11 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
     clearTimeout(timer)
     timer=window.setTimeout(refresh,250)
   }
+  function resetWorkspace(device:string){
+    clearCatalog(device)
+    publish()
+    reset()
+  }
   function visible(){if(!document.hidden)reset()}
   function focus(open:boolean){
     focused=open
@@ -337,7 +342,7 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
   function seen(row:ActivityRow){
     if(row.ended){delete row.ended;publish()}
   }
-  provide(activityKey,{loadMore,paging,rows,catalogs,rememberPages,acknowledge,loading,note,focus,select,seen,refresh:visible})
+  provide(activityKey,{resetWorkspace,loadMore,paging,rows,catalogs,rememberPages,acknowledge,loading,note,focus,select,seen,refresh:visible})
   function recheck(){
     // Do not show cached titles or permissions in a notification landing view.
     resetSharedHeads()

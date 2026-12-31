@@ -40,7 +40,7 @@ export function createSharedEvents() {
   const usage = createContextUsage();
   let epoch = randomUUID();
   let live = createOwnerLive();
-  function listen(id, res, verify) { live.listen(id, res, verify); }
+  function listen(id, res, verify, options) { live.listen(id, res, verify, options); }
   function clearTools(threadId, turnId) {
     for (const [key, entry] of runningTools) {
       if (entry.threadId === threadId && (turnId == null || entry.turnId === turnId)) runningTools.delete(key);

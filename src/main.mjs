@@ -38,12 +38,16 @@ async function macRuntime(web) {
     process.argv.includes('--mac-shared-login')?'tailagent.sock':'app-server-control.sock');
   let allowedPins;
   let allowPinnedSend=false;
+  let allowSharedPinWrites=false;
+  let allowSharedPinSession=false;
   try {
     const config=JSON.parse(await readFile(localPath('pinned-accounts.json'),'utf8'));
     if (!/^state_[0-9]+\.sqlite$/.test(config.database)) throw new Error();
     allowedPins=createAllowedPins({database:join(homedir(),'.codex',config.database),accounts:config.accounts});
     if (!allowedPins) throw new Error();
     allowPinnedSend=config.allowPinnedSend === true;
+    allowSharedPinWrites=config.allowSharedPinWrites === true && config.accounts.length === 2;
+    allowSharedPinSession=allowSharedPinWrites && config.allowSharedPinSession === true;
   } catch (error) {
     if (error.code !== 'ENOENT') console.warn('双账号置顶配置不可用，仅显示当前账号可见的会话。');
   }
@@ -51,7 +55,7 @@ async function macRuntime(web) {
   const startup=createMacSharedStartup({socket});
   const sharedAvailable=()=>startup.available();
   const gateway=createGateway({socket,guard:createGuard(socket),sharedGuard:createGuard(socket,{sharedOnly:true}),
-    sharedAvailable,identity,wake,allowedPins,allowPinnedSend});
+    sharedAvailable,identity,wake,allowedPins,allowPinnedSend,allowSharedPinWrites,allowSharedPinSession});
   const owner=mac?createOwnerMode({gateway,currentAccountOnly,sharedWorkspace:true}):undefined;
   const workspace=mac?createSharedWorkspace({gateway,records:localPath('submissions')}):undefined;
   const ios=mac ? await createIOSNotifications({
