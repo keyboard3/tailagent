@@ -8,14 +8,14 @@ import {phones} from '../scripts/discover-dsh-phone.mjs'
 
 async function approvalFixture(t){
   const workspace=await mkdtemp(join(tmpdir(),'phone-permission-'))
-  let client,finish
+  let client,finish,rejectPrompt
   const p=createPlatforms({workspace,discover:async()=>({dshphone:{}}),makeClient:options=>{
     client=options
     return {
       async start(){return {protocolVersion:1}},
       async request(method){
         if(method==='session/new')return {sessionId:'phone'}
-        if(method==='session/prompt')return new Promise(resolve=>{finish=resolve})
+        if(method==='session/prompt')return new Promise((resolve,reject)=>{finish=resolve;rejectPrompt=reject})
         throw Error(method)
       },
       async cancelSession(){finish({stopReason:'cancelled'})},
@@ -35,8 +35,18 @@ async function approvalFixture(t){
   const ask=(toolCallId,fields={})=>client.onRequest('session/request_permission',{
     sessionId:'phone',toolCall:{toolCallId,title:'dsh_app_build',rawInput:{secret:'hidden'}},
     options:[{optionId:'reject-once',kind:'reject_once'},{optionId:'allow-once',kind:'allow_once'}],...fields})
-  return {call,ask,runId,end,exit:()=>client.onExit()}
+  return {call,ask,runId,end,exit:()=>client.onExit(),rejectPrompt}
 }
+
+test('phone writer conflict rejects the prompt even when history replay succeeded',async t=>{
+  const {call,rejectPrompt}=await approvalFixture(t)
+  rejectPrompt(Object.assign(Error(),{sessionBusy:true,dispatched:true}))
+  await new Promise(resolve=>setImmediate(resolve))
+  const view=await call()
+  assert.equal(view.stop,'not_sent')
+  assert.equal(view.running,false)
+  assert.match(view.notice,/占用，消息未发送/)
+})
 
 test('phone approvals use the offered one-time ID, reject stale decisions and queue independently',async t=>{
   const {call,ask,runId}=await approvalFixture(t)

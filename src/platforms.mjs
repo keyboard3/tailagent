@@ -598,7 +598,10 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         s.stop=result.stopReason
         if(!['end_turn','cancelled'].includes(s.stop))s.notice='本轮提前结束，请在原平台核对。'
       }).catch(async error=>{
-        if(error?.dispatched===false){
+        if(p.name==='dshphone'&&error?.sessionBusy){
+          s.notice='这条会话正被其他连接占用，消息未发送。请在手机或其他客户端退出该会话后重试。'
+          s.stop='not_sent'
+        }else if(error?.dispatched===false){
           await input.discard?.()
           s.notice='平台连接未就绪，未发送。'
           s.stop='not_sent'
