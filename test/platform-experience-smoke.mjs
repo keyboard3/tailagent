@@ -124,7 +124,7 @@ async function scene(browser,companion,mobile,name,preview=false){
     await button('账号与用量').click()
     await panel.waitFor()
     await fields({
-      来源:desktop?'Hermes · 桌面网关':'DeepSeek Harness · ACP',
+      来源:desktop?'Hermes · 桌面网关':name==='antigravity'?(companion?'Antigravity · ACP':'Antigravity CLI · ACP'):'DeepSeek Harness · ACP',
       ...expected
     })
     await panel.getByText(/当前连接未提供账号身份和剩余额度/).waitFor()
@@ -152,7 +152,7 @@ async function scene(browser,companion,mobile,name,preview=false){
       }
       const [platform,id,revision]=path.slice(api.length+1).split('/')
       const data=req.postDataJSON()
-      if(!companion&&platform==='dshphone'&&req.method()==='GET')return await reply({scope,connected:false,rows:[]})
+      if(!companion&&platform!==name&&platform!==other&&['dshphone','antigravity','deepseek'].includes(platform)&&req.method()==='GET')return await reply({scope,connected:false,rows:[]})
       if(platform===other){
         if(req.method()==='GET')return await reply({scope,connected:true,rows:ensured.length?[{
           id:'z'.repeat(43),title:'另一平台的历史会话',project:'模拟项目',running:false
@@ -377,6 +377,6 @@ const browser=await chromium.launch({channel:'chrome'})
 try{
   for(const companion of [false,true])for(const mobile of [false,true]){
     await scene(browser,companion,mobile,'deepseek',true)
-    for(const name of ['hermes','deepseek'])await scene(browser,companion,mobile,name)
+    for(const name of ['hermes','deepseek','antigravity'])await scene(browser,companion,mobile,name)
   }
 }finally{await browser.close()}

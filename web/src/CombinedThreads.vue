@@ -118,14 +118,14 @@ function create(source:DeviceCatalog,key=''){
   if(source.scope===props.scope&&hub.current.value==='codex')emit('create',key)
   else devices.start(source.device,source.scope,key)
 }
-const external=computed(()=>within('')?devices.installed.value.filter(n=>mixed.value||agent.value===n):[])
+const external=computed(()=>within('')?devices.installed.value.filter(n=>n!=='antigravitydesktop'&&(mixed.value||agent.value===n)):[])
 function createExternal(name:External){
   dialog.value?.close()
   devices.startExternal(name)
 }
 </script>
 <template>
-  <button type="button" class="phone-new-action" :disabled="disabled" @click="dialog?.showModal()"><SquarePen :size="17"/>新建会话</button>
+  <button v-if="agent!=='antigravitydesktop'" type="button" class="phone-new-action" :disabled="disabled" @click="dialog?.showModal()"><SquarePen :size="17"/>新建会话</button>
   <dialog ref="dialog" class="new-destination" aria-label="选择执行设备和智能体" @click.self="dialog?.close()">
     <div>
       <header>新建会话<button aria-label="关闭" @click="dialog?.close()"><X :size="16"/></button></header>
@@ -137,6 +137,8 @@ function createExternal(name:External){
     </div>
   </dialog>
   <nav ref="list" @scroll.passive="rememberScroll" class="phone-thread-list combined-list" :aria-label="devices.all.value?'全部设备会话':'全部智能体会话'">
+    <p v-if="agent==='antigravity'" class="phone-list-note">在电脑上运行 agy，输入 /resume，在 Other 中导入桌面会话后刷新。续聊只更新 CLI 副本。</p>
+    <p v-if="agent==='antigravitydesktop'" class="phone-list-note">这里显示桌面原会话。请在电脑上新建会话、审批或停止任务。</p>
     <p v-if="listError" class="phone-list-note" role="status">{{listError}}</p>
     <p v-if="pinError" class="phone-list-note" role="status">{{pinError}}</p>
     <p v-if="pins.pinError.value" class="phone-list-note" role="alert">{{pins.pinError.value}}</p>
@@ -205,7 +207,7 @@ function createExternal(name:External){
     <button v-for="c in paginated" :key="c.scope" class="phone-more" :disabled="disabled||loadingPage(c)" @click="moreFor(c)">
       {{loadingPage(c)?'加载中…':(!activeCatalog(c)&&feed.paging.get(c.scope))||'加载更多会话'}} · {{host(c.device)}}
     </button>
-    <p v-if="devices.all.value&&agent!=='codex'" class="phone-list-note">Hermes Agent 和 DeepSeek 仅显示当前入口已连接的会话。</p>
+    <p v-if="devices.all.value&&agent!=='codex'" class="phone-list-note">除 Codex 外，仅显示当前入口已连接的智能体会话。</p>
   </nav>
 </template>
 <style scoped>

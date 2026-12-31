@@ -12,6 +12,7 @@ function modelId(value){
     !value.split('/').some(part=>!part||part==='.'||part==='..')?value:undefined
 }
 const count=value=>Number.isSafeInteger(value)&&value>=0
+const validUsage=(used,size)=>count(used)&&count(size)&&size>0&&used<=size
 
 function modelSelect(source){
   return Array.isArray(source?.configOptions)?source.configOptions.find(o=>o?.category==='model'&&o.type==='select'):undefined
@@ -35,13 +36,19 @@ function selectConfig(selected){
   if(choices.size)return {id:selected.id,value:selected.currentValue,choices}
 }
 
-export function updateAcpInfo(session,source){
+export function updateAcpInfo(session,source,platform){
+  // agy emits an echo of the previous response even after the next selection starts.
+  if(platform==='antigravity'&&Array.isArray(source?.configOptions)){
+    const signature=JSON.stringify(source.configOptions)
+    if(source.sessionUpdate==='config_option_update'&&signature===session.knownConfig)return false
+    session.knownConfig=signature
+  }
   session.info=acpInfo(source,session.info)
   if(!Array.isArray(source?.configOptions)&&source?.sessionUpdate!=='config_option_update')return
   const model=modelSelect(source)
   session.modelConfig=selectConfig(model?.id==='model'?model:undefined)
   session.effortConfig=selectConfig(Array.isArray(source.configOptions)?source.configOptions.find(
-    o=>o?.type==='select'&&o.category==='thought_level'&&o.id==='reasoning_effort'):undefined)
+    o=>o?.type==='select'&&o.category==='thought_level'&&(o.id==='reasoning_effort'||platform==='antigravity'&&o.id==='thought_level')):undefined)
   session.configRevision=(session.configRevision??0)+1
   const config=session.modelConfig
   const label=config?.choices.get(config.value)?.label
@@ -60,10 +67,27 @@ export function acpInfo(source,previous={}){
   if(source?.sessionUpdate==='usage_update'){
     delete info.contextUsed
     delete info.contextSize
-    if(count(source.used)&&count(source.size)&&source.size>0&&source.used<=source.size){
+    if(validUsage(source.used,source.size)){
       info.contextUsed=source.used
       info.contextSize=source.size
     }
+  }
+  return Object.keys(info).length?info:undefined
+}
+
+export function agyDesktopInfo(source){
+  const info={}
+  const model=optionText(source?.model)?source.model.trim():''
+  if(model&&model.length<=160&&!/placeholder|^model_|^\d+$|^(?:unknown|unspecified|default)$/i.test(model))info.model=model
+  const variant=id=>typeof id==='string'&&/^[a-z0-9][a-z0-9_.-]{0,159}$/i.test(id)&&!/^(?:model_|placeholder|\d+$)/i.test(id)
+  if(info.model&&variant(source.modelId)){
+    info.modelId=source.modelId
+    if(variant(source.requestedModelId)&&source.requestedModelId!==info.modelId)
+      info.requestedModelId=source.requestedModelId
+  }else if(source?.modelPending===true)info.modelPending=true
+  if(validUsage(source?.contextUsed,source?.contextSize)){
+    info.contextUsed=source.contextUsed
+    info.contextSize=source.contextSize
   }
   return Object.keys(info).length?info:undefined
 }

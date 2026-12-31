@@ -7,7 +7,8 @@ import PlatformThreadList from './PlatformThreadList.vue'
 import CurrentThread from './CurrentThread.vue'
 import PinButton from './PinButton.vue'
 import { usePlatformPins } from './platformPins'
-import PlatformComposerTools from './PlatformComposerTools.vue'
+import AgySendModel from './AgySendModel.vue'
+import PlatformComposerTools, { type PlatformModelOption } from './PlatformComposerTools.vue'
 import { usePlatformSettings, usePreviewSettings, type Setting, type PlatformSettings } from './platformSettings'
 import ConnectionView from './ConnectionView.vue'
 import PlatformMenu from './PlatformMenu.vue'
@@ -47,7 +48,7 @@ type Page = {id:string; messages:Message[]; partial:boolean; historyCursor?:stri
 type Detail = PlatformSettings & Row & Page & {revision:number; info?:SessionInfo
   permission?: {id:string;title:string;allowLabel:string}
   tools:number; phase:string; notice:string; stop?:string; runId?:string; desktop?:boolean; attachments?:boolean
-  activity?: {name:string;state:string}[] }
+  live?:boolean; activity?: {name:string;state:string}[] }
 const props = defineProps<{startNew?:boolean;name:External;scope:string;remote?:boolean;generation?:string;resume?:WorkspaceResume;api:(path:string,body?:Record<string,unknown>)=>Promise<any>}>()
 const base = '/platforms/' + props.name
 const resumed=props.resume?.scope===props.scope&&props.resume.view===props.name?props.resume:undefined
@@ -61,11 +62,21 @@ const more = ref(false)
 const desktop = ref(false)
 const fallback = ref(false)
 const capabilities = ref<Capabilities>()
+const agyDesktop = props.name==='antigravitydesktop'
+const canCreate = computed(()=>!agyDesktop&&capabilities.value?.create!==false)
+const writable = computed(()=>agyDesktop ? !props.remote&&capabilities.value?.send===true : capabilities.value?.send!==false)
 const canChooseProject = computed(()=>capabilities.value?.projects===true)
+function requestQuota(){
+  return props.api(base,{action:'quota',epoch:epoch.value})
+}
 const panel = ref<'projects'|'account'>()
-const source = computed(()=>names[props.name]+' · '+(capabilities.value?.transport==='gateway' ||
-  (!capabilities.value?.transport&&desktop.value) ? '桌面网关' : 'ACP'))
 const current = ref<Detail>()
+const source = computed(()=>{
+  const name=names[props.name]
+  if(agyDesktop&&current.value)return name+(current.value.live===true?' · 实时':' · 索引')
+  return name+' · '+(capabilities.value?.transport==='gateway' ||
+    (!capabilities.value?.transport&&desktop.value) ? '桌面网关' : 'ACP')
+})
 const model = computed(()=>[current.value?.info?.model,current.value?.info?.provider]
   .filter(value=>typeof value==='string'&&value.trim()).join(' · '))
 const runningCount = computed(()=>list.value.filter(r=>r.running).length)
@@ -169,13 +180,52 @@ const stopped = ref(false)
 const syncing = ref('')
 const pendingStop = ref('')
 const epoch = ref('')
+const desktopModels = computed(()=>agyDesktop&&writable.value&&capabilities.value?.models===true)
+const desktopModelOptions = ref<PlatformModelOption[]>([])
+const loadingDesktopModels = ref(false)
+const manualSendModel = ref<string>()
+const actualModelId = computed(()=>current.value?.info?.modelId)
+const automaticSendModel = computed(()=>desktopModelOptions.value.find(option=>option.value===actualModelId.value)?.value ?? '')
+const sendModel = computed(()=>manualSendModel.value ?? automaticSendModel.value)
+const desktopModelPending = computed(()=>agyDesktop&&manualSendModel.value===undefined&&
+  (current.value?.info?.modelPending===true||(loadingDesktopModels.value&&!!actualModelId.value)))
+const modelMismatch = computed(()=>{
+  const info=current.value?.info
+  if(!agyDesktop||!info?.requestedModelId||!info.modelId||info.requestedModelId===info.modelId)return
+  const requested=desktopModelOptions.value.find(option=>option.value===info.requestedModelId)?.label
+  if(requested&&requested!==info.model)return {requested,actual:info.model||info.modelId}
+  return {requested:info.requestedModelId,actual:requested ? info.modelId : info.model||info.modelId}
+})
+let desktopModelRequest=0
+watch([epoch,desktopModels,()=>current.value?.id],()=>{
+  manualSendModel.value=undefined
+  desktopModelRequest++
+  desktopModelOptions.value=[]
+  loadingDesktopModels.value=false
+  if(epoch.value&&desktopModels.value&&current.value)void loadDesktopModels()
+})
+async function loadDesktopModels(){
+  if(loadingDesktopModels.value)return
+  const request=++desktopModelRequest
+  loadingDesktopModels.value=true
+  try{
+    const {models:options}=await props.api(base,{action:'models',epoch:epoch.value})
+    if(gone||request!==desktopModelRequest)return
+    if(Array.isArray(options)&&options.every(item=>typeof item?.value==='string'&&item.value.trim()&&
+      typeof item.label==='string'&&item.label.trim()))desktopModelOptions.value=options
+  }catch{
+    // Leave the picker empty so the composer offers a retry.
+  }finally{
+    if(!gone&&request===desktopModelRequest)loadingDesktopModels.value=false
+  }
+}
 const settings=usePlatformSettings<Detail>(current,epoch,(id,body)=>props.api(base+'/'+id,body),accept,()=>gone)
 const {pending:pendingSettings,caption:settingsCaption}=settings
 const sentDiffs = useSentDiffs(epoch)
 const drafts = useOwnerAttachments()
 const attached = computed(()=>drafts(epoch.value+':'+current.value?.id))
 const files = computed(()=>attached.value.state.items.map(item=>item.file))
-const canAttach = computed(()=>!!current.value?.attachments&&!props.remote)
+const canAttach = computed(()=>!agyDesktop&&!!current.value?.attachments&&!props.remote)
 const missingFiles = ref(false)
 const fileMarker = computed(()=>current.value ? prefix+'files:'+current.value.id : '')
 function clearMissingFiles(){
@@ -188,7 +238,8 @@ watch([fileMarker,epoch,()=>files.value.length],([key,connection,count],[previou
   else if(previousCount&&previousKey===key&&previousConnection===connection)localSet(key,'')
   missingFiles.value=!count&&localGet(key)==='1'
 },{flush:'sync'})
-const canSend = computed(()=>!missingFiles.value&&!attached.value.state.preparing && (!files.value.length||canAttach.value)
+const canSend = computed(()=>(!agyDesktop||current.value?.live!==false)&&!desktopModelPending.value&&
+  !missingFiles.value&&!attached.value.state.preparing && (!files.value.length||canAttach.value)
   && (!!draft.value.trim()||files.value.length>0))
 const error = ref('')
 const pendingChecks = ref(new Map<string,string>())
@@ -219,7 +270,7 @@ const { immersive } = chrome
 const reconnecting = ref(false)
 const unavailable = computed(()=>acting.value || connecting.value || reconnecting.value || history.value.loading || !epoch.value)
 const suggestion = computed(()=>{
-  if(unavailable.value||error.value||syncing.value||pendingCheck.value||pendingStop.value)return
+  if(!writable.value||unavailable.value||error.value||syncing.value||pendingCheck.value||pendingStop.value)return
   return platformSuggestion(current.value,transcript.value.at(-1),parseMessage)
 })
 let gone = false, serial = 0, timer = 0, frame = 0
@@ -227,7 +278,7 @@ let nextList = 0, nextRead = 0, failures = 0, forceRefresh = false
 const polling=ref(false)
 const {loading:loadingSettings,failed:settingsFailed,retry:retrySettings}=usePreviewSettings<Detail>(current,epoch,
   ()=>!gone&&!polling.value&&!unavailable.value&&!error.value&&!syncing.value&&!pendingCheck.value&&
-    !current.value?.channel&&!(small.value&&drawer.value),
+    !agyDesktop&&!current.value?.channel&&!(small.value&&drawer.value),
   async view=>{
     const connection=epoch.value
     const result=await props.api(base+'/'+view.id,{epoch:connection,action:'open',revision:view.revision,loadSettings:true})
@@ -364,7 +415,10 @@ async function loadOlder(){
 function schedule(){
   clearTimeout(timer)
   if(gone||document.hidden||acting.value||connecting.value||reading||history.value.loading||stopped.value)return
-  const delay=failures ? Math.min(10000,500*2**failures) : current.value?.running ? 240 : 2700
+  const live=agyDesktop ? !props.remote&&current.value?.live===true&&current.value.stop!=='unknown' :
+    props.name==='antigravity'&&capabilities.value?.liveUpdates===true
+  const runningDelay=live ? 16 : 240
+  const delay=failures ? Math.min(10000,500*2**failures) : current.value?.running ? runningDelay : 2700
   timer=window.setTimeout(()=>refresh(),forceRefresh?0:delay)
 }
 function replyInView(){
@@ -516,7 +570,7 @@ function enterOpened(id?: string, projectKey?: string) {
   return enter(id, false, false, projectKey, true)
 }
 async function enter(id?:string,keepDrawer=false,rechecking=false,projectKey?:string,opened=false){
-  if(unavailable.value||(projectKey&&!canChooseProject.value))return
+  if(unavailable.value||(!id&&!canCreate.value)||(projectKey&&!canChooseProject.value))return
   remember()
   const n=++serial
   acting.value=true
@@ -567,7 +621,7 @@ function applyList(result:{rows:Row[];more:boolean;desktop?:boolean;fallback?:bo
   more.value=result.more
   desktop.value=!!result.desktop
   fallback.value=!!result.fallback
-  if(props.name==='deepseek'&&current.value&&!more.value&&!list.value.some(row=>row.id===current.value?.id)){
+  if((props.name==='deepseek'||agyDesktop)&&current.value&&!more.value&&!list.value.some(row=>row.id===current.value?.id)){
     clearCurrent()
   }
 }
@@ -661,10 +715,12 @@ async function decidePermission(allow:boolean){
 }
 async function act(action:'send'|'cancel'|Setting,value?:string){
   let view=current.value
-  if(!view||view.channel||unavailable.value||error.value||syncing.value||pendingCheck.value)return
+  if(!view||!writable.value||view.channel||unavailable.value||error.value||syncing.value||pendingCheck.value)return
   const reply=action==='send'?value:undefined
   const fromDraft=action==='send'&&reply===undefined
-  if(action==='send'&&(view.running||view.stop==='unknown'||(fromDraft&&!canSend.value)))return
+  const modelId=action==='send'&&desktopModels.value?sendModel.value:''
+  if(action==='send'&&(view.running||view.stop==='unknown'||desktopModelPending.value||
+    (agyDesktop&&view.live===false)||(fromDraft&&!canSend.value)))return
   if(action==='cancel'&&(!view.running||!view.runId||pendingStop.value))return
   const setting=action==='model'||action==='effort'
   if(setting&&(!value||!settings.choose(view,action,value)))return
@@ -679,6 +735,14 @@ async function act(action:'send'|'cancel'|Setting,value?:string){
     const restored=await reading?.catch(()=>{})
     if(gone)return
     let target=current.value
+    if(agyDesktop&&action==='send'&&(!writable.value||desktopModelPending.value||modelId!==sendModel.value)){
+      requireCheck(view.id,'桌面连接或模型已变化，消息未发送。请重新核对。')
+      return
+    }
+    if(agyDesktop&&fromDraft&&target?.id===view.id&&target.revision!==view.revision&&!pendingCheck.value){
+      requireCheck(view.id,'桌面会话已更新，消息未发送。请核对最新内容，草稿已保留。')
+      return
+    }
     if(restoring&&target&&restored===target&&target.id===view.id&&target.revision===view.revision&&
        !target.running&&target.stop!=='unknown')view=target
     if((restoring&&target!==view)||reconnecting.value||syncing.value||forceRefresh||pendingCheck.value||connection!==epoch.value||
@@ -708,6 +772,7 @@ async function act(action:'send'|'cancel'|Setting,value?:string){
     const text=sendingText.value
     const result=await props.api(base+'/'+view.id,{epoch:connection,action,revision:target.revision,
       runId:view.runId,text:action==='send'?text:undefined,
+      ...(modelId?{modelId}:{}),
       ...(submitted.length?{files:submitted}:{})})
     if(gone)return
     if(result?.state==='rejected'){
@@ -718,6 +783,7 @@ async function act(action:'send'|'cancel'|Setting,value?:string){
     if(result?.id!==view.id||!Array.isArray(result.messages)||result.state==='unknown')throw new Error('未收到完整的会话状态。')
     accept(result)
     if(action==='send'&&result.stop!=='unknown'){
+      manualSendModel.value=undefined
       if(fromDraft){
         if(submitted.length)sentDiffs.remember(connection,target,result,text,submitted)
         updateDraft('')
@@ -812,7 +878,7 @@ onBeforeUnmount(()=>{
       <CombinedThreads v-if="combined" :scope="scope" :selected="current?.id" :disabled="acting||connecting"
         :pin-error="pinError" @open="r=>enterOpened(r.id)" />
       <template v-else>
-      <div class="ext-actions">
+      <div v-if="canCreate" class="ext-actions">
         <button class="ext-new phone-new-action" :disabled="unavailable" @click="enterOpened()"><SquarePen :size="17"/>新建会话</button>
         <button v-if="canChooseProject" class="ext-new phone-new-action" :disabled="unavailable" aria-haspopup="dialog"
           @click="panel='projects'"><Folder :size="17"/>选择项目</button>
@@ -821,7 +887,9 @@ onBeforeUnmount(()=>{
         <span>{{ desktop?'桌面会话 · '+list.length:'最近会话' }}</span>
         <span v-if="runningCount" class="live-count">{{ runningCount }} 条执行中</span>
       </div>
-      <p v-if="!desktop" class="ext-help">{{ name==='deepseek'?'仅列出可恢复的会话。':fallback?'桌面网关暂不可用，目前只显示 ACP 会话。断开再连接可重新检测。':'这里显示当前配置下的 ACP 会话。' }}</p>
+      <p v-if="name==='antigravity'" class="ext-help">这里只显示 CLI 会话。在电脑上运行 agy，输入 /resume，在 Other 中确认导入桌面会话后刷新。续聊只更新副本。</p>
+      <p v-else-if="agyDesktop" class="ext-help">这里显示桌面原会话。请在电脑上新建会话、审批或停止任务。</p>
+      <p v-else-if="!desktop" class="ext-help">{{ name==='deepseek'?'仅列出可恢复的会话。':fallback?'桌面网关暂不可用，目前只显示 ACP 会话。断开再连接可重新检测。':'这里显示当前配置下的 ACP 会话。' }}</p>
       <nav class="phone-thread-list" aria-label="平台会话">
         <p v-if="connecting" role="status"><LoaderCircle class="spinning" :size="16"/> 正在连接 {{ names[name] }}</p>
         <p v-else-if="error" role="alert">{{ error }}</p>
@@ -829,7 +897,7 @@ onBeforeUnmount(()=>{
         <p v-else-if="switchingModel" role="status">正在更新会话设置…</p>
         <p v-else-if="modelFeedback" role="status">{{ modelFeedback }}</p>
         <p v-else-if="stopped">已断开，刷新列表可重新连接。</p>
-        <p v-else-if="!list.length">暂无可恢复会话，可新建会话。</p>
+        <p v-else-if="!list.length">{{ canCreate?'暂无可恢复会话，可新建会话。':'暂无可恢复会话。' }}</p>
         <p v-if="pinError" role="status">{{ pinError }}</p>
         <PlatformThreadList :groups="groups" :collapsed="collapsed" :selected="current?.id" :disabled="unavailable"
           @unpin="setPin(scope,name,$event,false)"
@@ -844,6 +912,7 @@ onBeforeUnmount(()=>{
         @click="panel='account'"><CircleUserRound :size="18"/>账号与用量</button>
     </aside>
     <PlatformPanels v-if="epoch" :key="epoch" :panel="panel" :platform="names[name]" :source="source"
+      :request-quota="!remote&&(agyDesktop||name==='antigravity')&&capabilities?.quota===true ? requestQuota : undefined"
       :account="capabilities?.account" :session="current" :disabled="unavailable" :request="projectRequest"
       @close="closePanel" @start="key=>enterOpened(undefined,key)" />
     <main v-show="openingInitial || !small || !drawer" class="external-main" :aria-label="names[name]">
@@ -866,7 +935,7 @@ onBeforeUnmount(()=>{
         @wheel.passive="chrome.onWheel" @click="chrome.onTimelineClick">
         <div class="ext-transcript shared-chat phone-turn">
           <p v-if="openingInitial && !current" role="status"><LoaderCircle class="spinning" :size="18"/> 正在打开会话…</p>
-          <p v-else-if="!current">请选择或新建会话。</p>
+          <p v-else-if="!current">{{ canCreate?'请选择或新建会话。':'请选择会话。' }}</p>
           <template v-else>
             <p v-if="current.partial || history.partial" class="ext-help">部分历史消息缺失或已截断。</p>
             <div v-if="name==='hermes' && history.cursor" class="ext-history">
@@ -897,7 +966,8 @@ onBeforeUnmount(()=>{
               <AnswerActions v-if="m.role==='answer' && m.text" :text="m.text" />
               <p v-if="name==='dshphone' && m.role==='answer' && /https?:\/\/(127\.0\.0\.1|localhost)[:/]/i.test(m.text)" class="ext-help">这个本地预览地址需要在运行 DSH 的手机上打开。</p>
             </article>
-            <article v-if="sending" class="phone-message phone-message--user" aria-label="你">
+            <article v-if="sending" class="phone-message phone-message--user phone-local" aria-label="你">
+              <span class="phone-byline" role="status">正在发送…</span>
               <MessageBody v-if="sendingText.trim()" :text="sendingText" :compact="name!=='hermes'" class="phone-user-bubble" />
               <p v-for="(file,i) in quickReply===undefined?files:[]" :key="i" class="sending-file">{{ file.name }}</p>
             </article>
@@ -909,7 +979,7 @@ onBeforeUnmount(()=>{
         <JumpToLatest :key="current?.id" :message="transcript.at(-1)?.index" @follow="follow" />
       </div>
       <footer class="phone-composer-wrap" ref="footer" :inert="immersive">
-        <ToolPermission v-if="current?.permission" :key="current.permission.id" :request="current.permission"
+        <ToolPermission v-if="!agyDesktop && current?.permission" :key="current.permission.id" :request="current.permission"
           :agent="names[name]" :remote="remote" :disabled="unavailable || !!syncing || !!pendingStop" @decide="decidePermission" />
         <p v-if="error" role="alert">{{ error }}<button class="phone-more" v-if="current" type="button" :disabled="unavailable" @click="enter(current.id)">重新核对</button><button class="phone-more" v-else @click="openList"><ChevronLeft :size="16"/>返回列表</button></p>
         <p v-else-if="pendingCheck && current" role="alert">{{ pendingCheck }}<button class="phone-more" type="button" :disabled="unavailable" @click="enter(current.id,false,true)">重新核对</button></p>
@@ -921,20 +991,27 @@ onBeforeUnmount(()=>{
           下轮使用 {{ settingsCaption }}
           <button type="button" class="phone-more" :disabled="acting" @click="settings.cancel(current.id)">取消预选</button>
         </p>
-        <form v-if="current && !current.channel" class="phone-composer workspace-composer" @submit.prevent="act('send')">
+        <p v-if="modelMismatch" role="status">请求模型 {{ modelMismatch.requested }}，实际生成模型 {{ modelMismatch.actual }}。</p>
+        <p v-if="current && !writable" role="status">当前连接仅供查看，请直连原设备续聊。</p>
+        <form v-if="current && !current.channel && writable" class="phone-composer workspace-composer" @submit.prevent="act('send')">
           <OwnerAttachments :key="epoch+':'+current.id" :draft="attached" :thread-id="current.id" :direct="canAttach" :disabled="acting">
             <textarea ref="textarea" :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
               :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="1" maxlength="60000"></textarea>
           </OwnerAttachments>
-          <PlatformComposerTools :key="current.id" :info="current.info" :model="model || source" :running="current.running" :can-stop="!!current.runId"
-            :model-options="current.modelOptions" :model-value="pendingSettings?.model??current.modelValue"
+          <PlatformComposerTools :key="current.id" :info="current.info" :model="agyDesktop ? source : model || source" :running="current.running" :can-stop="!agyDesktop && !!current.runId"
+            :model-options="agyDesktop ? undefined : current.modelOptions" :model-value="pendingSettings?.model??current.modelValue"
             :loading-settings="loadingSettings" :can-load-settings="settingsFailed" @load-settings="retrySettings"
-            :effort-options="current.effortOptions" :effort-value="pendingSettings?.effort??current.effortValue"
+            :effort-options="agyDesktop ? undefined : current.effortOptions" :effort-value="pendingSettings?.effort??current.effortValue"
             :model-disabled="unavailable||!!pendingStop||!!error||!!syncing||!!pendingCheck||current.stop==='unknown'"
             :stopping="!!pendingStop || current.phase==='正在停止'" :pending-stop="!!pendingStop" :sending="sending"
             :stop-disabled="unavailable||!!pendingStop||!!error||!!syncing||!!pendingCheck"
             :send-disabled="unavailable||!!error||!!syncing||!!pendingCheck||!canSend||current.stop==='unknown'"
             @stop="act('cancel')" @model="act('model', $event)" @effort="act('effort', $event)">
+              <template v-if="desktopModels" #send-model="{disabled}">
+                <AgySendModel :key="epoch+':'+current.id" :selected="sendModel" :options="desktopModelOptions"
+                  :fallback="manualSendModel===''||(!automaticSendModel&&!desktopModelPending)"
+                  :loading="loadingDesktopModels" :disabled="disabled" @select="manualSendModel=$event" @retry="loadDesktopModels" />
+              </template>
               <QuickSwitch v-if="!small || !drawer" :items="orderedRows" :current="current.id"
                 :ready="!!epoch" :disabled="unavailable" @select="enterOpened" />
           </PlatformComposerTools>

@@ -18,6 +18,8 @@ export async function discoverPlatforms({platform=process.platform,home=homedir(
     /^(?:SystemRoot|windir|SystemDrive|ProgramFiles(?:\(x86\))?|ProgramW6432|ComSpec|PATHEXT|PATH|LOCALAPPDATA|APPDATA|ALLUSERSPROFILE|ProgramData|USERPROFILE|USERNAME|USERDOMAIN|HOMEDRIVE|HOMEPATH|HOME|TEMP|TMP|LANG|LC_ALL|HERMES_HOME|DSH_HOME)$/i.test(name)))
   if(platform==='win32'){
     const local=env.LOCALAPPDATA||join(home,'AppData','Local')
+    const agy=join(local,'agy','bin','agy.exe')
+    if(await available(agy))found.antigravity={executable:agy,acpArgs:['acp','--disable-telemetry'],env:runtime}
     const hermes=join(local,'Microsoft','WindowsApps','hermes.exe')
     if(await available(hermes,true))found.hermes={executable:hermes,acpArgs:['acp'],env:runtime}
     const python=join(local,'Programs','Python','Python313','python.exe')
@@ -33,6 +35,8 @@ export async function discoverPlatforms({platform=process.platform,home=homedir(
       found.deepseek={executable:exe,acpArgs:['--expose-internals',cli,'--profile','acp'],env:{...runtime,ELECTRON_RUN_AS_NODE:'1'}}
     }
   }else if(platform==='darwin'){
+    const agy=join(home,'.local','bin','agy')
+    if(await available(agy))found.antigravity={executable:agy,acpArgs:['acp','--disable-telemetry'],env:runtime}
     for(const [name,bin,args] of [['hermes','hermes',['acp']],['deepseek','dsh',['--profile','acp']]]){
       for(const dir of [join(home,'.local','bin'),'/opt/homebrew/bin','/usr/local/bin',join(home,'.hermes','hermes-agent','venv','bin')]){
         const executable=join(dir,bin)

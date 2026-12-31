@@ -52,6 +52,9 @@ const desktop = ref(false)
 const fallback = ref(false)
 const capabilities = ref<Capabilities>()
 const canChooseProject = computed(()=>capabilities.value?.projects===true)
+function requestQuota(){
+  return props.api(base,{action:'quota',epoch:epoch.value})
+}
 const panel = ref<'projects'|'account'>()
 const source = computed(()=>names[props.name]+' · '+(capabilities.value?.transport==='gateway' ||
   (!capabilities.value?.transport&&desktop.value) ? '桌面网关' : 'ACP'))
@@ -334,7 +337,8 @@ async function loadOlder(){
 function schedule(){
   clearTimeout(timer)
   if(gone||document.hidden||acting.value||connecting.value||reading||history.value.loading||stopped.value)return
-  const delay=failures ? Math.min(10000,500*2**failures) : current.value?.running ? 240 : 2700
+  const runningDelay=props.name==='antigravity'&&capabilities.value?.liveUpdates===true ? 16 : 240
+  const delay=failures ? Math.min(10000,500*2**failures) : current.value?.running ? runningDelay : 2700
   timer=window.setTimeout(()=>refresh(),forceRefresh?0:delay)
 }
 function replyInView(){
@@ -774,7 +778,8 @@ onBeforeUnmount(()=>{
         <span>{{ desktop?'桌面会话 · '+list.length:'最近会话' }}</span>
         <span v-if="runningCount" class="live-count">{{ runningCount }} 条执行中</span>
       </div>
-      <p v-if="!desktop" class="ext-help">{{ name==='deepseek'?'仅列出可恢复的会话。':fallback?'桌面网关暂不可用，目前只显示 ACP 会话。断开再连接可重新检测。':'这里显示当前配置下的 ACP 会话。' }}</p>
+      <p v-if="name==='antigravity'" class="ext-help">这里只显示 CLI 会话。在电脑上运行 agy，输入 /resume，在 Other 中确认导入桌面会话后刷新。续聊只更新副本。</p>
+      <p v-else-if="!desktop" class="ext-help">{{ name==='deepseek'?'仅列出可恢复的会话。':fallback?'桌面网关暂不可用，目前只显示 ACP 会话。断开再连接可重新检测。':'这里显示当前配置下的 ACP 会话。' }}</p>
       <nav class="phone-thread-list" aria-label="平台会话">
         <p v-if="connecting" role="status"><LoaderCircle class="spinning" :size="16"/> 正在连接 {{ names[name] }}</p>
         <p v-else-if="error" role="alert">{{ error }}</p>
@@ -796,6 +801,7 @@ onBeforeUnmount(()=>{
         @click="panel='account'"><CircleUserRound :size="18"/>账号与用量</button>
     </aside>
     <PlatformPanels v-if="epoch" :key="epoch" :panel="panel" :platform="names[name]" :source="source"
+      :request-quota="!remote&&name==='antigravity'&&capabilities?.quota===true ? requestQuota : undefined"
       :account="capabilities?.account" :session="current" :disabled="unavailable" :request="projectRequest"
       @close="closePanel" @start="key=>enter(undefined,false,false,key)" />
     <main v-show="!small || !drawer" class="external-main" :aria-label="names[name]">
@@ -843,7 +849,8 @@ onBeforeUnmount(()=>{
               </PictureGallery>
               <AnswerActions v-if="m.role==='answer' && m.text" :text="m.text" />
             </article>
-            <article v-if="sending" class="phone-message phone-message--user" aria-label="你">
+            <article v-if="sending" class="phone-message phone-message--user phone-local" aria-label="你">
+              <span class="phone-byline" role="status">正在发送…</span>
               <MessageBody v-if="sendingText.trim()" :text="sendingText" :compact="name!=='hermes'" class="phone-user-bubble" />
               <p v-for="(file,i) in quickReply===undefined?files:[]" :key="i" class="sending-file">{{ file.name }}</p>
             </article>

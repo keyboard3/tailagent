@@ -3,6 +3,11 @@ import {randomUUID} from 'node:crypto'
 const cancelled=()=>({outcome:{outcome:'cancelled'}})
 const label=value=>typeof value==='string'&&value.trim()?value.trim().slice(0,4096):undefined
 
+function advance(session){
+  session.revision++
+  session.wake?.()
+}
+
 export function clearPermissions(session){
   for(const item of [...(session.permissions??[])])item.finish(false)
 }
@@ -16,7 +21,7 @@ export function requestPermission(session,data){
   const option=choices.length===1?choices[0]:undefined
   if(!option||data.options.filter(o=>o?.optionId===option.optionId).length!==1){
     session.notice='平台未提供可识别的允许选项，本次未授权。'
-    session.revision++
+    advance(session)
     return cancelled()
   }
   const queue=session.permissions??=[]
@@ -32,7 +37,7 @@ export function requestPermission(session,data){
       if(index<0)return
       clearTimeout(timer)
       queue.splice(index,1)
-      session.revision++
+      advance(session)
       resolve(allow?{outcome:{outcome:'selected',optionId:option.optionId}}:cancelled())
     }}
     const timer=setTimeout(()=>{
@@ -42,7 +47,7 @@ export function requestPermission(session,data){
     timer.unref()
     session.notice=''
     queue.push(item)
-    session.revision++
+    advance(session)
   })
 }
 

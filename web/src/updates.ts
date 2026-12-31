@@ -49,7 +49,7 @@ const key = 'tailagent:pending-ui-update'
 
 // One tab, one destination build. No transcript, form text or device capability is copied.
 export type WorkspaceResume = {
-  view:'codex'|'hermes'|'deepseek'|'dshphone'|'read'|'desktop'
+  view:'codex'|'hermes'|'deepseek'|'antigravity'|'antigravitydesktop'|'dshphone'|'read'|'desktop'
   scope:string; id?:string; drawer?:boolean; offset?:number; creating?:boolean; immersive?:boolean
   reading?:string
 }
@@ -68,7 +68,7 @@ export function takeWorkspaceResume(device:string){
     const data=JSON.parse(raw)
     if(!currentBuild||data.build!==currentBuild||data.device!==device||!(data.expires>Date.now()))return
     const r=data.resume
-    if(!r||!['codex','hermes','deepseek','dshphone','read','desktop'].includes(r.view)||typeof r.scope!=='string'||
+    if(!r||!['codex','hermes','deepseek','antigravity','antigravitydesktop','dshphone','read','desktop'].includes(r.view)||typeof r.scope!=='string'||
       (r.id!==undefined&&(typeof r.id!=='string'||!/^[-\w]{1,150}$/.test(r.id))))return
     return r as WorkspaceResume
   }catch{return}

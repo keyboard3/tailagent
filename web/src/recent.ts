@@ -150,7 +150,7 @@ export async function navigate(name: Platform | 'platforms', alias = '') {
 }
 export async function receive() {
   if (!isPrivateHost) return
-  const parts = /^#(hermes|deepseek|dshphone|codex|platforms)~([a-f0-9-]{36})~([a-zA-Z0-9+/=]{44})$/.exec(location.hash)
+  const parts = /^#(hermes|deepseek|antigravity|antigravitydesktop|dshphone|codex|platforms)~([a-f0-9-]{36})~([a-zA-Z0-9+/=]{44})$/.exec(location.hash)
   if (!parts) return
   const [,name,nonce,secret] = parts
   history.replaceState(history.state, '', location.pathname + (name === 'codex' ? '' : '#' + name))

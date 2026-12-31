@@ -16,7 +16,7 @@ async function setup(t){
 }
 test('discovery checks only known local launchers and returns working macOS candidate',async()=>{
   for(const platform of ['win32','darwin']){
-    const found=await discoverPlatforms({platform,home:tmpdir(),env:{PATH:'/unknown'},available:async f=>!f.includes('deepseek')&&!f.includes('DeepSeek')&&!f.endsWith('dsh')})
+    const found=await discoverPlatforms({platform,home:tmpdir(),env:{PATH:'/unknown'},available:async f=>/[/\\]hermes(?:\.exe)?$/i.test(f)})
     assert.deepEqual(Object.keys(found),['hermes'])
     assert.ok(!found.hermes.executable.includes('unknown'))
   }

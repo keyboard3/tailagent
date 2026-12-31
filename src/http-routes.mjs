@@ -106,7 +106,7 @@ export function createRoutes({gateway,owner,workspace,startup,maintenance,record
           /^[\w-]{43}$/.test(searchParams.get('generation')??'');
         const linkUpload=workspace && path==='/api/owner/devices/invoke' && linkHeader==='1' && !h['sec-fetch-site'];
         ownerMultipart=req.method==='POST'&&h['content-type']?.split(';')[0]==='multipart/form-data'&&
-          ((viaShared && /^\/threads(?:\/[0-9a-f-]{36})?$/.test(viaShared[1]))||path==='/api/owner/threads'||/^\/api\/owner\/platforms\/(?:hermes|deepseek|dshphone)\/[\w-]{43}$/.test(path)||
+          ((viaShared && /^\/threads(?:\/[0-9a-f-]{36})?$/.test(viaShared[1]))||path==='/api/owner/threads'||/^\/api\/owner\/platforms\/(?:hermes|deepseek|antigravity|dshphone)\/[\w-]{43}$/.test(path)||
            /^\/api\/owner\/threads\/[0-9a-f-]{36}$/.test(path));
         const multipart=ownerMultipart;
         if (!['GET','POST'].includes(req.method) || (!viaPicture && h['x-mobile-request']!=='1') ||

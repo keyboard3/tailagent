@@ -1,6 +1,6 @@
 import { type InjectionKey, type Ref } from 'vue'
 
-export const names = { codex: 'Codex', hermes: 'Hermes', deepseek: 'DeepSeek Harness' } as const
+export const names = { codex: 'Codex', hermes: 'Hermes', deepseek: 'DeepSeek Harness', antigravity: 'Antigravity' } as const
 export type Platform = keyof typeof names
 export type External = Exclude<Platform, 'codex'>
 export type Hub = {

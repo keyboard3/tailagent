@@ -1,6 +1,6 @@
 # TailAgent — Codex Web UI & Mobile App
 
-**A self-hosted web and mobile client for OpenAI Codex, Hermes Agent and DeepSeek Harness.**
+**A self-hosted web and mobile client for OpenAI Codex, Hermes Agent, DeepSeek Harness and Antigravity.**
 
 Run TailAgent on your Windows PC or Mac. Connect over your private Tailscale network from a mobile browser, a Home Screen web app or a self-built iOS or Android app. Your assistants and projects stay on your computer. Keep it awake and online.
 
@@ -82,6 +82,12 @@ npm run doctor
 | Codex Web UI & Mobile App · Shared workspace | Start, resume, steer, interrupt and inspect execution steps | Respond to supported requests on your phone |
 | Hermes Agent Web UI (experimental) | Resume, load history and see tool summaries through the desktop gateway, with ACP fallback | When the gateway reports a wait, respond in Hermes |
 | DeepSeek Harness Web UI (experimental) | Browse by project and resume via ACP. History previews depend on local logs and runtime support. | No pending requests inferred from ACP |
+| Antigravity Desktop (macOS, experimental) | Stream replies and supported tool activity in an existing App conversation and send text. Requires the local TailAgent sidecar. | Handle approvals and stops in the App. If delivery is uncertain, check the App before retrying. |
+| Antigravity CLI (experimental) | Install and sign in to `agy`. Use `/resume` → Other to import an App conversation, then refresh. Replies stay in the CLI copy. | Only the directly connected main client can approve a tool once |
+
+In direct connections, open the account panel for CLI quota and reset times. The App may use a different account. CLI chats display streamed replies, model and effort controls, and context usage when provided by ACP. Desktop conversations preselect the last generation’s model and effort when its exact ID is available in the CLI list. Each message requests the selected variant. You can change it before sending. Unmatched models fall back to the App default. A notice appears when the App reports a different model for your request. The live view shows streamed text and the App’s context estimate. A running tool may initially have a generic label until the App reports its type. The indexed view can lag during reconnection. You can edit drafts while sending is paused. When the live view returns and the conversation is idle, check the history before sending manually. Reconnecting does not resend messages.
+
+On macOS, start Antigravity App first. Run `/usr/bin/python3 -IB scripts/install-agy-sidecar.py` once to enable the local bridge. This updates the App configuration directly, without its review dialog. It grants no tool permissions. The bridge lets the current OS user and authorized direct TailAgent clients read indexed conversations and continue them as the user. Disable it under Automations → TailAgent 桌面会话. Search results may lag or omit content.
 
 Each assistant uses its own local permissions and billing settings. [Assistant setup and limits](docs/guide.md#local-assistants-experimental)
 

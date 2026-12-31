@@ -12,9 +12,10 @@ import {createOwnerClient} from './owner-client.mjs'
 import {createDeepSeekArchive,createDeepSeekHistory} from './deepseek-history.mjs'
 
 import {createProjectFolders} from './project-folders.mjs'
+import {availableAgy,queryAgy} from './agy-query.mjs'
 import {updateAcpInfo,capabilities} from './platform-capabilities.mjs'
 
-const names=['hermes','deepseek']
+const names=['hermes','deepseek','antigravity']
 const fail=(message,statusCode=409)=>{throw Object.assign(new Error(message),{publicMessage:message,statusCode})}
 const key=(...values)=>createHash('sha256').update(JSON.stringify(values)).digest('base64url')
 const valid=value=>typeof value==='string'&&value.length>0&&value.length<=1024&&!/[\x00-\x1f]/.test(value)
@@ -44,6 +45,22 @@ function enrich(row,metadata){
   if(valid(metadata?.title))row.title=metadata.title.slice(0,120)
   if(Number.isFinite(metadata?.updatedAt))row.updatedAt=metadata.updatedAt
 }
+const liveAccess=access=>!access.proxy&&typeof access.authorize==='function'
+function advance(s){
+  s.revision++
+  s.wake?.()
+}
+function waitForUpdate(s){
+  // Register synchronously with the revision check. Concurrent readers share one timer.
+  return s.pendingUpdate??=new Promise(resolve=>{
+    const timer=setTimeout(()=>s.wake(),400)
+    s.wake=()=>{
+      clearTimeout(timer)
+      s.pendingUpdate=s.wake=undefined
+      resolve()
+    }
+  })
+}
 const snapshot=s=>({...summary(s),info:s.info,messages:s.messages,revision:s.revision,notice:s.notice,
   ...(s.permissions?.length&&{permission:s.permissions[0].view}),
   ...(s.modelConfig&&{modelOptions:[...s.modelConfig.choices.values()],
@@ -63,6 +80,11 @@ function append(s,role,text){
     s.length-=s.messages.shift().text.length;s.partial=true
   }
   if(s.length>800000){s.messages[0].text=s.messages[0].text.slice(-800000);s.length=800000;s.partial=true}
+}
+function acpTime(value){
+  if(typeof value!=='string'||!/^\d{4}-\d\d-\d\dT/.test(value))return
+  const ms=Date.parse(value)
+  if(Number.isFinite(ms))return Math.floor(ms/1000)
 }
 function update(s,u){
   if(!u||!s)return
@@ -92,14 +114,15 @@ function update(s,u){
       break
     case 'session_info_update':
       if(valid(u.title))s.title=u.title.slice(0,120)
+      s.updatedAt=acpTime(u.updatedAt)??s.updatedAt
       break
     default:return
   }
   if(s.cancelling)s.phase=s.cancelling==='unknown'?'停止结果待核对':'正在停止'
-  s.revision++
+  advance(s)
 }
 
-export function createPlatforms({discover=discoverPlatforms,makeClient=createOwnerClient,makeHistory=createDeepSeekHistory,workspace=root,home=homedir(),projectRoots,uploadStore=createUploadStore()}={}){
+export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=createOwnerClient,makeHistory=createDeepSeekHistory,workspace=root,home=homedir(),projectRoots,uploadStore=createUploadStore()}={}){
   const instances=new Map(),paused=new Set()
   let closed=false,config,discovery,expires=0
   async function installed(force){
@@ -140,17 +163,25 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
           return
         }
         if(s&&['config_option_update','usage_update'].includes(data.update?.sessionUpdate)){
-          updateAcpInfo(s,data.update)
-          s.revision++
+          if(updateAcpInfo(s,data.update,p.name)!==false)advance(s)
         }else if(s&&(s.run||s.replaying))update(s,data.update)
       },
       onRequest(method,data){
         if(method!=='session/request_permission')return
+        if(name==='antigravity'){
+          const s=p.sessions.get(data?.sessionId)
+          if(s){
+            s.notice='本次工具请求未授权，请在原平台处理。'
+            if(s.run&&!s.cancelling)s.phase='工具请求未授权'
+            advance(s)
+          }
+          return {outcome:{outcome:'cancelled'}}
+        }
         return requestPermission(p.dead?undefined:p.sessions.get(data?.sessionId),data)
       },
       onExit(){
         p.dead=true
-        for(const s of p.sessions.values())clearPermissions(s)
+        for(const s of p.sessions.values()){clearPermissions(s);s.wake?.()}
       }
     })
     p.client=client
@@ -180,7 +211,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
   function describe(p,raw){
     if(!valid(raw?.sessionId)||!valid(raw.cwd)||!isAbsolute(raw.cwd)||/^[\\/]{2}/.test(raw.cwd))return
     const id=key(p.name,raw.sessionId,raw.cwd)
-    return {id,sessionId:raw.sessionId,cwd:raw.cwd,title:valid(raw.title)?raw.title.slice(0,120):
+    return {id,sessionId:raw.sessionId,cwd:raw.cwd,updatedAt:acpTime(raw.updatedAt),title:valid(raw.title)?raw.title.slice(0,120):
       (basename(raw.cwd)||'会话')+' · '+id.slice(0,6)}
   }
   function visibleAnswer(state){
@@ -490,8 +521,8 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       if(!row||p.sessions.has(row.sessionId))fail('未能确认新会话，请刷新列表核对。')
       p.rows.set(row.id,row)
       row.created=true
-      updateAcpInfo(row,result)
-      for(const event of opening)if(event.id===row.sessionId)updateAcpInfo(row,event.update)
+      updateAcpInfo(row,result,p.name)
+      for(const event of opening)if(event.id===row.sessionId)updateAcpInfo(row,event.update,p.name)
     }
     const s={...row,revision:prior?.revision??1,messages:[],tools:new Map(),length:0,
       partial:!row.created&&!p.replay,notice:'',replaying:!row.created}
@@ -501,7 +532,8 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         if(!p.replay&&!p.canResume)fail('此版本无法恢复已有会话。')
         const configRevision=s.configRevision
         const response=await p.client.request(p.replay?'session/load':'session/resume',{sessionId:s.sessionId,cwd:s.cwd,mcpServers:[]})
-        if(s.configRevision===configRevision)updateAcpInfo(s,response)
+        if(response?.sessionId!==undefined&&response.sessionId!==s.sessionId)fail('平台返回了不同的会话，请刷新列表核对。')
+        if(s.configRevision===configRevision)updateAcpInfo(s,response,p.name)
         if(prior&&!s.messages.length){
           s.messages=prior.messages
           s.length=s.messages.reduce((n,m)=>n+m.text.length,0)
@@ -512,7 +544,11 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       s.replaying=false;s.separate=true;s.tools.clear()
       p.rows.set(s.id,s)
       return snapshot(s)
-    }catch(e){p.sessions.delete(s.sessionId);throw e}
+    }catch(e){
+      p.sessions.delete(s.sessionId)
+      if(p.name==='antigravity'&&e.rpcCode===-32002)fail('Antigravity CLI 无法恢复这段会话，请在原应用核对。')
+      throw e
+    }
   }
   function checkText(data){
     if(typeof data.text!=='string'||(!data.text.trim()&&!data.files?.length)||data.text.length>60000)fail('请输入消息或选择附件，正文最多 60000 个字符。',400)
@@ -525,10 +561,10 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       await input.discard?.()
       fail('会话状态已变化，未发送。')
     }
-    s.run=true;s.runId=randomUUID();s.stop='';s.notice='';s.phase='正在处理';s.tools.clear()
+    s.run=true;s.runId=randomUUID();s.lastRunId=s.runId;s.stop='';s.notice='';s.phase='正在处理';s.tools.clear()
     s.cancelling=false;s.answer=undefined
-    s.separate=true;append(s,'user',input.display);s.revision++
-    if(p.history)s.updatedAt=Math.floor(Date.now()/1000)
+    s.separate=true;append(s,'user',input.display);advance(s)
+    if(p.history||p.name==='antigravity')s.updatedAt=Math.floor(Date.now()/1000)
     if(s.created&&s.title==='新会话')s.title=input.display.trim().slice(0,55)
     void p.client.request('session/prompt',{sessionId:s.sessionId,prompt:[{type:'text',text:input.text},...(input.blocks??[])]})
       .then(result=>{
@@ -553,7 +589,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
           if(tool.state==='running')tool.state='failed'
         }
         clearPermissions(s)
-        s.run=false;s.runId=undefined;s.revision++
+        s.run=false;s.runId=undefined;advance(s)
       })
     return snapshot(s)
   }
@@ -577,11 +613,11 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     if(s.configRevision===configRevision){
       if(!Array.isArray(result?.configOptions)){
         s.modelConfig=s.effortConfig=undefined
-        s.revision++
+        advance(s)
         fail('设置变更结果待核对，请在原平台中查看。',503)
       }
-      updateAcpInfo(s,result)
-      s.revision++
+      updateAcpInfo(s,result,p.name)
+      advance(s)
     }
     if(s[field]?.value!==data.value)
       fail('平台未确认所选设置，请刷新核对。',503)
@@ -590,6 +626,11 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
   async function request(path,data,principal,recheck,access={}){
     const result=await dispatch(path,data,principal,recheck,access)
     if(result?.epoch&&Array.isArray(result.rows))result.capabilities=capabilities(result,access)
+    if(result?.capabilities&&liveAccess(access)&&/^\/platforms\/antigravity(?:\/|$)/.test(path))
+      result.capabilities.liveUpdates=true
+    if(result?.capabilities&&availableAgy(config?.antigravity,access)){
+      if(path.startsWith('/platforms/antigravity/')||path==='/platforms/antigravity')result.capabilities.quota=true
+    }
     if(result?.id&&Array.isArray(result.messages)){
       if(data?.action!=='older'&&!result.channel)result.attachments=true
       // Project only the browser copy. Replayed text and history signatures
@@ -599,13 +640,22 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     }
     return result
   }
+  async function liveRead(slot,p,s,version,access){
+    const runId=s.runId
+    await waitForUpdate(s)
+    await access.authorize()
+    if(closed||slot.retiring||instances.get(p.name)!==slot||slot.p!==p||p.dead||
+       p.rows.get(s.id)?.sessionId!==s.sessionId||p.sessions.get(s.sessionId)!==s||s.replaying||s.lastRunId!==runId)
+      fail('连接或会话已变化，请重新打开。')
+    return String(s.revision)===version?{unchanged:true}:snapshot(s)
+  }
   async function dispatch(path,data,principal,recheck,access){
     if(closed)fail('平台连接正在关闭。')
     let scope=key('platforms',home,principal)
     // Device overviews are cache-only. Only an attached workspace polls the live list.
-    const poll=data===undefined&&/^[/]platforms[/](hermes|deepseek)[/]activity$/.test(path)
+    const poll=data===undefined&&/^[/]platforms[/](hermes|deepseek|antigravity)[/]activity$/.test(path)
     if(poll)path=path.slice(0,-'/activity'.length)
-    const match=/^[/]platforms[/](hermes|deepseek)(?:[/]([A-Za-z0-9_-]{43})(?:[/](\d+))?)?$/.exec(path)
+    const match=/^[/]platforms[/](hermes|deepseek|antigravity)(?:[/]([A-Za-z0-9_-]{43})(?:[/](\d+))?)?$/.exec(path)
     // A connection started on loopback is still owned by the local browser
     // when Serve goes offline. Its original remote identity is never rebound.
     const existing=match&&instances.get(match[1])
@@ -640,6 +690,25 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     if(slot?.local&&access.proxy)fail('请在目标主机直接访问此连接。',403)
     if(!slot)fail('请重新连接当前平台。',403)
     if(slot.scope!==scope)fail('该平台已在另一设备上连接，请先在原设备断开。',403)
+    if(action==='quota'){
+      if(id||name!=='antigravity'||
+         Object.keys(data).some(k=>k!=='action'&&k!=='epoch'))fail('无效的平台操作。',400)
+      if(!availableAgy(found.antigravity,access))fail('请在已安装 Antigravity CLI 的主机直接访问。',403)
+      const p=slot.p
+      const check=()=>{
+        if(closed||slot.retiring||instances.get(name)!==slot||!p||slot.p!==p||p.dead||data.epoch!==p.epoch)
+          fail('连接已更新，请刷新后再操作。')
+      }
+      check()
+      await access.authorize()
+      check()
+      const result=await queryAgy(p,found.antigravity,action,runAgy).catch(()=>{
+        fail('Antigravity CLI 查询失败，请核对登录状态。',503)
+      })
+      await access.authorize()
+      check()
+      return result
+    }
     if(connecting&&slot.starting){
       await slot.starting
       if(slot!==instances.get(name)||slot.p?.dead)fail('连接已变化，请重新打开。')
@@ -700,7 +769,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         if(s&&s.unreadReply===data.reply){
           s.unreadReply=undefined
           if(p.desktop){s.refresh=true;s.unreadAdmission=undefined}
-          else s.revision++
+          else advance(s)
         }
         return {ok:true}
       }
@@ -744,7 +813,12 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       if(action==='open')return await open(p,row)
       const s=p.sessions.get(row.sessionId)
       if(!s||s.id!==id||s.replaying)fail('请重新打开会话。')
-      if(!data)return String(s.revision)===version?{unchanged:true}:snapshot(s)
+      if(!data){
+        if(String(s.revision)!==version)return snapshot(s)
+        // Return without awaiting so finally releases the slot before the wait.
+        if(name==='antigravity'&&s.run&&liveAccess(access))return liveRead(slot,p,s,version,access)
+        return {unchanged:true}
+      }
       if(action==='permission'&&version===undefined){
         decidePermission(s,data,access)
         return snapshot(s)
@@ -753,13 +827,13 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       if(action==='send')return await send(p,s,data,recheck)
       if(action==='cancel'&&s.run&&!s.cancelling&&data.runId===s.runId){
         clearPermissions(s)
-        s.cancelling=true;s.phase='正在停止';s.revision++
+        s.cancelling=true;s.phase='正在停止';advance(s)
         try{await p.client.cancelSession(s.sessionId)}
         catch(e){
           if(s.run){
             s.cancelling='unknown'
             s.phase='停止结果待核对'
-            s.revision++
+            advance(s)
           }
           throw e
         }

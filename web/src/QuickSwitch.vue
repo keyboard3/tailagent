@@ -26,7 +26,7 @@ const above = ref(true)
 const hub = inject(platformKey)
 const devices=inject(deviceKey)
 const platform = hub?.current.value || 'codex'
-const labels = { codex: 'Codex', hermes: 'Hermes', deepseek: 'DeepSeek', dshphone: 'DSH Phone' }
+const labels = { codex: 'Codex', hermes: 'Hermes', deepseek: 'DeepSeek', antigravity: 'Antigravity CLI', antigravitydesktop: 'Antigravity 桌面', dshphone: 'DSH Phone' }
 const feed=inject(activityKey)
 type Choice = Row & QuickState & { source?:string; visitOrder?: number; last?: boolean; platform: Platform; device?:string;host?:string;session?:string;live?:ActivityRow }
 const visits=ref<ReturnType<typeof acrossDevices>>([])
@@ -243,6 +243,7 @@ button.quick-trigger {
 .quick-tag{display:flex;align-items:center;gap:4px}
 .quick-tag>span{overflow:hidden;text-overflow:ellipsis;font-weight:400}
 .quick-tag>span::after{content:' ·'}
+.quick-tag.antigravity, .quick-tag.antigravitydesktop { color: light-dark(#6742ae,#c7afff); }
 .quick-tag.deepseek { color: light-dark(#385ba9,#9bbafa); }
 .quick-panel .previous { background: var(--control-active); color: var(--green); }
 .quick-trigger .waiting-count { background: light-dark(#984600,#ffc582); color: light-dark(white,#3a2109); }

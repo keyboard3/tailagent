@@ -19,7 +19,7 @@ const opened = ref(false)
 const above = ref(true)
 const hub = inject(platformKey)
 const platform = hub?.current.value || 'codex'
-const labels = { codex: 'Codex', hermes: 'Hermes', deepseek: 'DeepSeek' }
+const labels = { codex: 'Codex', hermes: 'Hermes', deepseek: 'DeepSeek', antigravity: 'Antigravity' }
 type Choice = Row & QuickState & { last: boolean; platform: Platform; session?: string }
 const candidates = computed(() => opened.value ? shortlist() : [])
 const { dismiss, visible } = useQuickDismissals(candidates, row =>
@@ -188,6 +188,7 @@ button.quick-trigger {
 .quick-project { color: var(--muted); font-size: 11px; max-width: 32%; }
 .quick-tag { color: var(--green); font-size: 11px; font-weight: 550; border-radius: 7px; padding: 4px 7px; background: color-mix(in srgb,currentColor 8%,transparent); }
 .quick-tag.hermes { color: light-dark(#8a5218,#efbd82); }
+.quick-tag.antigravity { color: light-dark(#6742ae,#c7afff); }
 .quick-tag.deepseek { color: light-dark(#385ba9,#9bbafa); }
 .quick-panel .previous { background: var(--control-active); color: var(--green); }
 .quick-panel button:active { background: var(--control-hover); }

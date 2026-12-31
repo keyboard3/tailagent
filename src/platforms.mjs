@@ -13,9 +13,13 @@ import {createOwnerClient} from './owner-client.mjs'
 import {createDeepSeekArchive,createDeepSeekHistory} from './deepseek-history.mjs'
 
 import {createProjectFolders} from './project-folders.mjs'
-import {updateAcpInfo,capabilities} from './platform-capabilities.mjs'
+import {availableAgy,queryAgy} from './agy-query.mjs'
+import {updateAcpInfo,capabilities,agyDesktopInfo} from './platform-capabilities.mjs'
 
-const names=['hermes','deepseek','dshphone']
+const agyDesktop='antigravitydesktop'
+const agyTools=new Set(['执行命令','读取文件','查看目录','搜索文件','编辑文件','写入文件','搜索网页','调用工具'])
+const names=['hermes','deepseek','antigravity',agyDesktop,'dshphone']
+const desktopOffline='Antigravity 桌面连接不可用，请启动桌面应用并检查 TailAgent sidecar 后重新连接。'
 const fail=(message,statusCode=409)=>{throw Object.assign(new Error(message),{publicMessage:message,statusCode})}
 const key=(...values)=>createHash('sha256').update(JSON.stringify(values)).digest('base64url')
 const valid=value=>typeof value==='string'&&value.length>0&&value.length<=1024&&!/[\x00-\x1f]/.test(value)
@@ -45,6 +49,22 @@ function overviewRow(p,row){
 function enrich(row,metadata){
   if(valid(metadata?.title))row.title=metadata.title.slice(0,120)
   if(Number.isFinite(metadata?.updatedAt))row.updatedAt=metadata.updatedAt
+}
+const liveAccess=access=>!access.proxy&&typeof access.authorize==='function'
+function advance(s){
+  s.revision++
+  s.wake?.()
+}
+function waitForUpdate(s){
+  // Register synchronously with the revision check. Concurrent readers share one timer.
+  return s.pendingUpdate??=new Promise(resolve=>{
+    const timer=setTimeout(()=>s.wake(),400)
+    s.wake=()=>{
+      clearTimeout(timer)
+      s.pendingUpdate=s.wake=undefined
+      resolve()
+    }
+  })
 }
 const snapshot=s=>({...summary(s),info:s.info,messages:s.messages,revision:s.revision,notice:s.notice,
   ...(s.permissions?.length&&{permission:s.permissions[0].view}),
@@ -104,11 +124,13 @@ function update(s,u){
     default:return
   }
   if(s.cancelling)s.phase=s.cancelling==='unknown'?'停止结果待核对':'正在停止'
-  s.revision++
+  advance(s)
 }
 
-export function createPlatforms({discover=discoverPlatforms,makeClient=createOwnerClient,makeHistory=createDeepSeekHistory,workspace=root,home=homedir(),projectRoots,uploadStore=createUploadStore()}={}){
+export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=createOwnerClient,makeHistory=createDeepSeekHistory,workspace=root,home=homedir(),projectRoots,uploadStore=createUploadStore()}={}){
   const instances=new Map(),paused=new Set()
+  // A dropped bridge may have sent the text. Reconnecting cannot authorize a replay.
+  const uncertain=new Map()
   let closed=false,config,discovery,expires=0
   async function installed(force){
     if(!force&&config&&Date.now()<expires)return config
@@ -119,10 +141,11 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     const cwd=join(workspace,name)
     await mkdir(cwd,{recursive:true,mode:0o700})
     const p={cwd:name==='dshphone'?'/root/workspace':cwd,name,scope,channels:new Map(),rows:new Map(),sessions:new Map(),previews:new Map(),activity:new Map(),revision:0,epoch:randomUUID()}
-    if(name==='hermes'&&entry.desktop){
+    if(name===agyDesktop&&!entry.desktop)fail(desktopOffline,503)
+    if((name==='hermes'||name===agyDesktop)&&entry.desktop){
       const bridge=makeClient({...entry.desktop,cwd,
         onEvent(method,state){
-          if(p.client!==bridge||method!=='session/activity'||!valid(state?.sessionId))return
+          if(name===agyDesktop||p.client!==bridge||method!=='session/activity'||!valid(state?.sessionId))return
           const id=key(name,'gateway',state.sessionId)
           if(p.rows.has(id)||p.sessions.has(id))rememberDesktopActivity(p,id,state)
         },
@@ -139,6 +162,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         return p
       }catch{
         void bridge.close().catch(()=>{})
+        if(name===agyDesktop)fail(desktopOffline,503)
         p.fallback=true
       }
     }
@@ -152,17 +176,23 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
           return
         }
         if(s&&['config_option_update','usage_update'].includes(data.update?.sessionUpdate)){
-          updateAcpInfo(s,data.update)
-          s.revision++
+          if(updateAcpInfo(s,data.update,p.name)!==false)advance(s)
         }else if(s&&(s.run||s.replaying))update(s,data.update)
       },
       onRequest(method,data){
         if(method!=='session/request_permission')return
+        if(name==='antigravity'){
+          const tool=data?.toolCall
+          const once=Array.isArray(data?.options)?data.options.filter(o=>o?.kind==='allow_once'):[]
+          if(once.length!==1||!valid(once[0].optionId)||!once[0].optionId.trim()||
+             !valid(tool?.toolCallId)||typeof tool.title!=='string'||!tool.title.trim()||tool.title.length>4096)
+            return {outcome:{outcome:'cancelled'}}
+        }
         return requestPermission(p.dead?undefined:p.sessions.get(data?.sessionId),data)
       },
       onExit(){
         p.dead=true
-        for(const s of p.sessions.values())clearPermissions(s)
+        for(const s of p.sessions.values()){clearPermissions(s);s.wake?.()}
       }
     })
     p.client=client
@@ -267,11 +297,16 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     for(const {sessionId,title,project,projectKey,running,pinned,ts,channel} of page.rows){
       if(!valid(sessionId))continue
       const id=key(p.name,'gateway',sessionId)
+      if(p.name===agyDesktop){
+        rows.set(id,{id,sessionId,title,project,running,updatedAt:ts})
+        continue
+      }
       const row={id,sessionId,title,project,projectKey,running,pinned,updatedAt:ts}
       markChannel(p,row,channel)
       rows.set(id,row)
     }
     for(const [id,s] of p.sessions){
+      if(p.name===agyDesktop&&!rows.has(id)){p.sessions.delete(id);continue}
       if(!rows.has(id)&&p.rows.has(id)&&(s.created||s.run||s.pendingReply||s.unreadReply||page.cursor))
         rows.set(id,p.rows.get(id))
       if(rows.has(id)){
@@ -280,7 +315,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       }
     }
     p.rows=rows
-    p.cursor=page.cursor
+    p.cursor=p.name===agyDesktop?undefined:page.cursor
     p.paged=more
     p.catalogAt=Date.now()
   }
@@ -360,6 +395,66 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         await reconcile(p,s,()=>current()&&s.version===before).catch(()=>{})
       }
     })().catch(()=>{}).finally(()=>{p.polling=false})
+  }
+  // Unlike Hermes, the desktop owns every turn and revisions are opaque snapshots.
+  async function agyView(p,id,version,data){
+    const row=p.rows.get(id),s=p.sessions.get(id)
+    if(!row)fail('请刷新 Antigravity 桌面会话列表。',404)
+    const action=data?.action??'read'
+    if(!s&&action!=='open')fail('请重新打开会话。')
+    const params={sid:row.sessionId}
+    if(action==='send'){
+      if(s.live===false)fail('实时连接尚未恢复，未发送。请稍后核对会话。')
+      if(typeof data.text!=='string'||!data.text.trim()||data.text.length>60000)fail('请输入正文，最多 60000 个字符。',400)
+      if(data.text.startsWith('-')||data.text.includes('\0')||Buffer.byteLength(data.text)>128*1024)
+        fail('Antigravity 正文不能以连字符开头、含空字符或超过 128 KiB。',400)
+      if(row.running||s.running||uncertain.has(id)||s.revision!==data.revision)fail('会话状态已变化，请刷新核对后再发送。')
+      if(data.modelId!==undefined){
+        if(!p.modelIds?.has(data.modelId))fail('请重新获取可用模型。',400)
+        params.modelId=data.modelId
+      }
+      params.text=data.text
+      params.revision=s.revision
+      uncertain.set(id,s.revision)
+    }else if(action==='read'&&!uncertain.has(id)&&String(s.revision)===version){
+      params.revision=s.revision
+    }
+    let result
+    try{
+      result=await p.client.request(action,params)
+      if(result?.conflict===true||valid(result?.refusal)){
+        if(action==='send')uncertain.delete(id)
+        p.sessions.delete(id)
+        fail('Antigravity 桌面版未受理，请重新打开会话核对。')
+      }
+      if(action==='read'&&params.revision!==undefined&&result?.unchanged===true)return {unchanged:true}
+      if(result?.sessionId!==row.sessionId||!Number.isSafeInteger(result.revision)||result.revision<0||
+        typeof result.running!=='boolean'||!Array.isArray(result.messages)||
+        !result.messages.every(m=>['user','assistant','answer'].includes(m?.role)&&typeof m.text==='string'))
+        throw Error('Invalid desktop snapshot')
+    }catch(error){
+      if(error.publicMessage)throw error
+      if(action==='send')fail('Antigravity 提交结果待核对，请在桌面应用中确认。不会自动重试。',503)
+      throw error
+    }
+    const {revision,running,messages,phase,notice,unconfirmed,tools,activity,live}=result
+    if(unconfirmed===true)uncertain.set(id,revision)
+    else if(uncertain.get(id)!==revision)uncertain.delete(id)
+    const unknown=uncertain.has(id)
+    const current=p.rows.get(id)
+    if(current){
+      current.running=running
+      p.sessions.set(id,{row:current,revision,running,live})
+    }
+    return {id,title:row.title,project:row.project,updatedAt:row.updatedAt,desktop:true,revision,running,info:agyDesktopInfo(result.info),
+      messages:messages.map(({role,text})=>({role:role==='assistant'?'answer':role,text})),
+      live,tools:Number.isInteger(tools)&&tools>=0&&tools<=4096?tools:0,
+      activity:Array.isArray(activity)?activity.slice(-12)
+        .filter(t=>agyTools.has(t?.name)&&['running','done','failed'].includes(t.state))
+        .map(({name,state})=>({name,state})):[],
+      phase:publicPhases.has(phase)?phase:'',partial:result.partial===true,
+      stop:unknown?'unknown':undefined,notice:unknown?'请在 Antigravity 桌面版核对提交结果，未自动重发。':
+        valid(notice)?notice:live===false?'实时连接不可用，暂时显示桌面搜索索引。':''}
   }
   async function desktopView(p,id,version,data,recheck,cwd){
     const what=data?.action??'read'
@@ -509,8 +604,8 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       if(!row||p.sessions.has(row.sessionId))fail('未能确认新会话，请刷新列表核对。')
       p.rows.set(row.id,row)
       row.created=true
-      updateAcpInfo(row,result)
-      for(const event of opening)if(event.id===row.sessionId)updateAcpInfo(row,event.update)
+      updateAcpInfo(row,result,p.name)
+      for(const event of opening)if(event.id===row.sessionId)updateAcpInfo(row,event.update,p.name)
     }
     const s={...row,revision:prior?.revision??1,messages:[],tools:new Map(),length:0,
       partial:!row.created&&!p.replay,notice:'',replaying:!row.created}
@@ -520,7 +615,8 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         if(!p.replay&&!p.canResume)fail('此版本无法恢复已有会话。')
         const configRevision=s.configRevision
         const response=await p.client.request(p.replay?'session/load':'session/resume',{sessionId:s.sessionId,cwd:s.cwd,mcpServers:[]})
-        if(s.configRevision===configRevision)updateAcpInfo(s,response)
+        if(response?.sessionId!==undefined&&response.sessionId!==s.sessionId)fail('平台返回了不同的会话，请刷新列表核对。')
+        if(s.configRevision===configRevision)updateAcpInfo(s,response,p.name)
         if(prior&&!s.messages.length){
           s.messages=prior.messages
           s.length=s.messages.reduce((n,m)=>n+m.text.length,0)
@@ -533,6 +629,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       return snapshot(s)
     }catch(e){
       p.sessions.delete(s.sessionId)
+      if(p.name==='antigravity'&&e.rpcCode===-32002)fail('Antigravity CLI 无法恢复这段会话，请在原应用核对。')
       if(p.name==='dshphone'&&e.sessionBusy)fail('这条会话正被其他连接占用。请在手机或其他客户端退出该会话后重试。')
       throw e
     }
@@ -548,10 +645,10 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       await input.discard?.()
       fail('会话状态已变化，未发送。')
     }
-    s.run=true;s.runId=randomUUID();s.stop='';s.notice='';s.phase='正在处理';s.tools.clear()
+    s.run=true;s.runId=randomUUID();s.lastRunId=s.runId;s.stop='';s.notice='';s.phase='正在处理';s.tools.clear()
     s.cancelling=false;s.answer=undefined
-    s.separate=true;append(s,'user',input.display);s.revision++
-    if(p.history||p.name==='dshphone')s.updatedAt=Math.floor(Date.now()/1000)
+    s.separate=true;append(s,'user',input.display);advance(s)
+    if(p.history||p.name==='antigravity'||p.name==='dshphone')s.updatedAt=Math.floor(Date.now()/1000)
     if(s.created&&s.title==='新会话')s.title=input.display.trim().slice(0,55)
     void p.client.request('session/prompt',{sessionId:s.sessionId,prompt:[{type:'text',text:input.text},...(input.blocks??[])]})
       .then(result=>{
@@ -579,7 +676,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
           if(tool.state==='running')tool.state='failed'
         }
         clearPermissions(s)
-        s.run=false;s.runId=undefined;s.revision++
+        s.run=false;s.runId=undefined;advance(s)
       })
     return snapshot(s)
   }
@@ -603,11 +700,11 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     if(s.configRevision===configRevision){
       if(!Array.isArray(result?.configOptions)){
         s.modelConfig=s.effortConfig=undefined
-        s.revision++
+        advance(s)
         fail('设置变更结果待核对，请在原平台中查看。',503)
       }
-      updateAcpInfo(s,result)
-      s.revision++
+      updateAcpInfo(s,result,p.name)
+      advance(s)
     }
     if(s[field]?.value!==data.value)
       fail('平台未确认所选设置，请刷新核对。',503)
@@ -615,9 +712,18 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
   }
   async function request(path,data,principal,recheck,access={}){
     const result=await dispatch(path,data,principal,recheck,access)
-    if(result?.epoch&&Array.isArray(result.rows))result.capabilities=capabilities(result,path.startsWith('/platforms/dshphone')?{}:access)
+    const agy=path.startsWith('/platforms/'+agyDesktop)
+    if(result?.epoch&&Array.isArray(result.rows))result.capabilities=agy
+      ?{...capabilities(result,{}),create:false,send:!access.proxy}
+      :capabilities(result,path.startsWith('/platforms/dshphone')?{}:access)
+    if(result?.capabilities&&liveAccess(access)&&/^\/platforms\/antigravity(?:\/|$)/.test(path))
+      result.capabilities.liveUpdates=true
+    if(result?.capabilities&&availableAgy(config?.antigravity,access)){
+      if(path.startsWith('/platforms/antigravity/')||path==='/platforms/antigravity')result.capabilities.quota=true
+      if(agy)Object.assign(result.capabilities,{quota:true,models:true})
+    }
     if(result?.id&&Array.isArray(result.messages)){
-      if(!path.startsWith('/platforms/dshphone')&&data?.action!=='older'&&!result.channel)result.attachments=true
+      if(!agy&&!path.startsWith('/platforms/dshphone')&&data?.action!=='older'&&!result.channel)result.attachments=true
       // Project only the browser copy. Replayed text and history signatures
       // must retain their original values for the next revision check.
       result.messages=result.messages.map(m=>{
@@ -631,13 +737,22 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     }
     return result
   }
+  async function liveRead(slot,p,s,version,access){
+    const runId=s.runId
+    await waitForUpdate(s)
+    await access.authorize()
+    if(closed||slot.retiring||instances.get(p.name)!==slot||slot.p!==p||p.dead||
+       p.rows.get(s.id)?.sessionId!==s.sessionId||p.sessions.get(s.sessionId)!==s||s.replaying||s.lastRunId!==runId)
+      fail('连接或会话已变化，请重新打开。')
+    return String(s.revision)===version?{unchanged:true}:snapshot(s)
+  }
   async function dispatch(path,data,principal,recheck,access){
     if(closed)fail('平台连接正在关闭。')
     let scope=key('platforms',home,principal)
     // Device overviews are cache-only. Only an attached workspace polls the live list.
-    const poll=data===undefined&&/^[/]platforms[/](hermes|deepseek|dshphone)[/]activity$/.test(path)
+    const poll=data===undefined&&/^[/]platforms[/](hermes|deepseek|antigravity|antigravitydesktop|dshphone)[/]activity$/.test(path)
     if(poll)path=path.slice(0,-'/activity'.length)
-    const match=/^[/]platforms[/](hermes|deepseek|dshphone)(?:[/]([A-Za-z0-9_-]{43})(?:[/](\d+))?)?$/.exec(path)
+    const match=/^[/]platforms[/](hermes|deepseek|antigravity|antigravitydesktop|dshphone)(?:[/]([A-Za-z0-9_-]{43})(?:[/](\d+))?)?$/.exec(path)
     // A connection started on loopback is still owned by the local browser
     // when Serve goes offline. Its original remote identity is never rebound.
     const existing=match&&instances.get(match[1])
@@ -655,6 +770,13 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     if(!match||!found[match[1]])fail('未发现该平台。',404)
     const [,name,id,version]=match
     const action=data?.action
+    if(name===agyDesktop&&data!==undefined){
+      if(data.modelId!==undefined&&action!=='send')fail('仅发送时可以指定模型。',400)
+      if(access.proxy&&action==='send')fail('请使用目标主机的直接入口。',403)
+      if(data?.files!==undefined||data?.projectKey!==undefined||version!==undefined||
+         !(id?['open','send']:['connect','ensure','disconnect','models','quota']).includes(action))
+        fail('Antigravity 桌面版仅支持查看和发送文本。',400)
+    }
     if(data?.files!==undefined&&(action!=='send'||!id||version!==undefined))fail('附件只能随消息发送。',400)
     const automatic=action==='ensure'
     const connecting=automatic||action==='connect'
@@ -674,6 +796,26 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
     if(slot?.local&&access.proxy)fail('请在目标主机直接访问此连接。',403)
     if(!slot)fail('请重新连接当前平台。',403)
     if(slot.scope!==scope)fail('该平台已在另一设备上连接，请先在原设备断开。',403)
+    if(action==='quota'||action==='models'){
+      if(id||(name!==agyDesktop&&(name!=='antigravity'||action!=='quota'))||
+         Object.keys(data).some(k=>k!=='action'&&k!=='epoch'))fail('无效的平台操作。',400)
+      if(!availableAgy(found.antigravity,access))fail('请在已安装 Antigravity CLI 的主机直接访问。',403)
+      const p=slot.p
+      const check=()=>{
+        if(closed||slot.retiring||instances.get(name)!==slot||!p||slot.p!==p||p.dead||data.epoch!==p.epoch)
+          fail('连接已更新，请刷新后再操作。')
+      }
+      check()
+      await access.authorize()
+      check()
+      const result=await queryAgy(p,found.antigravity,action,runAgy).catch(()=>{
+        fail('Antigravity CLI 查询失败，请核对登录状态。',503)
+      })
+      await access.authorize()
+      check()
+      if(action==='models')p.modelIds=new Set(result.models.map(model=>model.value))
+      return result
+    }
     if(connecting&&slot.starting){
       await slot.starting
       if(slot!==instances.get(name)||slot.p?.dead)fail('连接已变化，请重新打开。')
@@ -736,7 +878,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         if(s&&s.unreadReply===data.reply){
           s.unreadReply=undefined
           if(p.desktop){s.refresh=true;s.unreadAdmission=undefined}
-          else s.revision++
+          else advance(s)
         }
         return {ok:true}
       }
@@ -750,6 +892,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
         return {}
       }
       if(p.desktop){
+        if(name===agyDesktop)return await agyView(p,id,version,data)
         if(data!==undefined&&(!['new','open','older','send','cancel','model','effort'].includes(action)||(action==='new')!==!id||version!==undefined))
           fail('当前操作不可用。',400)
         return await desktopView(p,id,version,data,recheck,cwd)
@@ -780,7 +923,12 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       if(action==='open')return await open(p,row)
       const s=p.sessions.get(row.sessionId)
       if(!s||s.id!==id||s.replaying)fail('请重新打开会话。')
-      if(!data)return String(s.revision)===version?{unchanged:true}:snapshot(s)
+      if(!data){
+        if(String(s.revision)!==version)return snapshot(s)
+        // Return without awaiting so finally releases the slot before the wait.
+        if(name==='antigravity'&&s.run&&liveAccess(access))return liveRead(slot,p,s,version,access)
+        return {unchanged:true}
+      }
       if(action==='download'&&name==='dshphone'&&version===undefined){
         if(access.proxy||!access.download)fail('请从主机直连入口下载。',403)
         return resolveArtifact(s,data.artifact)
@@ -793,13 +941,13 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       if(action==='send')return await send(p,s,data,recheck)
       if(action==='cancel'&&s.run&&!s.cancelling&&data.runId===s.runId){
         clearPermissions(s)
-        s.cancelling=true;s.phase='正在停止';s.revision++
+        s.cancelling=true;s.phase='正在停止';advance(s)
         try{await p.client.cancelSession(s.sessionId)}
         catch(e){
           if(s.run){
             s.cancelling='unknown'
             s.phase='停止结果待核对'
-            s.revision++
+            advance(s)
           }
           throw e
         }
@@ -808,6 +956,7 @@ export function createPlatforms({discover=discoverPlatforms,makeClient=createOwn
       fail('当前操作不可用。',400)
     }catch(error){
       if(error.publicMessage)throw error
+      if(name===agyDesktop)fail(desktopOffline,503)
       fail('平台未确认操作，请核对原应用的登录和会话状态。不会自动重试。',503)
     }finally{
       slot.busy=false

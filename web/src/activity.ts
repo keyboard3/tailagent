@@ -30,6 +30,7 @@ export function sameHead(a:ThreadPage, b:ThreadPage) {
     a.threads.every((row,i)=>row.id===b.threads[i].id)
 }
 class TemporaryFailure extends Error {}
+class UnsupportedPlatform extends Error {}
 const workspaceRoot=(id:string)=>id?'/api/owner/via/'+id+'/shared/workspace':'/api/shared/workspace'
 type Feed = {
   acknowledge:(scope:string,generation:string,id:string,reply:UnreadReply)=>void
@@ -101,6 +102,9 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
       : fetch(root+path,{headers,cache:'no-store',redirect:'error',signal}))
       .catch(()=>{throw new TemporaryFailure()})
     if(res.status>=500||res.status===408||res.status===429)throw new TemporaryFailure()
+    // Older peers reject platform names outside their route allowlist.
+    if(path.startsWith('/via/')&&/\/platforms\/antigravity(?:desktop)?$/.test(path)&&(res.status===403||res.status===404))
+      throw new UnsupportedPlatform()
     if(!res.ok)throw Error('unavailable')
     return res.json()
   }
@@ -198,7 +202,7 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
         if(peer&&!shared&&!s.platformOverview)notes.add(host+' 更新后可同步更多进度')
         async function list(platform:Platform){
           const key=device+'/'+platform
-          if(platform==='codex'?!codex:!external){sources.delete(key);if(platform==='codex')clearCatalog(device);publish();return}
+          if(platform==='codex'?!codex:!external||(platform==='antigravitydesktop'&&s.antigravityDesktop!==true)){sources.delete(key);if(platform==='codex')clearCatalog(device);publish();return}
           try{
             const workspace=shared&&platform==='codex'?await get('/status',undefined,root):undefined
             if(n!==version)return
@@ -274,11 +278,11 @@ export function provideActivity(windows:boolean,select:Feed['select'],allowPeers
             }
             if(platform==='codex')clearCatalog(device)
             sources.delete(key)
-            notes.add(host+' · '+names[platform]+' 状态未知')
+            if(!(error instanceof UnsupportedPlatform))notes.add(host+' · '+names[platform]+' 状态未知')
           }
           publish()
         }
-        await Promise.all([list('codex'),list('hermes'),list('deepseek'),...(!peer?[list('dshphone')]:[])])
+        await Promise.all([list('codex'),list('hermes'),list('deepseek'),list('antigravity'),list('antigravitydesktop'),...(!peer?[list('dshphone')]:[])])
       }catch(error){
         if(n!==version)return
         if(error instanceof TemporaryFailure&&byDevice.has(device)){

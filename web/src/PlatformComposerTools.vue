@@ -24,7 +24,8 @@ const effortLabels: Record<string,string> = {
   xhigh:'极高思考', max:'最高思考', ultra:'超高思考', persistent:'持续思考'
 }
 const localizedEfforts = computed(() => props.effortOptions?.map(option => ({
-  ...option, label: effortLabels[option.label.toLowerCase()] ?? option.label
+  ...option, label: option.value==='xhigh'&&option.label==='Extra' ? effortLabels.xhigh :
+    effortLabels[option.label.toLowerCase()] ?? option.label
 })))
 const showEffort = computed(() => !!props.effortOptions?.length)
 </script>
@@ -33,13 +34,15 @@ const showEffort = computed(() => !!props.effortOptions?.length)
   <div class="platform-tools">
     <slot />
     <div class="platform-model-picker">
-      <span v-if="loadingSettings" class="model-summary" role="status"><LoaderCircle class="spinning" :size="15" aria-hidden="true" />加载模型中…</span>
-      <button v-else-if="canLoadSettings" type="button" class="model-summary" :disabled="modelDisabled || running"
-        title="重新加载模型选项" @click="$emit('loadSettings')"><Box :size="15" aria-hidden="true" />重新加载</button>
-      <span v-else-if="!showModel" class="model-summary"><Box :size="15" aria-hidden="true" /><span :title="model">{{ model }}</span></span>
-      <PhonePicker v-if="showModel || showEffort" :models="models" :model="modelValue || model" :hide-model="!showModel"
-        :effort="effortValue ?? ''" :effort-options="localizedEfforts" :model-only="!showEffort" :disabled="!!modelDisabled"
-        @model="$emit('model', $event)" @effort="$emit('effort', $event)" />
+      <slot name="send-model" :disabled="!!modelDisabled || running">
+        <span v-if="loadingSettings" class="model-summary" role="status"><LoaderCircle class="spinning" :size="15" aria-hidden="true" />加载模型中…</span>
+        <button v-else-if="canLoadSettings" type="button" class="model-summary" :disabled="modelDisabled || running"
+          title="重新加载模型选项" @click="$emit('loadSettings')"><Box :size="15" aria-hidden="true" />重新加载</button>
+        <span v-else-if="!showModel" class="model-summary"><Box :size="15" aria-hidden="true" /><span :title="model">{{ model }}</span></span>
+        <PhonePicker v-if="showModel || showEffort" :models="models" :model="modelValue || model" :hide-model="!showModel"
+          :effort="effortValue ?? ''" :effort-options="localizedEfforts" :model-only="!showEffort" :disabled="!!modelDisabled"
+          @model="$emit('model', $event)" @effort="$emit('effort', $event)" />
+      </slot>
     </div>
     <ContextUsage :used="info?.contextUsed" :size="info?.contextSize" />
     <button v-if="running && canStop" class="phone-stop phone-icon" type="button" :disabled="stopDisabled"

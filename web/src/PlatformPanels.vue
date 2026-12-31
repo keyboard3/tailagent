@@ -1,10 +1,12 @@
 <script lang="ts">
-export type Capabilities = {projects:boolean; transport:'gateway'|'acp'; account:boolean}
-export type SessionInfo = {model?:string; provider?:string; totalTokens?:number; contextUsed?:number; contextSize?:number}
+export type Capabilities = {liveUpdates?:boolean; models?:boolean; quota?:boolean; create?:boolean; send?:boolean; projects:boolean; transport:'gateway'|'acp'; account:boolean}
+export type SessionInfo = {model?:string; modelId?:string; modelPending?:boolean; requestedModelId?:string
+  provider?:string; totalTokens?:number; contextUsed?:number; contextSize?:number}
 export type ProjectRequest = {action:'browse'|'add'; key?:string}
 </script>
 
 <script setup lang="ts">
+import AgyQuota from './AgyQuota.vue'
 import ProjectSearch, { matchingProjects } from './ProjectSearch.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ArrowLeft, Check, ChevronRight, Folder, FolderOpen, LoaderCircle, X } from 'lucide-vue-next'
@@ -13,6 +15,7 @@ type Project = {key:string; name:string}
 type FolderChoice = Project & {root:boolean}
 const props = defineProps<{
   panel?:'projects'|'account'; platform:string; source:string; account?:boolean
+  requestQuota?:()=>Promise<any>
   session?:{title:string; info?:SessionInfo}; disabled:boolean
   request:(body:ProjectRequest)=>Promise<{folders?:FolderChoice[]; limited?:boolean; project?:Project}>
 }>()
@@ -125,7 +128,8 @@ const info = computed(()=>{
           <dl>
             <div><dt>来源</dt><dd>{{ source }}</dd></div>
           </dl>
-          <p v-if="!account">当前连接未提供账号身份和剩余额度，请在 {{ platform }} 中查看。</p>
+          <AgyQuota v-if="requestQuota" :request="requestQuota" />
+          <p v-else-if="!account">当前连接未提供账号身份和剩余额度，请在 {{ platform }} 中查看。</p>
           <h3>当前会话</h3>
           <p v-if="!session">打开会话后可查看平台提供的模型和用量。</p>
           <template v-else>

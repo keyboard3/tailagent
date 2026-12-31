@@ -1,6 +1,6 @@
 # TailAgent — Codex Web UI 与手机客户端
 
-**支持 OpenAI Codex、Hermes Agent 和 DeepSeek Harness 的自托管 Web 与移动客户端。**
+**支持 OpenAI Codex、Hermes Agent、DeepSeek Harness 和 Antigravity 的自托管 Web 与移动客户端。**
 
 TailAgent 在你的 Windows 电脑或 Mac 上运行。通过 Tailscale 私网，用手机浏览器、主屏幕网页应用或自行构建的 iOS、Android 客户端连接。助手和项目留在原电脑上，远程使用时请保持电脑联网并避免休眠。
 
@@ -82,6 +82,12 @@ npm run doctor
 | Codex Web UI 与手机 App · 共享工作区 | 新建、续聊、追加指令、打断、查看执行过程 | 在手机处理受支持的问题和审批 |
 | Hermes Agent Web UI（实验） | 桌面网关支持续聊、加载历史和查看工具摘要，可回退到 ACP | 网关报告等待时，提示到 Hermes 处理 |
 | DeepSeek Harness Web UI（实验） | 按项目浏览，通过 ACP 续聊，历史预览取决于本机日志和运行环境 | 不从 ACP 推断待办 |
+| Antigravity 桌面（macOS，实验） | 通过本机 Sidecar 在原会话续聊，订阅实时答复和可用的工具状态。 | 审批和停止在桌面处理。发送结果不明时，先在桌面核对，避免重复发送。 |
+| Antigravity CLI（实验） | 安装并登录 `agy`，通过 ACP 新建、回放和续聊。用 `/resume` → Other 导入桌面会话后刷新，回复只保存在 CLI 副本中。 | 仅直连主站支持单次工具审批 |
+
+直连时可在「账号与用量」查看 CLI 账号额度和重置时间，桌面应用可能使用其他账号。CLI 会话按 ACP 事件显示流式回复、模型、思考强度和可用的上下文用量。打开桌面原会话时，若最近一次实际生成的模型 ID 能在 CLI 候选中精确匹配，界面会自动选中该模型和思考强度，发送时明确指定。也可手动改选。无法匹配时使用「桌面默认」。若桌面报告的实际模型与本次请求不同，界面会提示。工具运行中可能先显示「调用工具」，确认类型后更新名称。「实时」表示已订阅桌面事件，上下文圆环显示应用估算值。订阅中断时自动重连，「索引」表示暂时显示搜索历史，回复可能延迟。此时可编辑草稿，发送暂停。恢复实时连接并确认空闲后，可核对会话并手动发送。重连不会重发消息。
+
+在 Mac 上先启动 Antigravity App，再运行一次 `/usr/bin/python3 -IB scripts/install-agy-sidecar.py`。脚本直接更新配置启用桥接，跳过应用内审阅框，不预授工具权限。当前系统用户和获授权的直连主控端可读取已索引的对话并以用户身份续聊。搜索索引可能延迟或缺少内容。可在 Automations → TailAgent 桌面会话中停用。
 
 工具权限和费用沿用各助手的本机配置。[平台切换与限制](docs/guide.zh-CN.md#本机平台切换实验)
 

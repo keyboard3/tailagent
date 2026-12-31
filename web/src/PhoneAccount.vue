@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronRight, CircleUserRound, RefreshCw, X } from 'lucide-vue-next'
+import UsageWindow from './UsageWindow.vue'
 import InboxPush from './InboxPush.vue'
 
 type Window = {
@@ -61,8 +62,6 @@ const login = computed(() => {
   const name = account.value?.name?.trim()
   return name && !name.includes('@') && !name.includes('•••') ? name : ''
 })
-const dates = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-
 function windowLabel(window: Window) {
   const minutes = window.durationMins
   if (!minutes) return window.kind === 'primary' ? '主要用量窗口' : '次要用量窗口'
@@ -174,16 +173,8 @@ onBeforeUnmount(() => { ++request })
           <p v-else-if="!account?.limits?.length" class="usage-note">额度暂不可用</p>
           <div v-for="(bucket, index) in account?.limits ?? []" :key="index" class="usage-bucket">
             <h4 v-if="bucket.name || (account?.limits.length ?? 0) > 1">{{ bucket.name || '额度组 ' + (index + 1) }}</h4>
-            <div v-for="window in bucket.windows" :key="window.kind" class="usage-window">
-              <div class="usage-row">
-                <strong>{{ windowLabel(window) }}</strong>
-                <span>{{ window.remainingPercent == null ? '不可用' : '剩余 ' + window.remainingPercent + '%' }}</span>
-              </div>
-              <span v-if="window.remainingPercent != null" class="usage-track" aria-hidden="true">
-                <span :style="{ inlineSize: window.remainingPercent + '%' }"></span>
-              </span>
-              <small>{{ window.resetsAt == null ? '重置时间不可用' : dates.format(window.resetsAt * 1000) + ' 重置' }}</small>
-            </div>
+            <UsageWindow v-for="window in bucket.windows" :key="window.kind" :label="windowLabel(window)"
+              :remaining-percent="window.remainingPercent" :resets-at="window.resetsAt" />
           </div>
         </section>
       </div>
@@ -258,7 +249,7 @@ onBeforeUnmount(() => { ++request })
     box-shadow: 0 12px 42px #0003;
   }
 }
-.account-header, .usage-header, .usage-row {
+.account-header, .usage-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -290,18 +281,13 @@ onBeforeUnmount(() => { ++request })
 }
 .account-fields div { display: grid; grid-template-columns: 4.5em minmax(0, 1fr); gap: 8px; padding-block: 9px; font-size: 13px; }
 .account-fields div + div, .usage-bucket + .usage-bucket { border-block-start: 1px solid var(--line); }
-.account-fields dt, .usage-window small, .usage-note { color: var(--muted); }
+.account-fields dt, .usage-note { color: var(--muted); }
 .account-fields dd { margin: 0; overflow-wrap: anywhere; }
 .usage-header h3 { margin: 0; font-size: 14px; }
 .usage-note { margin: 8px 0; font-size: 13px; }
 .send-times summary { cursor: pointer; padding: 7px 0; }
 .send-times p { margin: 4px 0; }
 .usage-bucket h4 { margin: 10px 0 4px; overflow-wrap: anywhere; font-size: 13px; }
-.usage-window { display: grid; gap: 6px; padding: 9px 2px; font-size: 13px; }
-.usage-row { align-items: baseline; flex-wrap: wrap; }
-.usage-row span { font-variant-numeric: tabular-nums; }
-.usage-track { display: block; block-size: 6px; border-radius: 6px; background: var(--control-active); overflow: hidden; }
-.usage-track span { display: block; block-size: 100%; border-radius: 6px; background: var(--green); }
 @media (hover: hover) {
   .account-trigger:hover, .account-close:hover, .account-refresh:not([aria-disabled="true"]):hover { background: var(--control-hover); }
 }

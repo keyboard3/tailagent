@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount, provide } from 'vue'
 import { activate, aim, navigate, receive } from './recent'
-import { ArrowUpRight, ChevronRight, RefreshCw, Terminal, Feather, Waves, ShieldCheck } from 'lucide-vue-next'
+import { ArrowUpRight, ChevronRight, RefreshCw, Terminal, Feather, Waves, Orbit, ShieldCheck } from 'lucide-vue-next'
 import PlatformWorkspace from './PlatformWorkspace.vue'
 import { platformKey, names, localGet, localSet, type Platform, type External } from './platform'
 
@@ -16,6 +16,7 @@ const options=[
   {name:'codex',icon:Terminal,hint:'继续电脑上的会话',accent:'jade'},
   {name:'hermes',icon:Feather,hint:'查看桌面会话与实时进度',accent:'amber'},
   {name:'deepseek',icon:Waves,hint:'恢复上下文，继续对话',accent:'blue'},
+  {name:'antigravity',icon:Orbit,hint:'连接 ACP 会话',accent:'violet'},
 ] as const
 async function api(path:string,body?:Record<string,unknown>){
   let form:FormData|undefined
@@ -56,12 +57,12 @@ async function scan(initial=false){
     const result=await api('/platforms')
     if(scope.value&&scope.value!==result.scope)overview()
     scope.value=result.scope
-    for(const platform of ['hermes','deepseek'] as const) activate(platform, result.scope, false)
-    installed.value=(['hermes','deepseek'] as External[]).filter(name=>result.installed.includes(name))
+    for(const platform of ['hermes','deepseek','antigravity'] as const) activate(platform, result.scope, false)
+    installed.value=(['hermes','deepseek','antigravity'] as External[]).filter(name=>result.installed.includes(name))
     ready.value=true
     if(initial){
       const last=location.hash.slice(1)||localGet('tailagent:active:'+scope.value)
-      if(last==='hermes'||last==='deepseek'){
+      if(last==='hermes'||last==='deepseek'||last==='antigravity'){
         if(installed.value.includes(last)){ current.value=last;home.value=false;localSet('tailagent:active:'+scope.value,last) }
         else { overview();error.value=names[last]+' 暂不可用，请重新检测。' }
       }
@@ -126,6 +127,7 @@ h1 {font-size:27px;letter-spacing:-.6px;line-height:1.35;margin:clamp(38px,8dvh,
 .choice:disabled {opacity:.62}
 .icon {width:44px;height:44px;justify-content:center;flex:none;border-radius:14px;background:var(--control-active);color:var(--green)}
 .amber .icon {background:#c583221a;color:#b47926}
+.violet .icon {background:#8752db1a;color:light-dark(#6742ae,#c7afff)}
 .blue .icon {background:#467ee81a;color:#4581db}
 .copy {flex:1;min-width:0}
 strong,small {display:block}

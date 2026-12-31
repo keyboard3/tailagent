@@ -131,7 +131,7 @@ async function scan() {
   discovered.value = false
   discoveryError.value = ''
   if (split.value && current && (current.mode === 'desktop' || canEnterWorkspace(current))) {
-    installed.value = ['hermes', 'deepseek']
+    installed.value = ['hermes', 'deepseek', 'antigravity']
     discovered.value = true
     return
   }
@@ -151,7 +151,9 @@ async function scan() {
     activate('hermes', platformScope.value, false)
     activate('dshphone', platformScope.value, false)
     activate('deepseek', platformScope.value, false)
-    installed.value = result.installed.filter((p: string) => p === 'hermes' || p === 'deepseek' || p === 'dshphone')
+    activate('antigravity', platformScope.value, false)
+    activate('antigravitydesktop', platformScope.value, false)
+    installed.value = result.installed.filter((p: string) => p === 'hermes' || p === 'deepseek' || p === 'antigravity' || p === 'antigravitydesktop' || p === 'dshphone')
     discovered.value = true
     const saved=resume.value
     const destination=saved?.view==='codex'||saved?.view==='read'?'codex':

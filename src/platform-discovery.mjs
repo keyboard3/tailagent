@@ -22,6 +22,8 @@ export async function discoverPlatforms({platform=process.platform,home=homedir(
       found.dshphone={executable:process.execPath,acpArgs:[phone],env:{SystemRoot:env.SystemRoot}}
     }
     const local=env.LOCALAPPDATA||join(home,'AppData','Local')
+    const agy=join(local,'agy','bin','agy.exe')
+    if(await available(agy))found.antigravity={executable:agy,acpArgs:['acp','--disable-telemetry'],env:runtime}
     const hermes=join(local,'Microsoft','WindowsApps','hermes.exe')
     if(await available(hermes,true))found.hermes={executable:hermes,acpArgs:['acp'],env:runtime}
     const python=join(local,'Programs','Python','Python313','python.exe')
@@ -37,6 +39,15 @@ export async function discoverPlatforms({platform=process.platform,home=homedir(
       found.deepseek={executable:exe,acpArgs:['--expose-internals',cli,'--profile','acp'],env:{...runtime,ELECTRON_RUN_AS_NODE:'1'}}
     }
   }else if(platform==='darwin'){
+    const agy=join(home,'.local','bin','agy')
+    if(await available(agy))found.antigravity={executable:agy,acpArgs:['acp','--disable-telemetry'],env:runtime}
+    const sidecar=join(home,'.gemini/config/sidecars/tailagent-desktop/sidecar.json')
+    if((await lstat(sidecar).catch(()=>null))?.isFile()&&
+       await available('/Applications/Antigravity.app/Contents/Resources/bin/language_server')&&await available('/usr/bin/python3')){
+      found.antigravitydesktop={desktop:{executable:'/usr/bin/python3',
+        acpArgs:['-I','-B',fileURLToPath(new URL('./agy_client.py',import.meta.url))],
+        env:{HOME:home,PATH:'/usr/bin:/bin:/usr/sbin:/sbin'}}}
+    }
     for(const [name,bin,args] of [['hermes','hermes',['acp']],['deepseek','dsh',['--profile','acp']]]){
       const dirs=[join(home,'.local','bin'),'/opt/homebrew/bin','/usr/local/bin',join(home,'.hermes','hermes-agent','venv','bin')]
       if(name==='deepseek')dirs.push('/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin')

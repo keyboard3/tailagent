@@ -9,9 +9,9 @@ import {parsePlatformUpload} from './platform-upload.mjs'
 
 const limit=400000
 const uploadLimit=20*1024**2+128*1024
-const activity=/^\/api\/platforms\/(hermes|deepseek)\/activity$/
-const route=/^\/api\/platforms(?:\/(hermes|deepseek)(?:\/([\w-]{43})(?:\/(\d{1,12}))?)?)?$/
-const actions=new Set(['connect','ensure','more','new','disconnect','browse','add','create'])
+const activity=/^\/api\/platforms\/(hermes|deepseek|antigravity)\/activity$/
+const route=/^\/api\/platforms(?:\/(hermes|deepseek|antigravity)(?:\/([\w-]{43})(?:\/(\d{1,12}))?)?)?$/
+const actions=new Set(['connect','ensure','more','new','disconnect','browse','add','create','quota'])
 const sessionActions=new Set(['open','older','read','send','cancel','model','effort','permission'])
 
 export function createCompanion({host,identify=createServeIdentity(host),platforms=createPlatforms(),assets=createWebAssets({dist:fileURLToPath(new URL('../dist/',import.meta.url)),windows:true})}){
