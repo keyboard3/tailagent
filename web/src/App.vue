@@ -50,6 +50,7 @@ import UpdateNotice from './UpdateNotice.vue'
 import { previews } from './previewCache'
 import SharedPanel from './SharedPanel.vue'
 import SharedRequests from './SharedRequests.vue'
+import WaitingNotice from './WaitingNotice.vue'
 import OwnerSwitch from './OwnerSwitch.vue'
 import { retryDelay, sendReadiness } from './sendReadiness'
 
@@ -193,6 +194,7 @@ const sharedTurn = ref<HistoryPage['shared']>()
 const sharedPanel = ref<InstanceType<typeof SharedPanel>>()
 const sharedAvailable = ref(false)
 const approvals = ref<HistoryPage['approvals']>()
+const waitingStatus = ref<HistoryPage['waitingStatus']>()
 const accessLabel:Record<string,string>={'read-only':'只读','workspace-write':'工作区写入','danger-full-access':'完全访问',custom:'自定义'}
 async function sharedCreated(thread:Thread) {
   void loadThreads(false,true)
@@ -204,7 +206,7 @@ async function checkSharedMode(){
     sharedAvailable.value=(await json<{available:boolean}>('/api/shared/status',{headers:{'X-Mobile-Request':'1'}})).available
   } catch { sharedAvailable.value=false }
 }
-watch(()=>selected.value?.id,()=>{approvals.value=undefined})
+watch(()=>selected.value?.id,()=>{approvals.value=undefined;waitingStatus.value=undefined})
 const stoppingShared = ref(false)
 function sharedHeaders(): Record<string, string> {
   const turn = sharedTurn.value
@@ -1334,6 +1336,7 @@ function mergeLatest(id: string, page: HistoryPage, initial = false) {
     turns.value = [...turns.value.filter(turn => !known.has(turn.id)), ...page.turns]
   }
   approvals.value = page.approvals
+  waitingStatus.value = page.waitingStatus
   sharedTurn.value = page.shared
   if (page.shared) sharedAvailable.value=true
   writeAccess.value = page.writable
@@ -2208,7 +2211,7 @@ onBeforeUnmount(() => {
             <article v-if="pending?.preview" class="user-message pending-message" aria-label="你的消息" :key="pending.clientId">
               <div class="user-bubble">{{ pending.preview }}</div>
             </article>
-            <p v-else-if="!previewing && activeStatus && (activeStatus !== '已完成' || visibleTurns.at(-1)?.id === latest?.id)"
+            <p v-else-if="!previewing && !waitingStatus && activeStatus && (activeStatus !== '已完成' || visibleTurns.at(-1)?.id === latest?.id)"
               class="turn-status" :class="{ running: activeStatus === '进行中' }" role="status">
               <LoaderCircle v-if="activeStatus === '进行中'" class="spinning" aria-hidden="true" :size="14" />
               <CircleHelp v-else-if="activeStatus === '状态待确认'" aria-hidden="true" :size="14" />
@@ -2231,8 +2234,10 @@ onBeforeUnmount(() => {
             </p>
             <p v-if="pinFeedback && pinActionId === selected.id" class="composer-notice pin-feedback" role="status">{{ pinFeedback }}</p>
             <SharedRequests v-if="approvals && connection==='live'" :key="selected.id+approvals.turnId"
+              :waiting-status="waitingStatus"
               :notice="notice?.id === selected.id ? notice : undefined"
               :thread="selected.id" :turn="approvals.turnId" :keys="approvals.keys" :request="json" @refresh="refreshHistory()" />
+            <WaitingNotice v-else-if="connection==='live'" :status="waitingStatus" @refresh="refreshHistory()" />
             <div v-if="sharedTurn" class="composer-notice" role="status">
               <Monitor :size="14" /> {{ sharedTurn.queueNotice || (sharedTurn.active && writeAccess ? '与桌面共享 · 可追加指令' : '与桌面共享') }}
               <button v-if="sharedTurn.active" type="button" class="text-button"

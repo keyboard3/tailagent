@@ -83,6 +83,7 @@ export type HistoryPage = {
   turns: Turn[]
   nextCursor: string | null
   shared?: { active: boolean; turnId: string; access?:string; queueNotice?: string }
+  waitingStatus?: 'waitingApproval' | 'waitingAnswer' | 'waitingBoth'
   approvals?: { turnId:string; keys:string[] }
   writable: boolean
   reason: string

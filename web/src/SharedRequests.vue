@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
+import WaitingNotice from './WaitingNotice.vue'
 import type { Notice } from './notificationLink'
 const list = ref<HTMLElement>()
 let located = false
 type Question = { id:string;question:string;isOther:boolean;options?:{label:string;description:string}[] }
-type Pending = { key:string;title:string;detail?:string;questions?:Question[];canAccept?:boolean;desktopOnly?:boolean }
-const props=defineProps<{notice?: Notice & {fallback:()=>void};thread:string;turn:string;keys:string[];request:<T>(url:string,options?:RequestInit)=>Promise<T>}>()
+type Pending = { key:string;title:string;detail?:string;questions?:Question[];kind?:string;canAccept?:boolean;desktopOnly?:boolean }
+const props=defineProps<{waitingStatus?:string;notice?: Notice & {fallback:()=>void};thread:string;turn:string;keys:string[];request:<T>(url:string,options?:RequestInit)=>Promise<T>}>()
 const emit=defineEmits<{refresh:[]}>()
 const requests=ref<Pending[]>([]),answers=ref<Record<string,string>>(Object.create(null))
 const busy=ref(false),problem=ref('')
@@ -43,6 +44,8 @@ async function answer(item:Pending,accept?:boolean){
 </script>
 <template>
   <section ref="list" class="shared-requests" aria-live="polite">
+    <WaitingNotice :status="waitingStatus" :busy="busy" :approval="requests.some(r=>!r.questions && r.kind!=='question')"
+      :question="requests.some(r=>r.questions?.length || r.kind==='question')" @refresh="load();emit('refresh')" />
     <article tabindex="-1" v-for="r in requests" :key="r.key">
       <strong>{{r.title}}</strong>
       <pre v-if="r.detail">{{r.detail}}</pre>

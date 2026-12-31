@@ -60,6 +60,7 @@ async function fixture(t,platform){
         return true
       },
       async writer(){f.probes=(f.probes??0)+1;await this.check();return f.writer},
+        async attention(){await this.check();return f.waitingStatus},
       async open(){
         assert.equal(f.writer,'free')
         f.opens++
@@ -338,7 +339,13 @@ test('desk messages require explicit route, last turn, same account, no queue an
   await assert.rejects(f.action('resume',{clientId:randomUUID()}),/桌面托管会话不支持继续执行/)
   await assert.rejects(f.action('send',{text:'wrong',clientId:randomUUID()}))
   f.status='inProgress'
-  assert.equal((await f.detail()).desktop.canSend,false)
+  f.waitingStatus='waitingApproval'
+  const waiting=await f.detail()
+  assert.equal(waiting.desktop.canSend,false)
+  assert.equal(waiting.waitingStatus,'waitingApproval')
+  assert.deepEqual(waiting.requests,[])
+  f.waitingStatus=undefined
+  assert.equal((await f.detail()).waitingStatus,undefined)
   assert.equal((await f.send()).state,'rejected')
   f.status='completed'
   assert.equal((await f.action('send',{desktop:true,expectedTurnId:randomUUID(),clientId:randomUUID(),text:'stale'})).state,'rejected')

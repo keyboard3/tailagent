@@ -194,7 +194,15 @@ export function createThreadDesktop({client,host,desktopInstance,gateway,confirm
     // progress on Windows process discovery and the desktop writer probe.
     if(s.head?.status==='inProgress'||s.head?.status==='unknown'){
       entry.freeAt=undefined
-      return view('waiting',s.blocked||'正在同步桌面进度。')
+      const state=view('waiting',s.blocked||'正在同步桌面进度。')
+      try{
+        // Restored handoffs have no live link. Only read the authorized row,
+        // without opening the thread or changing who owns it.
+        const link=entry.link??await gateway.ownerThreadDesktop(confirmAccount,id)
+        const status=await link.attention?.()
+        if(entries.get(id)===entry&&status)state.waitingStatus=status
+      }catch{/* Keep the read-only progress view when the desktop is unavailable. */}
+      return state
     }
     const revision=entry.revision
     try{

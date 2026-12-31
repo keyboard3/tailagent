@@ -11,6 +11,7 @@ import {readWindowsIndex,readHistoryIndex} from './windows-index.mjs'
 import {readWindowsHeader,readHistoryHeader,readWindowsEvent,readContextUsage} from './windows-rollout.mjs'
 import {createContextUsage} from './context-usage.mjs'
 import {publicTurn,threadSummary} from './gateway.mjs'
+import {activeStatus} from './tasks.mjs'
 import {createBrowserTools} from './browser-tools.mjs'
 import {orderedRows,setOwnerPin} from './owner-pins.mjs'
 import {completedActivity,desktopActivity} from './owner-activity.mjs'
@@ -417,6 +418,8 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
     stage?.('control')
     const unreadReply=shared&&active.unread(id)
     const activeId=active.get(id)??null
+    const runtime=s.info.status??row.status
+    const waiting=ownership?.waitingStatus||(!done.has(s.head?.status)&&runtime?.type==='active'&&activeStatus(runtime.activeFlags))
     const currentRequests=[...requests.values()]
       .filter(request=>request.threadId===id&&request.turnId===activeId)
       .map(request=>{
@@ -432,6 +435,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       ...(supportsMac&&{macVerificationSupported:true}),...(ownership&&{desktop:ownership}),...(shared?{activityRevision:active.revision}:{}),...(unreadReply?{unreadReply}:{}),
       settings:settingsView(s.info,row,canUseFullAccess),
       activeId,requests:currentRequests,
+      ...(waiting&&waiting!=='running'&&{waitingStatus:waiting}),
       ...(reviewSupported&&{reviewSupported:true}),...(review&&{review}),
       ...(pendingControl&&{pendingControl:true}),
       blocked:pendingControl?ownership.message:s.blocked||writerWarning,uncertain:s.unresolved}
@@ -447,6 +451,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
   function event(method,p){
     const id=p?.threadId,turn=p?.turn
     if(!loaded.has(id))return
+    if(method==='thread/status/changed')live.refresh(id)
     if(usage.receive(method,p)&&method!=='thread/closed')live.refresh(id)
     if(method==='thread/settings/updated'){
       if(recordPermissions(id,p.threadSettings))live.refresh(id)

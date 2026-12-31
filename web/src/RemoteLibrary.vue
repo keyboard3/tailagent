@@ -4,6 +4,7 @@ import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import { ArrowLeft, ChevronRight, Folder, Pin, RefreshCw } from 'lucide-vue-next'
 import { projectLabel, titleOf, type Thread, type Turn } from './thread'
 import PlatformMenu from './PlatformMenu.vue'
+import WaitingNotice from './WaitingNotice.vue'
 import MessageBody from './MessageBody.vue'
 import FloatingLinkPreview from './FloatingLinkPreview.vue'
 import CopyAnswer from './CopyAnswer.vue'
@@ -15,6 +16,7 @@ const library=ref<HTMLElement>()
 const resumed=props.resume?.view==='read'&&props.resume.scope===props.scope?props.resume:undefined
 const emit=defineEmits<{take:[id?:string];home:[];selection:[id:string];control:[]}>()
 const rows=ref<Thread[]>([]),turns=ref<Turn[]>([])
+const waitingStatus=ref<string>()
 const selected=ref(''),error=ref(''),loading=ref(false)
 type Section = { key: string; title: string; path?: string; rows: Thread[] }
 const sections = computed(() => {
@@ -44,7 +46,7 @@ async function load(id='',quiet=false,opened=false){
   if(quiet&&refreshing)return
   refreshing=true
   const n=++seq
-  if(id!==selected.value)turns.value=[]
+  if(id!==selected.value){turns.value=[];waitingStatus.value=undefined}
   selected.value=id
   if(!quiet)emit('selection',id)
   if(!quiet)loading.value=true
@@ -53,6 +55,7 @@ async function load(id='',quiet=false,opened=false){
     if(n!==seq)return
     if(id){
       turns.value=value.turns
+      waitingStatus.value=value.waitingStatus
       const row = rows.value.find(item => item.id === id)
       if (opened && row && !row.sharedPin) visit('codex', id, titleOf(row))
     }
@@ -93,6 +96,7 @@ onBeforeUnmount(()=>{++seq;clearInterval(timer)})
       <button v-if="control" @click="emit('take',selected||undefined)">接管设备</button>
       <button v-else @click="emit('control')">允许控制</button>
     </div>
+    <WaitingNotice v-if="selected&&!error" :status="waitingStatus" :busy="loading" @refresh="load(selected)" />
     <div ref="library" class="library">
       <p v-if="error" role="alert">{{error}}</p>
       <p v-else-if="openingInitial || loading" role="status">正在同步…</p>

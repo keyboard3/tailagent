@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import JumpToLatest from './JumpToLatest.vue'
+import WaitingNotice from './WaitingNotice.vue'
 import ConversationLinkDialog from './ConversationLinkDialog.vue'
 import WorktreeChanges from './WorktreeChanges.vue'
 import { editsAt, showPinAction } from './thread'
@@ -116,6 +117,7 @@ type Detail = {
   queueNotice?: string
   unreadReply?: UnreadReply
   requests: PhoneRequest[]
+  waitingStatus?: string
   blocked?: string
   uncertain?: boolean
 }
@@ -442,6 +444,7 @@ const sendLabel = computed(() => desktop.value ? '发送文字到桌面' : activ
 const syncLabel = computed(() => {
   if (shared && props.busy) return '正在重新连接'
   if (syncError.value) return '连接中断'
+  if (detail.value?.waitingStatus) return '等待你处理'
   if (!shared && detail.value?.pendingControl) return '正在核对'
   if (desktop.value) return desktop.value.phase === 'unknown' ? '待核对' : '桌面模式'
   if (awaitingEcho.value) {
@@ -859,6 +862,9 @@ async function readThread(id: string, read: number, preview = false): Promise<bo
     recentTurns.delete(id)
     if (result.turns.length) recentTurns.set(id, result.turns)
     if (recentTurns.size > 5) recentTurns.delete(recentTurns.keys().next().value!)
+    if (preview && result.pendingControl && detail.value?.waitingStatus && !result.waitingStatus &&
+        detail.value.turns.at(-1)?.id === result.turns.at(-1)?.id && result.turns.at(-1)?.status === 'inProgress')
+      result.waitingStatus = detail.value.waitingStatus
     detail.value = result
     retryCreation = false
     if (pendingVisit === id) rememberVisit(id)
@@ -2109,7 +2115,7 @@ onBeforeUnmount(() => {
               <span class="phone-byline" role="status">{{ pendingStatus }}</span>
             </article>
             <PhoneActivity v-if="activeId" :key="activeId" :activity="desktop || shared ? latestTurn?.activity : activity?.turn === activeId ? activity : undefined" :started="observedAt" :updates="shared ? 0 : progressCount"
-              :connected="(shared ? !busy : connected) && !syncError" :polling="shared" :inline-summary="shared && latestTurn?.id === activeId && !!latestTurn.steps?.length" :waiting="!!liveRequests.length" :stopping="action === 'interrupt'"
+              :connected="(shared ? !busy : connected) && !syncError" :polling="shared" :inline-summary="shared && latestTurn?.id === activeId && !!latestTurn.steps?.length" :waiting="!!liveRequests.length || !!detail?.waitingStatus" :stopping="action === 'interrupt'"
               :effort="detail?.settings?.reasoningEffort" :latest="activeMessage" />
             <section v-if="!shared && detail?.collaboration && !liveRequests.some(r => r.collaboration)" class="phone-requests" aria-label="Mac 协作">
               <details class="phone-request mac-result" :key="detail.collaboration.taskId">
@@ -2182,6 +2188,9 @@ onBeforeUnmount(() => {
 
         <div ref="composerRegion" class="phone-composer-region" :inert="immersive">
           <div class="phone-composer-wrap">
+            <WaitingNotice v-if="!syncError && !answerHolds.length" :status="detail?.waitingStatus"
+              :approval="liveRequests.some(r=>r.kind==='approval' && !r.collaboration)"
+              :question="liveRequests.some(r=>r.kind==='question')" :busy="busy || checking || !!action" @refresh="checkRequests" />
             <div v-if="requestNotice || (answerHolds.length && action!=='answer') || expiredJump"
               class="phone-notice phone-request-check" role="status">
               <span v-if="requestNotice">{{ requestNotice }}</span>

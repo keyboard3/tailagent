@@ -1,6 +1,7 @@
 import {createHmac, createHash, randomBytes, randomUUID} from 'node:crypto';
 import {join,win32} from 'node:path';
 import {createImageRegistry} from './images.mjs';
+import {activeStatus} from './tasks.mjs';
 import {createWindowsLedger} from './windows-ledger.mjs';
 import {createWindowsGuard,windowsGuard,wakeWindows,ownsThread,openThread} from './windows-guard.mjs';
 import {controlDesktop} from './windows-controller.mjs';
@@ -180,7 +181,7 @@ export function createWindowsBrowser(connection,{
       if (paused!==pauseToken) throw changed();
     }
     checkAccess();
-    const target=['rename','pin','history','image','send','wake','control','controls','writer','handoffAccess'].includes(action)?args[0]:null;
+    const target=['rename','pin','history','image','send','wake','control','controls','writer','handoffAccess','attention'].includes(action)?args[0]:null;
     const write=['send','pin','rename','control'].includes(action);
     if (write && writing.has(target)) {
       if (action==='send' && writing.get(target)===args[1].clientId) return unknown();
@@ -442,7 +443,14 @@ export function createWindowsBrowser(connection,{
         async function checkGoal() {
           if (await goalStatus()==='active') throw conflict('目标正在执行，请先在电脑上核对。');
         }
-        if (action==='writer') {
+        const attention=()=>{
+          const runtime=checkRow(target).status;
+          const status=runtime?.type==='active' && activeStatus(runtime.activeFlags);
+          return status && status!=='running' ? status : undefined;
+        };
+        if (action==='attention') {
+          result={waitingStatus:attention()};
+        } else if (action==='writer') {
           const loaded=await lock().then(value=>value.loaded,()=>undefined);
           result={writer:loaded===true?'desktop':loaded===false?'free':'unknown'};
         } else if (action==='controls') {
@@ -534,6 +542,10 @@ export function createWindowsBrowser(connection,{
           changes.forget(scope,target);
         }
         if (action==='history') {
+          if (!args[1] && !result.waitingStatus && ['inProgress','unknown'].includes(result.turns.at(-1)?.status)) {
+            const waiting=attention();
+            if (waiting) result.waitingStatus=waiting;
+          }
           result.settingsChange=changes.view(scope,target);
           if (result.reason==='该会话已有消息排队。') result.reason+='若长时间未执行，请在 Desktop 打开该会话。';
           for (const turn of result.turns) for (const item of turn.items) {
@@ -601,6 +613,7 @@ export function createWindowsBrowser(connection,{
         },
         open:()=>run(scope,'control',[target,{action:'open'}],options,token),
         history:()=>run(scope,'history',[target,null],options,token),
+        attention:async()=>(await run(scope,'attention',[target],options,token)).waitingStatus,
         async send(input){
           const {clientId,text,files,expectedTurnId}=input??{};
           if (typeof clientId!=='string' || !uuid.test(clientId))

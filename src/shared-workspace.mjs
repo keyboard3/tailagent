@@ -24,9 +24,9 @@ function requireState(value, message, statusCode = 409) {
   if (!value) throw Object.assign(new Error(message), { statusCode, publicMessage: message });
 }
 
-function requestView({ key, questions, title, detail, canAccept, desktopOnly, cancelOnly }) {
+function requestView({ key, questions, kind, title, detail, canAccept, desktopOnly, cancelOnly }) {
   return {
-    id: key, kind: questions ? 'question' : 'approval', title, detail: detail ?? '',
+    id: key, kind: kind ?? (questions ? 'question' : 'approval'), title, detail: detail ?? '',
     canAccept: !desktopOnly && canAccept, desktopOnly, cancelOnly,
     questions: questions?.map(q => ({
       id: q.id, question: q.question, other: q.isOther, options: q.options
@@ -133,6 +133,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       ? page.unreadReply : undefined;
     return {
       turns, nextCursor, requests,
+      ...(page.waitingStatus && { waitingStatus: page.waitingStatus }),
       ...(page.contextUsage && { contextUsage: page.contextUsage }),
       ...(unreadReply && { unreadReply }),
       ...(page.worktree ? { worktree: page.worktree } : {}),

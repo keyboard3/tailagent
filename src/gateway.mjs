@@ -1340,6 +1340,10 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     }
     const page = { turns, nextCursor, writable: !reason, reason, settings };
     if (!cursor && !historyOnly && scope === 'current') {
+      if (data[0]?.status === 'inProgress' && thread?.status?.type === 'active' && !thread.attachedToThreadId) {
+        const status = activeStatus(thread.status.activeFlags);
+        if (status !== 'running') page.waitingStatus = status;
+      }
       const measured = sharedEvents.usage.get(id, data[0]?.id);
       const usage = measured === undefined && thread?.path
         ? await readContextUsage({ home: dirname(dirname(rolloutRoot)), path: thread.path, id }) : measured;

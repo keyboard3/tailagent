@@ -89,7 +89,9 @@ export function createSharedEvents() {
     }
     if (id != null && p.turnId && methods.has(method) && requests.size < 128) {
       requests.set(randomUUID(), { message, reply });
+      live.refresh(threadId);
     }
+    if (method === 'serverRequest/resolved' || method === 'thread/status/changed') live.refresh(threadId);
   }
   function list(threadId, turn) {
     if (turn?.status !== 'inProgress') return [];
@@ -108,7 +110,8 @@ export function createSharedEvents() {
       }
       entry.snapshot = snapshot;
       result.push(snapshot ? { key, ...view }
-        : { key, title: '请在桌面核对完整请求', desktopOnly: true });
+        : { key, kind: message.method === 'item/tool/requestUserInput' ? 'question' : 'approval',
+          title: '请在桌面核对完整请求', desktopOnly: true });
     }
     return result;
   }

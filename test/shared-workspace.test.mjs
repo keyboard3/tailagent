@@ -47,6 +47,43 @@ test('shared detail shows queued input without blocking active turn controls', a
   assert.equal(detail.blocked, '');
 });
 
+test('shared waiting flags reach detail without granting actions, and clear on completion', async t => {
+  const { records, id, turnId, account } = await fixture(t);
+  const thread = { id, ephemeral: false, source: 'vscode', status: { type: 'active' } };
+  const turn = { id: turnId, status: 'inProgress', items: [] };
+  const gateway = createGateway({
+    transport: {
+      close() {},
+      async request(method) {
+        if (method === 'thread/list') return { data: [thread], nextCursor: null };
+        if (method === 'thread/turns/list') return { data: [turn], nextCursor: null };
+        if (method === 'thread/read') return { thread };
+        assert.fail(method);
+      }
+    },
+    sharedAvailable: async () => true,
+    sharedGuard: async () => ({ ok: false }),
+    identity: async () => account
+  });
+  t.after(() => gateway.close());
+  const request = createSharedWorkspace({ gateway, records });
+  const { generation } = await request('/status', undefined, { method: 'GET' });
+  const read = () => request('/threads/' + id, undefined, { generation, method: 'GET' });
+  for (const [flags, status] of [
+    [['waitingOnApproval'], 'waitingApproval'], [['waitingOnUserInput'], 'waitingAnswer'],
+    [['waitingOnApproval', 'waitingOnUserInput'], 'waitingBoth'], [[], undefined]
+  ]) {
+    thread.status.activeFlags = flags;
+    const detail = await read();
+    assert.equal(detail.waitingStatus, status);
+    assert.deepEqual(detail.requests, []);
+    assert.equal(detail.activeId, null);
+  }
+  thread.status.activeFlags = ['waitingOnApproval'];
+  turn.status = 'completed';
+  assert.equal((await read()).waitingStatus, undefined);
+});
+
 test('Windows submissions keep only uncertain delivery pending and never resend a client ID', async t => {
   const { gateway, call, request, records, id, turnId, itemId } = await fixture(t, 'win32');
   await call('/threads/' + id + '/read', { turnId, itemId });
@@ -721,10 +758,19 @@ test('shared live requires current device, generation and thread before sending 
   assert.deepEqual(frames.map(f => [f.type, f.kind, f.text, f.offset]), [
     ['ready', undefined, undefined, undefined], ['delta', 'answer', '你好', 0], ['delta', 'answer', '！', 2]
   ]);
+  send('thread/status/changed', { status: { type: 'active', activeFlags: ['waitingOnApproval'] } });
+  events.receive({ id: 17, method: 'item/tool/requestUserInput', params: { threadId: id, turnId,
+    questions: [{ id: 'q', question: 'private secret', isSecret: true }] } });
+  const [desktopRequest] = events.list(id, { id: turnId, status: 'inProgress', items: [] });
+  assert.equal(desktopRequest.kind, 'question');
+  assert.equal(desktopRequest.desktopOnly, true);
+  assert.equal(desktopRequest.questions, undefined);
+  send('serverRequest/resolved', { requestId: 17 });
+  assert.deepEqual(frames.slice(3), [{ type: 'sync' }, { type: 'sync' }, { type: 'sync' }]);
   events.reset();
   assert.equal(stream.writableEnded, true);
   await open(id, { stream: response() });
-  assert.deepEqual(frames.slice(3), [{ type: 'ready' }]);
+  assert.deepEqual(frames.slice(6), [{ type: 'ready' }]);
 });
 
 test('project removal requires a direct session and a single-use confirmation bound to its project', async t => {

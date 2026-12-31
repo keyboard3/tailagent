@@ -35,7 +35,7 @@ function fixture(n=1) {
         state.reads++;
         assert.equal(params.itemsView,'full');
         if (state.during) state.during();
-        return {data:[{id:'turn',status:'completed',items:[
+        return {data:[{id:'turn',status:state.turnStatus??'completed',items:[
           {type:'commandExecution',id:'hidden',text:'secret'},
           {type:'agentMessage',id:'ans',phase:'final_answer',text:'answer'}
         ]}],nextCursor:params.cursor?null:'opaque-upstream'};
@@ -75,6 +75,21 @@ test('desktop inbox projects only active flags on authorized rows, without readi
   state.rows[0].status={type:'idle',activeFlags:flags};
   assert.equal((await browser.list()).threads[0].attention,undefined);
   assert.equal(state.reads,0);
+});
+
+test('desktop detail mirrors waiting flags without exposing requests or reviving completed turns',async()=>{
+  const {browser,state,id}=fixture();
+  state.turnStatus='inProgress';
+  for(const [activeFlags,expected] of [[['waitingOnApproval'],'waitingApproval'],[['waitingOnUserInput'],'waitingAnswer'],
+    [['waitingOnUserInput','waitingOnApproval'],'waitingBoth'],[[],undefined]]){
+    state.rows[0].status={type:'active',activeFlags,command:'private command'};
+    const page=await browser.history(id);
+    assert.equal(page.waitingStatus,expected);
+    assert.doesNotMatch(JSON.stringify(page),/private command|activeFlags/);
+  }
+  state.rows[0].status.activeFlags=['waitingOnApproval'];
+  state.turnStatus='completed';
+  assert.equal((await browser.history(id)).waitingStatus,undefined);
 });
 
 test('direct lookup validates the inclusion hint and falls back on older servers',async()=>{

@@ -23,6 +23,7 @@ const calls = [], errors = []
 let mode = 'phone'
 let binding
 let allowed = true
+let missingRequests = false
 const writes = []
 const turn = randomUUID()
 
@@ -74,7 +75,8 @@ const server = createServer(async (request, response) => {
     if (path === '/api/owner/threads/' + thread.id) {
       assert.ok(allowed)
       return json(response, { turns: [{ id: turn, status: 'inProgress', items: [] }], activeId: turn,
-        requests: [{ id: requestId, kind: 'approval', title: '待核对请求', detail: '需要确认' },
+        waitingStatus: 'waitingBoth',
+        requests: missingRequests ? [] : [{ id: requestId, kind: 'approval', title: '待核对请求', detail: '需要确认' },
           { id: questionId, kind: 'question', title: '确认平台', questions: [{ id:'platform', question:'选择哪个平台？' }] }], settings: {} })
     }
     if (path.endsWith('/live')) {
@@ -220,6 +222,16 @@ try {
   await landing.getByText(thread.title).tap()
   await page.waitForFunction(id => document.activeElement?.dataset.requestId === id, requestId)
   const destination = [scope,thread.id,'waitingApproval',createHash('sha256').update(requestId).digest('hex')].join('/')
+  assert.equal(await page.locator('.waiting-notice').count(),0)
+  missingRequests=true
+  await page.reload()
+  const waiting=page.locator('.waiting-notice')
+  await waiting.getByText('等待审批和回答').waitFor()
+  assert.equal(await page.locator('.phone-request-actions').count(),0)
+  missingRequests=false
+  await waiting.getByRole('button',{name:'刷新状态'}).tap()
+  await waiting.waitFor({state:'hidden'})
+  await page.getByRole('button',{name:'批准',exact:true}).waitFor()
   await page.goto('about:blank')
   await page.goto(origin + '/#notice=' + destination)
   await page.waitForFunction(id => document.activeElement?.dataset.requestId === id, requestId)

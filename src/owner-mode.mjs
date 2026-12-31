@@ -630,7 +630,9 @@ export function createOwnerMode({sharedWorkspace=false,host=createOwnerHost(),ga
           check(snapshot.threads.some(row=>row.id===thread&&!row.sharedPin),'该会话不在当前设备列表内。',404)
           const view=desktop?await gateway.history(thread,null,{currentOnly:true}):await session.detail(thread,false)
           check(permitted()&&generation===target.generation,'设备授权已变化。',403)
-          return {turns:view.turns.map(({id,status,items})=>({id,status,
+          const waitingStatus=view.waitingStatus??(['inProgress','unknown'].includes(view.turns.at(-1)?.status)
+            ? snapshot.threads.find(row=>row.id===thread)?.attention : undefined)
+          return {...(attentionStatuses.has(waitingStatus)&&{waitingStatus}),turns:view.turns.map(({id,status,items})=>({id,status,
             items:items.filter(i=>i.text&&['user','answer'].includes(i.kind)).map(({id,kind,text})=>
               ({id,kind,text:kind==='user'?peerText(text):text})).filter(i=>i.text)}))}
         }finally{activeCalls--}
