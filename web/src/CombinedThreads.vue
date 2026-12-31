@@ -14,10 +14,10 @@ import ProjectRemove from './ProjectRemove.vue'
 
 const props=defineProps<{
   scope:string; selected?:string; disabled:boolean; localRows?:Thread[]; projects?:SidebarProject[]
-  pinning?:string; more?:boolean; loadingMore?:boolean; listError?:string; pinError?:string
+  pinOrder?:string[]; pinning?:string; more?:boolean; loadingMore?:boolean; listError?:string; pinError?:string
   api?:(path:string,body?:Record<string,unknown>)=>Promise<any>; canRemoveProjects?:boolean
 }>()
-const emit=defineEmits<{open:[row:ActivityRow]; togglePin:[row:ActivityRow]; create:[key:string]; more:[]; projectRemoved:[]}>()
+const emit=defineEmits<{open:[row:ActivityRow]; togglePin:[row:ActivityRow]; movePin:[id:string,step:-1|1]; create:[key:string]; more:[]; projectRemoved:[]}>()
 const devices=inject(deviceKey)!
 const feed=inject(activityKey)!
 const hub=inject(platformKey)!
@@ -46,11 +46,12 @@ const rows=computed(()=>{
   if(mixed.value||agent.value==='codex'){
     for(const source of catalogs.value){
       const local=activeCatalog(source)&&props.localRows
-      const threads=local||source.pages.slice(1).flatMap(p=>p.threads)
+      // Activity intentionally excludes other accounts. Restore only their pinned list rows.
+      const threads=local||source.pages.flatMap((p,index)=>index?p.threads:p.threads.filter(t=>t.sharedPin))
       if(local)for(const r of visible)if(current(r))combined.delete(rowKey(r))
       const ids=new Set<string>()
       for(const thread of threads){
-        if(thread.sharedPin||ids.has(thread.id))continue
+        if((thread.sharedPin&&!thread.pinned)||ids.has(thread.id))continue
         ids.add(thread.id)
         const row:ActivityRow={...thread,platform:'codex',device:source.device,host:source.host,scope:source.scope}
         const key=rowKey(row)
@@ -109,7 +110,7 @@ function open(row:ActivityRow){
 function togglePin(row:ActivityRow){
   if(props.disabled||props.pinning||(row.platform==='codex'&&!current(row)))return
   if(row.platform!=='codex')pins.setPin(row.scope,row.platform,row.id,!row.pinned)
-  else if(!row.sharedPin&&showPinAction(row))emit('togglePin',row)
+  else if(showPinAction(row))emit('togglePin',row)
 }
 const dialog=ref<HTMLDialogElement>()
 function create(source:DeviceCatalog,key=''){
@@ -170,6 +171,7 @@ function createExternal(name:External){
           <PinnedThreadRow v-for="r in showPins?g.rows:g.rows.slice(0,5)" :key="rowKey(r)"
             :thread="r.platform!=='codex'?{...r,canPin:false}:current(r)?r:{...r,canPin:undefined}" :selected="selected(r)" :disabled="disabled"
             :busy="disabled||!!pinning" :waiting="current(r)&&pinning===r.id" :running="!!r.running" :unread="!!r.unreadReply"
+            :pin-order="current(r)?pinOrder:undefined" @move="emit('movePin',r.id,$event)"
             @select="open(r)" @toggle-pin="togglePin(r)">
             <template #icon><AgentIcon v-if="mixed" :name="r.platform" :title="agentLabels[r.platform]"/></template>
             <template #device><time v-if="devices.all.value" class="host">{{host(r.device)}}</time></template>

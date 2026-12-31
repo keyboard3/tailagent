@@ -2,7 +2,7 @@ import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import { createSharedEvents } from '../src/shared-events.mjs';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, rmdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -34,6 +34,225 @@ async function fixture(t, platform) {
   const call = (path, body) => request(path, body, { generation, method: body ? 'POST' : 'GET' });
   return { gateway, shared, account, id, turnId, itemId, call, request, records, generation };
 }
+
+test('Mac shared pins are added only to the first page after account-only unread discovery', async t => {
+  const { call, shared, id, account } = await fixture(t, 'darwin');
+  const pin = { id: randomUUID(), sharedPin: true, pinned: true };
+  const replies = shared.pageReplies;
+  shared.pageReplies = rows => {
+    assert.deepEqual(rows.map(row => row.id), [id]);
+    return replies();
+  };
+  shared.withSharedPins = async page => {
+    assert.deepEqual(page.threads.map(row => row.id), [id]);
+    return { ...page, threads: [pin, ...page.threads] };
+  };
+  assert.deepEqual((await call('/threads?fast=1')).threads, [pin, { id }]);
+  const first = await call('/threads');
+  assert.deepEqual(first.threads[0], pin);
+  assert.ok(first.threads[1].unreadReply);
+  assert.deepEqual((await call('/threads?cursor=next')).threads, first.threads.slice(1));
+  shared.withSharedPins = async page => { account.accountId = 'changed'; return page; };
+  await assert.rejects(call('/threads'), { statusCode: 409 });
+});
+
+test('Mac shared pin access is limited to history and never reserves a write receipt', async t => {
+  const { call, gateway, shared, id, turnId, records } = await fixture(t, 'darwin');
+  const path = '/threads/' + id;
+  const turns = [{ id: turnId, items: [{ kind: 'answer', text: 'history' }] }];
+  shared.withSharedPins = async page => page;
+  shared.resolveThread = async () => null;
+  gateway.history = async (thread, cursor, options) => {
+    assert.equal(thread, id);
+    assert.equal(options.currentOnly, true);
+    if (!options.includeSharedPins) throw Object.assign(new Error(), { statusCode: 404 });
+    return {
+      sharedPin: true, turns, nextCursor: 'next', approvals: { turnId },
+      shared: { turnId, active: true }, settings: { model: 'secret' }, unreadReply: { turnId }
+    };
+  };
+  const detail = await call(path);
+  assert.equal(detail.sharedPin, true);
+  assert.deepEqual(detail.turns, turns);
+  assert.ok(detail.blocked);
+  assert.equal(detail.activeId, null);
+  assert.deepEqual(detail.requests, []);
+  assert.deepEqual(detail.settings, {});
+  assert.equal(detail.unreadReply, undefined);
+  assert.deepEqual(await call(path + '?cursor=older&historyOnly=1'), { sharedPin: true, turns, nextCursor: 'next' });
+  await assert.rejects(call(path + '/transcript'), { statusCode: 404 });
+  for (const action of ['rename', 'pin', 'send', 'steer', 'resume', 'edit', 'interrupt', 'settings', 'answer']) {
+    await assert.rejects(call(path, { action, clientId: randomUUID(), expectedTurnId: turnId, text: 'x' }), { statusCode: 404 });
+  }
+  await assert.rejects(call(path + '/read', { turnId }), { statusCode: 404 });
+  assert.deepEqual(await readdir(records), []);
+});
+
+test('Mac writable shared pins expose only authorized actions and recheck access on every write', async t => {
+  const { call, gateway, shared, account, id, turnId, records } = await fixture(t, 'darwin');
+  const path = '/threads/' + id;
+  const anchor = randomUUID();
+  shared.withSharedPins = async page => page;
+  shared.resolveThread = async () => null;
+  shared.canWritePin = async key => key === id;
+  let active = false;
+  gateway.history = async () => ({
+    sharedPin: true, sharedPinWritable: true, turns: [], writable: !active,
+    reason: active ? '运行中' : '', shared: { active, turnId, ...(active && { access: 'danger-full-access' }) }, approvals: { turnId }
+  });
+  const detail = await call(path);
+  assert.equal(detail.sharedPinWritable, true);
+  assert.equal(detail.fullAccess, undefined);
+  assert.equal(detail.blocked, '');
+  assert.deepEqual(detail.requests, []);
+  active = true;
+  const running = await call(path);
+  assert.equal(running.activeId, turnId);
+  assert.equal(running.fullAccess, true);
+  assert.equal(running.blocked, '运行中');
+  const writes = [];
+  gateway.send = async (key, input, verify) => {
+    await verify();
+    writes.push([key, input.sharedAction, input.text]);
+    return { state: 'accepted' };
+  };
+  gateway.rename = async (key, name, verify) => { await verify(); writes.push([key, name]); };
+  gateway.pin = async (key, pinned, verify, order) => { await verify(); writes.push([key, pinned, order]); };
+  const send = { action: 'send', text: 'hello', expectedTurnId: turnId, clientId: randomUUID() };
+  for (const action of ['steer', 'edit', 'interrupt', 'settings', 'answer', 'pin']) {
+    await assert.rejects(call(path, { ...send, action, pinned: true }), { statusCode: 404 });
+  }
+  await assert.rejects(call(path + '/read', send), { statusCode: 404 });
+  await assert.rejects(call(path, { ...send, files: [] }), { statusCode: 404 });
+  for (const beforeThreadId of [undefined, id, 'bad', [anchor]]) {
+    await assert.rejects(call(path, { action: 'reorder', beforeThreadId }), { statusCode: 400 });
+  }
+  assert.deepEqual(await readdir(records), []);
+  assert.equal((await call(path, send)).state, 'accepted');
+  assert.equal((await call(path, send)).state, 'unknown');
+  gateway.history = async (_, __, { ownsSubmission }) => {
+    assert.equal(await ownsSubmission(send.clientId), true);
+    assert.equal(await ownsSubmission(randomUUID()), false);
+    return { sharedPin: true, turns: [] };
+  };
+  await call(path);
+  await call(path, { action: 'resume', expectedTurnId: turnId, clientId: randomUUID() });
+  await call(path, { action: 'rename', name: 'new' });
+  await call(path, { action: 'reorder', beforeThreadId: anchor });
+  await call(path, { action: 'reorder', beforeThreadId: null });
+  await call(path, { action: 'pin', pinned: false });
+  shared.canWritePin = async () => false;
+  await assert.rejects(call(path, send), { statusCode: 404 });
+  shared.canWritePin = async () => { account.sessionId = 'changed'; return true; };
+  await assert.rejects(call(path, { action: 'rename', name: 'stale' }), { statusCode: 409 });
+  assert.deepEqual(writes, [
+    [id, 'start', 'hello'], [id, 'resume', undefined], [id, 'new'],
+    [id, true, { beforeThreadId: anchor }], [id, true, { beforeThreadId: null }], [id, false, undefined]
+  ]);
+});
+
+test('Mac pin sessions use regular controls and images but exclude unread and worktree data', async t => {
+  const { call, gateway, shared, id, turnId, generation } = await fixture(t, 'darwin');
+  const path = '/threads/' + id;
+  const flags = { sharedPin: true, sharedPinWritable: true, sharedPinSession: true };
+  let pinned = true;
+  shared.resolveThread = async () => null;
+  shared.resolveSessionPin = async key => pinned && key === id ? { id, ...flags } : null;
+  gateway.history = async (key, cursor, options) => {
+    assert.equal(options.includeSharedPins, true);
+    assert.equal(options.generation, generation);
+    await options.verify();
+    return {
+      ...flags, approvals: { turnId }, settings: { model: 'a' },
+      shared: { active: true, turnId, version: 'v', access: 'danger-full-access' },
+      unreadReply: { turnId }, worktree: { name: 'private' },
+      turns: [{ id: turnId, items: [{ kind: 'answer', text: 'ok', images: [{ url: '/api' + path + '/images/key' }] }] }]
+    };
+  };
+  const actions = [];
+  shared.action = async (key, data, verify) => {
+    await verify();
+    actions.push(data.action);
+    return { requests: [{ key: 'approval', canAccept: true }] };
+  };
+  const detail = await call(path);
+  assert.equal(detail.sharedPinSession, true);
+  assert.equal(detail.settings.version, 'v');
+  assert.equal(detail.fullAccess, true);
+  assert.equal(detail.requests[0].id, 'approval');
+  assert.equal(detail.worktree, undefined);
+  assert.equal(detail.unreadReply, undefined);
+  gateway.image = async (key, image, options) => {
+    assert.equal(options.includeSharedPins, true);
+    assert.equal(options.generation, generation);
+    await options.verify();
+    return image;
+  };
+  const image = detail.turns[0].items[0].images[0].url.slice('/api/shared/workspace'.length);
+  assert.equal(await call(image), 'key');
+  assert.equal((await call(path + '/transcript')).complete, true);
+  await assert.rejects(call(path + '/changes'), { statusCode: 404 });
+  await assert.rejects(call(path + '/read', { turnId }), { statusCode: 404 });
+  await call(path, { action: 'settings', expectedTurnId: turnId, version: 'v' });
+  await call(path, { action: 'answer', expectedTurnId: turnId, turnId, requestId: 'approval', accept: true });
+  gateway.send = async (key, data, verify) => {
+    await verify();
+    actions.push(data.sharedAction);
+    return { state: 'accepted' };
+  };
+  await call(path, { action: 'steer', expectedTurnId: turnId, clientId: randomUUID(), text: 'follow up' });
+  assert.deepEqual(actions, ['pending', 'update', 'answer', 'steer']);
+  gateway.interrupt = async (key, turn, verify) => { pinned = false; await verify(); };
+  await assert.rejects(call(path, { action: 'interrupt', expectedTurnId: turnId }), { statusCode: 404 });
+  await assert.rejects(call(image), { statusCode: 404 });
+  pinned = true;
+  gateway.pin = async (key, value, verify) => {
+    pinned = value;
+    await verify();
+    return { state: 'confirmed' };
+  };
+  assert.equal((await call(path, { action: 'pin', pinned: false })).state, 'confirmed');
+  await assert.rejects(call(path), { statusCode: 404 });
+});
+
+test('pin streams recheck access per batch and stop sending immediately after revocation', async t => {
+  const { request, shared, id, turnId, itemId, generation, account } = await fixture(t, 'darwin');
+  const events = createSharedEvents();
+  t.after(() => events.reset());
+  shared.resolveThread = async () => null;
+  shared.listen = events.listen;
+  const frames = [];
+  let pinned = true;
+  shared.resolveSessionPin = async () => pinned ? { id } : null;
+  const open = async () => {
+    const stream = Object.assign(new EventEmitter(), {
+      writeHead() {},
+      write(lines) { frames.push(...lines.trim().split('\n').map(line => JSON.parse(line))); },
+      end() { this.writableEnded = true; }
+    });
+    await request('/threads/' + id + '/live', undefined, { method: 'GET', stream, generation });
+    return stream;
+  };
+  const stream = await open();
+  const send = (method, data) => events.receive({ method, params: { threadId: id, turnId, ...data } });
+  send('item/started', { item: { type: 'agentMessage', id: itemId } });
+  const emit = delta => send('item/agentMessage/delta', { itemId, delta });
+  emit('ok');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(frames.at(-1).text, 'ok');
+  pinned = false;
+  emit('secret');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stream.writableEnded, true);
+  assert.equal(frames.at(-1).text, 'ok');
+  pinned = true;
+  const second = await open();
+  account.sessionId = 'switched';
+  emit('after switch');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(second.writableEnded, true);
+  assert.equal(frames.at(-1).type, 'ready');
+});
 
 test('shared detail shows queued input without blocking active turn controls', async t => {
   const { gateway, call, id, turnId } = await fixture(t);

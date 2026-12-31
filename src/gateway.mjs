@@ -8,14 +8,14 @@ import { desktopActivity } from './owner-activity.mjs';
 import { browserInventory } from './browser-tools.mjs';
 import { createSharedEvents } from './shared-events.mjs';
 import { ownerAccount } from './owner-account.mjs';
-import { sharedControls } from './shared-controls.mjs';
+import { sharedControls, settingView } from './shared-controls.mjs';
 import { setThreadName, threadName } from './thread-name.mjs';
 import { moveAndConfirmPin, pinnedSection } from './owner-pins.mjs';
 import { createHash } from 'node:crypto';
 import { changePreview } from './change-preview.mjs'
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { withFiles, showAttachments } from './attachment-text.mjs';
+import { withFiles, showAttachments, peerText } from './attachment-text.mjs';
 import { createImageRegistry, imageKeyPattern, messageImageSources, desktopClipboard, uploadedDiffSources } from './images.mjs';
 import { createReplyFeed } from './replies.mjs';
 import { createRolloutWatch } from './rollout-watch.mjs';
@@ -390,6 +390,40 @@ export async function publicTurn(turn, publishImage, threadId, workspace = false
   return { id: turn.id, status, items };
 }
 
+function sharedUserText(value) {
+  const text = peerText(value);
+  // Omit the file header even when the matching localImage is missing.
+  if (!/^\s*# Files (mentioned|pasted) by the user:/.test(text)) return text;
+  const request = /^## My request(?: for Codex)?:[ \t]*\r?\n?/m.exec(text);
+  return request ? text.slice(request.index + request[0].length) : '';
+}
+
+function sharedPinInput(turn, preserveSingle = false) {
+  const items = turn.items.map(item => {
+    if (item?.type !== 'userMessage' || !Array.isArray(item.content)) return item;
+    // Public projection needs the original single text part to verify a file
+    // trailer or clipboard image. Multiple parts must be cleaned before joining.
+    if (preserveSingle && item.content.filter(part => part?.type === 'text').length <= 1) return item;
+    const clipboard = desktopClipboard(item);
+    const content = item.content.map(part => {
+      if (part?.type !== 'text' || typeof part.text !== 'string') return part;
+      return { type: 'text', text: sharedUserText(clipboard?.text ?? part.text) };
+    });
+    return { ...item, content };
+  });
+  return { ...turn, items };
+}
+
+async function sharedPinTurn(turn, ownsSubmission) {
+  const view = await publicTurn(sharedPinInput(turn));
+  const visible = await Promise.all(view.items.filter(item => item.text).map(async ({ id, kind, text, clientId }) => {
+    // Only echo submission IDs that the viewing account can reconcile.
+    if (kind === 'user' && clientId && await ownsSubmission?.(clientId)) return { id, kind, text, clientId };
+    return { id, kind, text };
+  }));
+  return { id: view.id, status: view.status, items: visible };
+}
+
 // The list and the detail view must agree on which reply can be marked read.
 async function replyFromTurn(turn, earliest, headOnly, imageVisible) {
   if (!turn?.id || turn.status !== 'completed' || turn.error != null ||
@@ -421,6 +455,7 @@ function hasSubmission(turns, clientId) {
 }
 
 export function createGateway({ windows = process.platform === 'win32', windowsIndexHome, socket, guard, sharedGuard, sharedAvailable, identity, wake, allowedPins, allowPinnedSend = false, timeoutMs, transport: suppliedTransport,
+  allowSharedPinWrites = false, allowSharedPinSession = false,
   images = createImageRegistry(), uploadStore = createUploadStore(), rolloutRoot = join(homedir(), '.codex', 'sessions') }) {
   const transport = suppliedTransport ?? createTransport(socket, { timeoutMs });
   // A catalog timeout must not disconnect pending conversation requests.
@@ -437,6 +472,11 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     prepareInput,
     recent: async () => (await threadPage({ limit: 100, useStateDbOnly: true })).data.filter(isOrdinary)
   });
+  const sharedPinWrites = !!(controls && !windows && allowedPins && allowSharedPinWrites === true);
+  const sharedPinSession = sharedPinWrites && allowSharedPinSession === true;
+  const pinCapabilities = { sharedPin: true, ...(sharedPinWrites && { sharedPinWritable: true }),
+    ...(sharedPinSession && { sharedPinSession: true }) };
+  const sessionAllowed = verify => sharedPinSession && typeof verify === 'function';
   const sending = new Set();
   const movingSections = new Set();
   const renaming = new Set();
@@ -727,9 +767,43 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
   async function authorizedPins(threads) {
     const candidates = threads.filter(thread => isPinEligible(thread) && thread.attachedToThreadId == null);
     if (!candidates.length) return [];
-    const ids = await allowedPins(candidates.map(thread => thread.id));
+    const viewer = await identity(sharedTransport);
+    const ids = await allowedPins(candidates.map(thread => thread.id), viewer);
     if (!(ids instanceof Set)) throw failure(503, unavailable);
+    if (!ids.size) return [];
+    const current = await identity(sharedTransport);
+    if (viewer.userId !== current.userId || viewer.accountId !== current.accountId ||
+        viewer.sessionId !== current.sessionId) return [];
     return candidates.filter(thread => ids.has(thread.id));
+  }
+
+  function pinSummary(thread) {
+    const { id, title, updatedAt } = threadSummary(thread);
+    return { id, title, updatedAt, pinned: true, canPin: sharedPinWrites, ...pinCapabilities };
+  }
+
+  async function withSharedPins(page) {
+    try {
+      const current = new Map(page.threads.map(row => [row.id, row]));
+      const all = await pinnedThreads(false);
+      const allowed = await authorizedPins(all.threads);
+      const extra = allowed.filter(thread => !current.has(thread.id));
+      const ids = new Set(allowed.map(row => row.id));
+      const canReorderPins = sharedPinWrites && ids.size >= 2 &&
+        page.threads.every(row => !row.pinned || ids.has(row.id));
+      if (!extra.length && !canReorderPins) return page;
+      const ordered = new Map();
+      for (const thread of extra) current.set(thread.id, pinSummary(thread));
+      for (const { id } of all.threads) {
+        const row = current.get(id);
+        if (row?.pinned) ordered.set(id, row);
+      }
+      for (const row of page.threads) ordered.set(row.id, row);
+      return { ...page, threads: [...ordered.values()], ...(canReorderPins && { canReorderPins }) };
+    } catch {
+      // An unavailable pin database or login session must not block current-account discovery.
+      return page;
+    }
   }
 
   async function readScope(id, includePins = true, sharedRead = false) {
@@ -741,6 +815,22 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       if (authorized.length) return { scope: 'other', pin: authorized[0] };
     }
     throw failure(404, '找不到当前可访问的会话。');
+  }
+
+  async function requireSharedPin(id) {
+    if (sharedPinWrites) {
+      const { threads } = await pinnedThreads(false, id);
+      const [pin] = await authorizedPins(threads.filter(row => row.id === id));
+      if (pin) return pin;
+    }
+    throw failure(404, '找不到当前可访问的置顶会话。');
+  }
+
+  // A workspace generation can stay valid after an unpin. Check both permissions
+  // at the point of use, including after uploads, resumes and media reads.
+  async function verifyScope(id, scope, verify) {
+    await verify?.();
+    if (scope === 'other') await requireSharedPin(id);
   }
 
   async function imageProject(thread, channel = transport) {
@@ -791,15 +881,36 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     return thread;
   }
 
-  async function readMovablePinState(id, shared) {
-    const thread = await readPinThread(id);
+  function movablePinState(thread, shared) {
     const state = sectionPinState(thread.section);
     if (state === undefined) throw failure(409, '无法确认会话分组，或会话已属于其他分组。');
-    if (shared && (thread.attachedToThreadId != null || sending.has(id))) throw failure(409, '当前会话暂时无法更新置顶。');
+    if (shared && (thread.attachedToThreadId != null || sending.has(thread.id) || renaming.has(thread.id))) throw failure(409, '当前会话暂时无法更新置顶。');
     if (thread.status?.type !== 'notLoaded' && !(shared && ['idle', 'active'].includes(thread.status?.type))) {
       throw failure(409, '会话正在使用或状态未确认，请稍后再更新置顶。');
     }
     return state;
+  }
+
+  // After a successful unpin the row immediately loses shared access. Only
+  // check the exact moved ID's section for reconciliation, never return its data.
+  async function unpinReceipt(id) {
+    const page = checkedPage(await query('thread/list', {
+      limit: 1, currentAccountOnly: false, archived: false, sourceKinds, useStateDbOnly: true,
+      modelProviders: [], includedThreadIds: [id]
+    }), null, 1);
+    const row = page.data[0];
+    if (!page.nextCursor && row?.id === id && isPinEligible(row) && row.attachedToThreadId == null) {
+      return { id, section: row.section };
+    }
+  }
+
+  async function pinOrderMatches(id, beforeThreadId) {
+    const { threads, nextCursor } = await pinnedThreads(false);
+    const index = threads.findIndex(row => row.id === id);
+    if (index < 0) return false;
+    return beforeThreadId === null
+      ? !nextCursor && index === threads.length - 1
+      : threads[index + 1]?.id === beforeThreadId;
   }
 
   async function turnPage(id, cursor = null, limit = historyLimit, channel = historyTransport, itemsView = 'full') {
@@ -1147,8 +1258,8 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     return { ...state, queued: hasQueuedInput(await queuePage(id)) };
   }
 
-  async function checkShared(id, action, turnId, clientId) {
-    await readScope(id, false);
+  async function checkShared(id, action, turnId, clientId, includePins = false) {
+    const { scope } = await readScope(id, includePins);
     const { data } = clientId ? await turnPage(id) : await turnPage(id, null, 1, historyTransport, 'notLoaded');
     if (clientId && hasSubmission(data, clientId)) return null;
     const conflict = () => failure(409, '共享连接或当前轮次已变化，请刷新会话后重试。');
@@ -1165,7 +1276,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     if (action === 'resume' && latest.status !== 'interrupted') throw conflict();
     // Steer and interrupt target the verified active turn without starting a new one.
     if (!state.active && hasQueuedInput(queue.value)) throw failure(409, queueBlocked);
-    return state;
+    return { ...state, scope };
   }
 
   async function replaceLatest(id, turnId, itemId, params, state, verify) {
@@ -1181,17 +1292,17 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     const removed = {state:'rejected', message:'旧轮次已移除，但修改后的消息没有发出。请核对会话和草稿。'};
     let reverted = false;
     try {
-      await verify();
+      await verifyScope(id, state.scope, verify);
       const result = await sharedTransport.request('thread/revert', {threadId:id, beforeTurnId:turnId});
       if (result?.thread?.id !== id) return uncertain;
       reverted = true;
-      await readScope(id, false);
+      await readScope(id, state.scope === 'other');
       const thread = await readThread(id);
       if (!thread || thread.attachedToThreadId != null || thread.status?.type !== 'idle' ||
           thread.canAcceptDirectInput !== true || !(await sharedGuard(id)).ok) return removed;
       const queue = await queuePage(id);
       if (queue.data.length || queue.nextCursor !== null) return removed;
-      await verify();
+      await verifyScope(id, state.scope, verify);
       const after = await turnPage(id, null, 1, historyTransport, 'notLoaded');
       if (after.data[0]?.id !== previous || (!previous && after.nextCursor)) return removed;
     } catch (error) {
@@ -1201,7 +1312,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       return uncertain;
     }
     try {
-      await verify();
+      await verifyScope(id, state.scope, verify);
       const response = await sharedTransport.request('turn/start', params);
       return response?.turn?.id ? {state:'accepted'} : uncertain;
     } catch (error) {
@@ -1209,23 +1320,24 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     }
   }
 
-  async function sharedAction(value, data, verify = async () => {}, generation) {
+  async function sharedAction(value, data, verify, generation) {
     const id = threadId(value);
     if (sending.has(id)) throw failure(409, busy);
     if (data.action === 'pending' || data.action === 'answer') {
-      await readScope(id, false);
+      const { scope } = await readScope(id, sessionAllowed(verify));
       const latest = (await turnPage(id, null, 1)).data[0];
       if (latest?.status !== 'inProgress' || latest.id !== data.turnId || !(await sharedGuard(id)).ok)
         throw failure(409, '审批已结束或共享连接已变化。');
+      await verifyScope(id, scope, verify);
       if (data.action === 'pending') return { requests: sharedEvents.list(id, latest) };
-      await verify();
       return sharedEvents.answer(id, latest, data);
     }
     if (!['settings','update'].includes(data.action)) throw failure(400, '无效共享操作。');
     sending.add(id);
     try {
+      let scope;
       const check = async (loaded = false) => {
-        await readScope(id, false);
+        ({ scope } = await readScope(id, sessionAllowed(verify)));
         // Settings depend on the latest turn's identity and status, so the server can omit its items.
         const [{ data: turns }, thread, queue, guardResult] = await Promise.all([
           turnPage(id, null, 1, historyTransport, 'notLoaded'), readThread(id), queuePage(id), sharedGuard(id)
@@ -1236,7 +1348,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
         }
         if (hasQueuedInput(queue)) throw failure(409, '已有消息排队，队列清空后可调整设置。');
         if (state.active) throw failure(409, '当前轮次运行中，结束后可调整设置。');
-        await verify();
+        await verifyScope(id, scope, verify);
       };
       if (data.action === 'settings') {
         await check();
@@ -1244,7 +1356,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
         await check(true);
         return { current, ...await readModels(generation) };
       }
-      return await controls.update(id, data, check, generation);
+      return await controls.update(id, data, check, generation, () => verifyScope(id, scope, verify));
     } finally {
       sending.delete(id);
     }
@@ -1256,8 +1368,8 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     if (sending.size >= 16) throw failure(503, unavailable);
     sending.add(id);
     try {
-      await checkShared(id, 'interrupt', turnId);
-      await verify?.();
+      const { scope } = await checkShared(id, 'interrupt', turnId, undefined, sessionAllowed(verify));
+      await verifyScope(id, scope, verify);
       await query('turn/interrupt', { threadId: id, turnId }, sharedTransport);
       return { state: 'accepted' };
     } finally {
@@ -1265,9 +1377,34 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     }
   }
 
-  async function loadHistory(id, cursor, { currentOnly, verify, loadSettings, generation, historyOnly, includeUnread }) {
-    const { scope, pin, unread } = await readScope(id, true, !!(currentOnly && verify && generation));
-    if (currentOnly && scope !== 'current') throw failure(404, '该会话不属于当前账号。');
+  async function loadHistory(id, cursor, { currentOnly, includeSharedPins, ownsSubmission, verify, loadSettings, generation, historyOnly, includeUnread }) {
+    const { scope, pin, unread } = await readScope(id, !currentOnly || includeSharedPins, !!(currentOnly && verify && generation));
+    const sessionPin = currentOnly && scope === 'other' && sessionAllowed(verify);
+    if (currentOnly && scope === 'other' && !sessionPin) {
+      // Project only text. Never resume, subscribe, publish attachments or inspect the worktree.
+      const { data, nextCursor } = await turnPage(id, cursor);
+      const turns = await Promise.all([...new Map(data.map(turn => [turn.id, turn])).values()]
+        .reverse().map(turn => sharedPinTurn(turn, ownsSubmission)));
+      const latest = data[0];
+      let access;
+      const state = sharedPinWrites && !cursor && !sending.has(id)
+        ? await sharedState(id, latest, async () => {
+          const thread = await readThread(id);
+          // Avoid thread/resume just to discover permissions on a foreign pin.
+          if (thread && thread.status?.type !== 'notLoaded') {
+            const view = settingView(thread);
+            if (view.access !== 'custom') access = view.access;
+          }
+          return thread;
+        }).catch(() => null) : null;
+      await verify();
+      if ((await readScope(id)).scope !== 'other') throw failure(404, '找不到当前可访问的会话。');
+      const reason = !sharedPinWrites ? '其他账号的置顶会话仅供查看。' : !state ? '暂时无法确认共享连接或当前轮次。'
+        : state.active ? '请等待当前轮次完成。' : state.queued ? queueBlocked : '';
+      return { turns, nextCursor, sharedPin: true, writable: !reason, reason,
+        ...(sharedPinWrites && { sharedPinWritable: true }),
+        ...(state && { shared: { active: state.active, turnId: state.turnId, ...(access && { access }) } }) };
+    }
     let metadataRead;
     const readMetadata = () => (metadataRead ??= readThread(id));
     const turnsRead = turnPage(id, cursor);
@@ -1279,13 +1416,13 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     try {
       if (historyOnly) {
         reason = '历史分页只读。';
-      } else if (scope === 'other' && allowPinnedSend !== true) {
+      } else if (scope === 'other' && !sessionPin && allowPinnedSend !== true) {
         reason = '其他账号的置顶会话仅供查看。';
       } else if (sending.has(id)) {
         reason = busy;
       } else {
         const latest = cursor ? (await turnPage(id, null, 1)).data[0] : data[0];
-        if (scope === 'current' && sharedGuard) {
+        if ((scope === 'current' || sessionPin) && sharedGuard) {
           // The view always reads metadata, even when the write guard denies access.
           if (currentOnly && !cursor) void readMetadata().catch(() => null);
           shared = await sharedState(id, latest, readMetadata);
@@ -1293,7 +1430,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
         reason = shared ? (shared.queued && !shared.active ? queueBlocked : '') : currentOnly ? '暂时无法确认共享连接或当前轮次。' : latest?.status === 'completed'
           ? await writeRestriction(id, latest, await queuePage(id), pin, readMetadata)
           : '须确认最近一轮已完成后才能发送。';
-        if (!reason && pin) {
+        if (!reason && pin && !sessionPin) {
           const current = await readScope(id);
           reason = current.pin ? pinnedWriteRestriction(current.pin) : unavailable;
         }
@@ -1305,11 +1442,14 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     const settings = { model: settingValue(thread?.model), reasoningEffort: settingValue(thread?.reasoningEffort) };
     const unique = new Map(data.map(turn => [turn.id, turn]));
     let projectRead;
-    const project = () => (projectRead ??= imageProject(thread).catch(() => ({ root: null, cwd: null })));
+    // Cross-account media may use verified thread uploads and generated images,
+    // never an arbitrary project path or a patch preview.
+    const project = () => sessionPin ? { root: null, cwd: null }
+      : (projectRead ??= imageProject(thread).catch(() => ({ root: null, cwd: null })));
     let candidates = 0;
     const publishImage = (turnId, itemId, source) => {
       if (source.kind === 'diff') {
-        if (!generation) return;
+        if (!generation || sessionPin) return;
         source.generation = generation;
       }
       if (candidates++ < imagePageLimit) return images.publish({ id, turnId, itemId, source, project });
@@ -1317,7 +1457,14 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     const turns = [];
     for (const turn of unique.values()) {
       const workspace = currentOnly && !!verify;
-      const view = await publicTurn(turn, publishImage, id, workspace);
+      const view = await publicTurn(sessionPin ? sharedPinInput(turn, true) : turn, publishImage, id, workspace);
+      if (sessionPin) {
+        for (const item of view.items) {
+          if (item.kind !== 'user') continue;
+          item.text = sharedUserText(item.text);
+          if (item.clientId && !await ownsSubmission?.(item.clientId)) delete item.clientId;
+        }
+      }
       if (workspace) {
         const finalId = turn.status === 'completed' && finalReplyId(turn.items);
         if (finalId && view.items.some(item => item.id === finalId)) view.finalId = finalId;
@@ -1330,7 +1477,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
           steps.push(...sharedEvents.liveToolSteps(id, turn, view.items));
         if (steps.length) view.steps = steps;
       }
-      if (currentOnly && scope === 'current' && !cursor && turn === data[0] && turn.status === 'inProgress') {
+      if (currentOnly && !cursor && turn === data[0] && turn.status === 'inProgress') {
         const activity = desktopActivity(turn);
         if (activity) view.activity = activity;
       }
@@ -1339,13 +1486,14 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       turns.unshift(view);
     }
     const page = { turns, nextCursor, writable: !reason, reason, settings };
-    if (!cursor && !historyOnly && scope === 'current') {
+    if (sessionPin) Object.assign(page, pinCapabilities);
+    if (!cursor && !historyOnly && (scope === 'current' || sessionPin)) {
       const measured = sharedEvents.usage.get(id, data[0]?.id);
-      const usage = measured === undefined && thread?.path
+      const usage = scope === 'current' && measured === undefined && thread?.path
         ? await readContextUsage({ home: dirname(dirname(rolloutRoot)), path: thread.path, id }) : measured;
       if (usage) page.contextUsage = usage;
     }
-    if (currentOnly && !cursor && includeUnread) {
+    if (currentOnly && !sessionPin && !cursor && includeUnread) {
       // This request already checked ownership. Never reuse that check across requests.
       pageCache?.entries.delete(id);
       if (unread) {
@@ -1363,13 +1511,13 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       page.shared = { turnId: shared.turnId, active: shared.active };
       if (shared.queued) page.shared.queueNotice = '已有消息排队。追加指令会进入当前轮次，停止当前轮次不会清空队列。';
     }
-    if (controls && !cursor && scope === 'current' && data[0]) {
+    if (controls && !cursor && (scope === 'current' || sessionPin) && data[0]) {
       const latest = data[0];
       const waiting = latest.status === 'inProgress' && thread?.status?.type === 'active' &&
         !thread.attachedToThreadId && (shared || (await sharedGuard(id)).ok);
       const opening = !!(loadSettings && currentOnly && verify && shared?.unloaded && !reason);
       if (waiting || opening || (page.shared && !shared.unloaded)) {
-        await verify?.();
+        await verifyScope(id, scope, verify);
         const current = await controls.subscribe(id, opening).catch(() => null);
         if (opening && current) {
           await verify();
@@ -1392,13 +1540,16 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
         }
       }
     }
-    if (cursor === null && typeof thread?.path === 'string') historyPaths.set(page, { id, path: thread.path });
+    if (sessionPin) await verifyScope(id, scope, verify);
+    else if (cursor === null && typeof thread?.path === 'string') historyPaths.set(page, { id, path: thread.path });
     return page;
   }
 
-  async function loadImage(id, reference, currentOnly, generation) {
+  async function loadImage(id, reference, currentOnly, generation, includeSharedPins, verify) {
     if (reference.kind === 'diff' && (!currentOnly || !generation)) throw failure(404, imageUnavailable);
-    await readScope(id, !currentOnly);
+    const { scope } = await readScope(id, !currentOnly ||
+      (includeSharedPins === true && !!generation && sessionAllowed(verify) && reference.kind !== 'diff'));
+    if (currentOnly && scope === 'other') await verify();
     const { turnId, itemId } = reference;
     const response = await query('thread/items/read', { threadId: id, turnId, itemIds: [itemId] }, historyTransport);
     const record = response?.data?.length === 1 ? response.data[0] : null;
@@ -1407,6 +1558,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     const entry = publicItem(item);
     if (!entry) throw failure(404, imageUnavailable);
     const project = async () => {
+      if (scope === 'other') return { root: null, cwd: null };
       const thread = await readThread(id).catch(() => null);
       return imageProject(thread).catch(() => ({ root: null, cwd: null }));
     };
@@ -1417,6 +1569,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       : messageImageSources(item, entry, clipboard);
     const image = await images.read(reference, sources, project);
     if (!image) throw failure(404, imageUnavailable);
+    if (scope === 'other' && currentOnly) await verifyScope(id, scope, verify);
     return image;
   }
 
@@ -1457,14 +1610,24 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
 
   return {
     shared: controls && {
+      withSharedPins: allowedPins && !windows ? withSharedPins : undefined,
+      canWritePin: sharedPinWrites ? async id => !!await requireSharedPin(threadId(id)).catch(() => null) : undefined,
+      resolveSessionPin: sharedPinSession ? async id => {
+        try {
+          return pinSummary(await requireSharedPin(threadId(id)));
+        } catch (error) {
+          if (error.statusCode === 404) return null;
+          throw failure(503, unavailable);
+        }
+      } : undefined,
       listen: sharedEvents.listen,
       available: controls.available,
       account: async authorize => ownerAccount({ client: sharedTransport, account: await identity(sharedTransport), authorize }),
       async browserTools(id, verify) {
-        await readScope(id, false);
+        const { scope } = await readScope(id, sessionAllowed(verify));
         const thread = await readThread(id);
         if (!['active', 'idle'].includes(thread?.status?.type)) return { state: 'unknown', count: 0 };
-        await verify();
+        await verifyScope(id, scope, verify);
         const page = await sharedTransport.request('mcpServerStatus/list', {
           threadId: id, detail: 'toolsAndAuthOnly', limit: 16
         });
@@ -1614,12 +1777,12 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       const id = threadId(value);
       const name = threadName(nextName);
       async function currentThread() {
-        await readScope(id, false);
+        await readScope(id, sharedPinWrites && typeof verify === 'function');
         const thread = await readThread(id);
         if (!thread || thread.attachedToThreadId != null) throw failure(404, '找不到当前可访问的会话。');
         return thread;
       }
-      if (renaming.has(id)) throw failure(409, '该会话正在更新名称。');
+      if (renaming.has(id) || movingSections.has(id)) throw failure(409, '该会话正在更新名称或置顶状态。');
       if (renaming.size >= 16) throw failure(503, unavailable);
       renaming.add(id);
       try {
@@ -1638,23 +1801,46 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
         renaming.delete(id);
       }
     },
-    async pin(value, pinned, verify) {
+    async pin(value, pinned, verify, order) {
       const id = threadId(value);
       if (typeof pinned !== 'boolean') throw failure(400, '置顶状态无效。');
+      const shared = typeof verify === 'function';
+      const reorder = order !== undefined;
+      if (reorder && (!pinned || !shared || !sharedPinWrites || order?.beforeThreadId === undefined)) {
+        throw failure(400, '置顶顺序无效。');
+      }
+      const beforeThreadId = reorder && order.beforeThreadId !== null ? threadId(order.beforeThreadId) : order?.beforeThreadId;
+      if (beforeThreadId === id) throw failure(400, '置顶顺序无效。');
+      let foreign = false;
+      async function readState() {
+        if (reorder) {
+          if (beforeThreadId !== null) await requireSharedPin(beforeThreadId);
+          movablePinState(await requireSharedPin(id), true);
+          return;
+        }
+        const thread = await readPinThread(id).catch(error => {
+          if (!shared || !sharedPinWrites || pinned || error.statusCode !== 404) throw error;
+          foreign = true;
+          return requireSharedPin(id);
+        });
+        return movablePinState(thread, shared);
+      }
       if (movingSections.has(id)) throw failure(409, '该会话正在更新置顶状态。');
       if (movingSections.size >= 16) throw failure(503, unavailable);
       movingSections.add(id);
       try {
-        const shared = typeof verify === 'function';
-        if (await readMovablePinState(id, shared) === pinned) return { state: 'confirmed', pinned };
+        if (await readState() === pinned) return { state: 'confirmed', pinned };
         const restriction = shared ? (await sharedGuard(id)).ok ? '' : unavailable : await verifyDesktop(id);
         if (restriction) throw failure(409, restriction);
         await verify?.();
         // Recheck runtime and section after authorization. Move has no expected-state parameter.
-        if (await readMovablePinState(id, shared) === pinned) return { state: 'confirmed', pinned };
+        if (await readState() === pinned) return { state: 'confirmed', pinned };
+        if (foreign || reorder) await verify();
 
         return await moveAndConfirmPin({
-          client: shared ? sharedTransport : transport, id, pinned, authorize: verify, rowFor: readPinThread
+          client: shared ? sharedTransport : transport, id, pinned, authorize: verify,
+          rowFor: foreign ? unpinReceipt : readPinThread, beforeThreadId,
+          orderMatches: () => pinOrderMatches(id, beforeThreadId)
         });
       } finally {
         movingSections.delete(id);
@@ -1669,7 +1855,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       return worktreeChanges(thread?.cwd, key, countOnly, full)
         .catch(() => { throw failure(503, '无法读取工作树变更，请稍后重试。'); });
     },
-    async history(value, cursor, { currentOnly = false, verify, loadSettings = false, generation, historyOnly = false, includeUnread = false } = {}) {
+    async history(value, cursor, { currentOnly = false, includeSharedPins = false, ownsSubmission, verify, loadSettings = false, generation, historyOnly = false, includeUnread = false } = {}) {
       const id = threadId(value);
       const page = inputCursor(cursor);
       // Every request must recheck cross-account access, even while a previous read is pending.
@@ -1678,6 +1864,8 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       if (pending) return pending;
       if (historyReads.size >= 32) throw failure(503, unavailable);
       const reading = loadHistory(id, page, {
+        ownsSubmission,
+        includeSharedPins: !windows && includeSharedPins === true && typeof verify === 'function',
         currentOnly, verify, loadSettings, generation, includeUnread, historyOnly: currentOnly && !!page && historyOnly
       });
       historyReads.set(key, reading);
@@ -1703,7 +1891,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
         }
       };
     },
-    async image(value, key, { currentOnly = false, generation } = {}) {
+    async image(value, key, { currentOnly = false, generation, includeSharedPins, verify } = {}) {
       const id = threadId(value);
       if (typeof key !== 'string' || !imageKeyPattern.test(key)) throw failure(404, imageUnavailable);
       const reference = images.reference(id, key);
@@ -1712,7 +1900,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       const pending = imageReads.get(requestKey);
       if (pending) return pending;
       if (imageReads.size >= 16) throw failure(503, unavailable);
-      const reading = loadImage(id, reference, currentOnly, generation);
+      const reading = loadImage(id, reference, currentOnly, generation, includeSharedPins, verify);
       imageReads.set(requestKey, reading);
       try {
         return await reading;
@@ -1742,25 +1930,30 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
         if (sharedAction !== undefined && !['start', 'steer', 'resume'].includes(sharedAction)) {
           throw failure(400, '无效共享操作。');
         }
-        const initial = sharedAction && await checkShared(id, sharedAction, expectedTurnId, clientId);
+        const includePins = sessionAllowed(verify) || (sharedPinWrites && typeof verify === 'function' &&
+          !editing && !files?.length && (sharedAction === 'start' || resuming));
+        const initial = sharedAction && await checkShared(id, sharedAction, expectedTurnId, clientId, includePins);
         const scope = sharedAction
-          ? (initial && 'current')
+          ? initial?.scope
           : await checkSubmission(id, clientId, undefined, expectedTurnId);
         if (!scope) return { state: 'accepted' };
-        if (files?.length) await verify?.();
+        if (files?.length) {
+          if (sharedAction) await verifyScope(id, scope, verify);
+          else await verify?.();
+        }
         const prepared = resuming ? { input: [] } : await prepareInput(id, { clientId, text, files });
         upload = prepared.upload;
         const { input } = prepared;
         if (sharedAction) {
-          let state = upload ? await checkShared(id, sharedAction, expectedTurnId, clientId) : initial;
+          let state = upload ? await checkShared(id, sharedAction, expectedTurnId, clientId, scope === 'other') : initial;
           if (state?.unloaded) {
-            await verify?.();
+            await verifyScope(id, scope, verify);
             const resumed = await query('thread/resume', { threadId: id, excludeTurns: true }, sharedTransport);
             if (resumed?.thread?.id !== id) throw failure(409, '未恢复原会话。');
-            state = await checkShared(id, sharedAction, expectedTurnId, clientId);
+            state = await checkShared(id, sharedAction, expectedTurnId, clientId, scope === 'other');
             if (state?.unloaded) throw failure(409, '会话仍未加载。');
           }
-          await verify?.();
+          await verifyScope(id, scope, verify);
           retainUpload = true;
           if (!state) return { state: 'accepted' };
           const params = { threadId: id, clientUserMessageId: clientId, input };

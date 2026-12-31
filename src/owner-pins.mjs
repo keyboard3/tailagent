@@ -30,9 +30,10 @@ function conflict(publicMessage) {
   return Object.assign(new Error(publicMessage), { publicMessage, statusCode: 409 });
 }
 
-export async function moveAndConfirmPin({ client, id, pinned, authorize, rowFor }) {
+export async function moveAndConfirmPin({ client, id, pinned, authorize, rowFor, beforeThreadId, orderMatches }) {
   try {
-    await client.request('thread/section/move', { threadId: id, sectionId: pinned ? pinnedSection : null });
+    await client.request('thread/section/move', { threadId: id, sectionId: pinned ? pinnedSection : null,
+      ...(beforeThreadId !== undefined && { beforeThreadId }) });
   } catch (error) {
     if (error?.dispatched === false && error.statusCode) throw error;
     if (error?.dispatched === false || error?.rpcCode === -32601) {
@@ -46,6 +47,12 @@ export async function moveAndConfirmPin({ client, id, pinned, authorize, rowFor 
   for (const wait of [0, 100, 300]) {
     if (wait) await delay(wait);
     await authorize?.();
+    if (beforeThreadId !== undefined) {
+      const matches = await orderMatches().catch(() => false);
+      await authorize?.();
+      if (matches) return { state: 'confirmed', pinned };
+      continue;
+    }
     const row = await rowFor(id).catch(() => null);
     await authorize?.();
     if (row?.id !== id || row.attachedToThreadId != null || pinState(row) === undefined) break;

@@ -115,11 +115,26 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
 
   async function detail(id, cursor, { scope, generation }, verify, historyOnly) {
     const page = await gateway.history(id, cursor, {
-      currentOnly: true, verify, loadSettings: !cursor, includeUnread: !cursor, generation, historyOnly
+      currentOnly: true, includeSharedPins: true,
+      ownsSubmission: clientId => uuid.test(clientId) &&
+        access(join(records, digest([scope, clientId]))).then(() => true, () => false),
+      verify, loadSettings: !cursor, includeUnread: !cursor, generation, historyOnly
     });
     const { shared: state, turns, nextCursor, settings, approvals } = page;
+    if (page.sharedPin && !page.sharedPinSession) {
+      const enabled = page.sharedPinWritable === true;
+      const history = { turns, nextCursor, sharedPin: true, ...(enabled && { sharedPinWritable: true }) };
+      if (historyOnly) return history;
+      return {
+        ...history, requests: [], activeId: enabled && state?.active ? state.turnId : null,
+        blocked: !enabled ? '其他账号的置顶会话仅供查看。'
+          : page.reason || (page.writable === true ? '' : '暂时无法确认共享会话可写。'),
+        ...(enabled && state?.access && { fullAccess: state.access === 'danger-full-access' }), settings: {}
+      };
+    }
+    const pinFlags = page.sharedPinSession ? { sharedPin: true, sharedPinWritable: true, sharedPinSession: true } : {};
     const requests = approvals
-      ? (await shared.action(id, { action: 'pending', turnId: approvals.turnId })).requests.map(requestView)
+      ? (await shared.action(id, { action: 'pending', turnId: approvals.turnId }, verify)).requests.map(requestView)
       : [];
     for (const turn of turns) {
       for (const item of turn.items) {
@@ -128,14 +143,14 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
         }
       }
     }
-    if (historyOnly) return { turns, nextCursor };
-    const unreadReply = !cursor && page.unreadReply && await receiptMissing(scope, id, page.unreadReply)
+    if (historyOnly) return { ...pinFlags, turns, nextCursor };
+    const unreadReply = !page.sharedPinSession && !cursor && page.unreadReply && await receiptMissing(scope, id, page.unreadReply)
       ? page.unreadReply : undefined;
     return {
-      turns, nextCursor, requests,
+      ...pinFlags, turns, nextCursor, requests,
       ...(page.contextUsage && { contextUsage: page.contextUsage }),
       ...(unreadReply && { unreadReply }),
-      ...(page.worktree ? { worktree: page.worktree } : {}),
+      ...(!page.sharedPinSession && page.worktree ? { worktree: page.worktree } : {}),
       activeId: state?.active ? state.turnId : approvals?.turnId ?? null,
       blocked: page.reason || (state ? '' : '暂时无法确认共享会话可写。'),
       ...(state?.queueNotice && { queueNotice: state.queueNotice }),
@@ -144,7 +159,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     };
   }
 
-  async function transcript(id, verify) {
+  async function transcript(id, verify, generation) {
     const turns = [];
     const cursors = new Set();
     const seen = new Set();
@@ -154,7 +169,9 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       requireState(!cursors.has(cursor) && cursors.size < 500, '无法完整读取会话。');
       cursors.add(cursor);
       await verify();
-      const page = await gateway.history(id, cursor, { currentOnly: true, verify, historyOnly: !!cursor });
+      const page = await gateway.history(id, cursor, {
+        currentOnly: true, includeSharedPins: !!shared.resolveSessionPin, generation, verify, historyOnly: !!cursor
+      });
       for (const turn of page.turns.toReversed()) {
         if (seen.has(turn.id)) continue;
         seen.add(turn.id);
@@ -362,10 +379,10 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       if (method === 'GET' && extra[2] === 'summary') {
         const thread = await shared.resolveThread(extra[1]);
         if (thread) await fillSharedTitles([thread], accounts.get(session));
-        return { thread };
+        return { thread: thread ?? await shared.resolveSessionPin?.(extra[1]) ?? null };
       }
       if (method === 'GET' && extra[2] === 'browser-tools') return shared.browserTools(extra[1], verify);
-      if (method === 'GET' && extra[2] === 'transcript') return transcript(extra[1], verify);
+      if (method === 'GET' && extra[2] === 'transcript') return transcript(extra[1], verify, generation);
       if (method === 'POST' && extra[2] === 'read') return markRead(scope, extra[1], body, verify);
     }
     const match = path.match(/^\/threads\/([\w-]+)(?:\/images\/([\w-]+))?$/);
@@ -374,7 +391,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     if (method === 'GET') {
       if (image) {
         requireState(query.get('generation') === generation, '图片已失效。');
-        return gateway.image(id, image, { currentOnly: true, generation });
+        return gateway.image(id, image, { currentOnly: true, includeSharedPins: !!shared.resolveSessionPin, verify, generation });
       }
       return detail(id, cursor, session, verify, !!cursor && query.get('historyOnly') === '1');
     }
@@ -382,6 +399,13 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     const { action, expectedTurnId: turnId } = body;
     if (action === 'rename') return gateway.rename(id, body.name, verify);
     if (action === 'pin') return gateway.pin(id, body.pinned, verify);
+    if (action === 'reorder') {
+      requireState(shared.canWritePin, '共享操作暂不可用。', 404);
+      const { beforeThreadId } = body;
+      requireState(beforeThreadId === null || (typeof beforeThreadId === 'string' &&
+        uuid.test(beforeThreadId) && beforeThreadId !== id), '置顶位置无效。', 400);
+      return gateway.pin(id, true, verify, { beforeThreadId });
+    }
     requireState(typeof turnId === 'string' && uuid.test(turnId), '当前轮次已变化，请刷新会话。');
     if (action === 'send' || action === 'steer' || action === 'edit' || action === 'resume') return submit(id, body, scope, verify);
     if (action === 'interrupt') return gateway.interrupt(id, turnId, verify);
@@ -404,7 +428,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     const session = await status();
     if (ctx.method === 'GET' && pathname === '/status') return session;
     const generation = pathname.includes('/images/') ? searchParams.get('generation') : ctx.generation;
-    const verify = async () => {
+    const verifySession = async () => {
       await ctx.authorize?.();
       const current = await status();
       requireState(current.available && current.generation === generation, '共享连接或账号已变化，请重新打开工作区。');
@@ -416,17 +440,43 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       if (ctx.method === 'POST' && pathname === '/threads') error.notDispatched = true;
       throw error;
     }
+    let verify = verifySession;
+    const target = /^\/threads\/([\w-]+)(?:\/|$)/.exec(pathname)?.[1];
+    const writing = ctx.method === 'POST';
+    let foreign = false;
+    if (target && uuid.test(target) && (shared.resolveSessionPin || (writing && shared.withSharedPins))) {
+      foreign = !await shared.resolveThread(target);
+      if (foreign && shared.resolveSessionPin) {
+        requireState(!pathname.endsWith('/read') && !pathname.endsWith('/changes'), '会话不可用。', 404);
+        const checkPin = async () => {
+          requireState(await shared.resolveSessionPin(target), '会话不可用。', 404);
+          await verifySession();
+        };
+        await checkPin();
+        // Unpin revokes this very grant. The gateway checks it before the move,
+        // then needs session-only authorization to confirm the result.
+        if (!(writing && body?.action === 'pin' && body.pinned === false)) verify = checkPin;
+      } else if (writing) {
+        if (foreign) {
+          const action = body?.action;
+          const allowed = action === 'rename' || action === 'reorder' || (action === 'pin' && body.pinned === false) ||
+            ((action === 'send' || action === 'resume') && body.files === undefined);
+          requireState(!pathname.endsWith('/read') && allowed && await shared.canWritePin?.(target), '会话不可用。', 404);
+        }
+        await verify();
+      }
+    }
     const live = /^\/threads\/([0-9a-f-]{36})\/live$/.exec(pathname);
     if (live && ctx.method === 'GET' && ctx.stream) {
       const id = live[1];
-      const validate = async () => {
+      const validate = foreign ? verify : async () => {
         await verify();
         requireState(await shared.resolveThread(id), '会话不可用。', 404);
         await verify();
       };
       // Detail reads own thread/resume. A stream never loads or changes a thread.
       await validate();
-      return shared.listen(id, ctx.stream, validate);
+      return shared.listen(id, ctx.stream, validate, { verifyBatches: foreign });
     }
     if (pathname === '/projects/remove' && ctx.method === 'POST') {
       requireState(ctx.direct === true, '请直连当前主机移除项目。', 403);
@@ -434,8 +484,12 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       await verify();
       return result;
     }
-    const result = await dispatch(pathname, searchParams, ctx.method, body, session, verify);
+    let result = await dispatch(pathname, searchParams, ctx.method, body, session, verify);
     if (pathname === '/threads' && Array.isArray(result.threads)) {
+      // Keep foreign pins out of in-flight account pages and unread tickets.
+      if (shared.withSharedPins && !searchParams.get('cursor') && !searchParams.has('indexDepth')) {
+        result = await shared.withSharedPins(result);
+      }
       const removed = new Set(await readdir(removedDirectory(session.scope)).catch(() => []));
       for (const row of result.threads) {
         if (removed.has(row.projectKey)) row.skipFolderFallback = true;

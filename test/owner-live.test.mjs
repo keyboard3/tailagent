@@ -36,6 +36,23 @@ test('live text is scoped to visible agent items and offsets survive reconnect',
   live.dispose()
   assert.ok(c.writableEnded&&b.writableEnded)
 })
+test('protected streams discard frames when the authorization queue overflows',async()=>{
+  const live=createOwnerLive(),res=new Response()
+  const gate=Promise.withResolvers()
+  live.listen('a',res,()=>gate.promise,{verifyBatches:true})
+  live.event('item/started',start)
+  live.event('item/agentMessage/delta',delta)
+  await Promise.resolve()
+  for(let i=0;i<4;i++){
+    live.event('item/started',start)
+    live.event('item/agentMessage/delta',{...delta,delta:'x'.repeat(300000)})
+  }
+  assert.equal(res.writableEnded,true)
+  gate.resolve()
+  await Promise.resolve()
+  assert.deepEqual(res.frames,[{type:'ready'}])
+  live.dispose()
+})
 test('tools, hidden text, async cards and private control payloads never become live text',()=>{
   for(const patch of [{type:'reasoning'},{type:'commandExecution'},{moderation:{moderated:true}},{delivery:'async'},{phase:'hidden'}]){
     const live=createOwnerLive(),res=new Response()

@@ -4,7 +4,8 @@ import PlatformMenu from './PlatformMenu.vue'
 import { activate, aim, navigate, receive, splitCodex, forgetDevice } from './recent'
 import PlatformWorkspace from './PlatformWorkspace.vue'
 import { names, platformKey, localGet, localSet, type Platform, type External } from './platform'
-import {watch, computed, onMounted, onBeforeUnmount, provide, reactive, ref} from 'vue'
+import { activityKey } from './activity'
+import {inject, watch, computed, onMounted, onBeforeUnmount, provide, reactive, ref} from 'vue'
 import { ArrowLeftRight, Check, CircleAlert, Globe, Monitor, ShieldCheck, X, LoaderCircle } from 'lucide-vue-next'
 import WindowsSession from './WindowsSession.vue'
 import App from './App.vue'
@@ -36,6 +37,17 @@ const sharedRoot=device?.shared?base+'/shared':'/api/shared'
 const sharedBase=sharedRoot+'/workspace'
 const shared=computed(()=>device?.shared===true||!device&&state.value?.sharedWorkspace===true)
 const workspace=ref<{scope:string;generation:string;available:boolean;host?:string}|undefined>(props.arrival?.workspace)
+const feed=inject(activityKey)
+watch(workspace,(next,previous)=>{
+  if(!previous||previous.scope===next?.scope&&previous.generation===next?.generation)return
+  feed?.resetWorkspace(device?.id??'')
+  if(previous.scope!==next?.scope){
+    firstRead=undefined
+    resume.value=undefined
+    initialId.value=undefined
+    phoneSelected.value=undefined
+  }
+},{flush:'sync'})
 const startup=ref('')
 const startupFailed=ref(false)
 function retryStartup(){
@@ -329,7 +341,7 @@ async function api(path:string,body?:Record<string,unknown>,generation?:string):
       ? await fetchSharedList(sharedBase,listScope,generation,path,abort.signal)
       : await fetch((generation?sharedBase:base)+path,{method:body?'POST':'GET',cache:'no-store',credentials:'same-origin',
         redirect:'error',headers,body:requestBody,signal:abort.signal})
-    if(generation && listScope && (workspace.value?.generation!==generation||workspace.value.scope!==listScope))throw Error('工作区已切换。')
+    if(generation && (workspace.value?.generation!==generation||(listScope && workspace.value.scope!==listScope)))throw Error('工作区已切换。')
     if((path==='/status'||generation)&&(res.status===403||res.status===401))workspace.value=undefined
     const data=await res.json()
     if(!res.ok){
@@ -375,11 +387,6 @@ async function refreshShared(id:number){
       throw Error(next.message||'请在电脑上检查 Codex 登录状态。')
     }
     next.scope=namespace(next.scope)
-    if(workspace.value&&workspace.value.scope!==next.scope){
-      resume.value=undefined
-      initialId.value=undefined
-      phoneSelected.value=undefined
-    }
     workspace.value=next
     sharedReady.value=true
     startup.value=''

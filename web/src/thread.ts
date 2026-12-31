@@ -14,6 +14,8 @@ export type Thread = {
   reviewPending?: boolean
   pinned?: boolean
   sharedPin?: boolean
+  sharedPinWritable?: boolean
+  sharedPinSession?: boolean
   canPin?: boolean
   skipFolderFallback?: boolean
   projectKey?: string
@@ -23,7 +25,7 @@ export function titleOf(thread: Thread) { return thread.title || '未命名会�
 
 export function showPinAction(thread: Thread) {
   // Read-only devices omit canPin. A false snapshot can be rechecked on click.
-  return !thread.sharedPin && typeof thread.canPin === 'boolean' && typeof thread.pinned === 'boolean'
+  return (!thread.sharedPin || (thread.sharedPinWritable && thread.pinned)) && typeof thread.canPin === 'boolean' && typeof thread.pinned === 'boolean'
 }
 
 export function projectLabel(value: string) {

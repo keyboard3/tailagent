@@ -8,6 +8,11 @@ const run = promisify(execFile);
 const threadId = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const maxIds = 500;
 
+function accountHash(userId, accountId) {
+  if (![userId, accountId].every(value => typeof value === 'string' && value && value.trim() === value)) return;
+  return createHash('sha256').update(JSON.stringify([userId, accountId])).digest('hex');
+}
+
 async function databaseIdentity(path) {
   const stat = await lstat(path, { bigint: true });
   if (!stat.isFile() || stat.nlink !== 1n || await realpath(path) !== path) return;
@@ -22,8 +27,9 @@ export function createAllowedPins(config) {
   if (hashes.size !== accounts.length || [...hashes].some(value =>
     typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value))) return;
 
-  return async ids => {
+  return async (ids, viewer) => {
     const allowed = new Set();
+    if (!hashes.has(accountHash(viewer?.userId, viewer?.accountId))) return allowed;
     if (!Array.isArray(ids) || !ids.length || ids.length > maxIds) return allowed;
     const requested = new Set(ids);
     for (const id of requested) {
@@ -49,10 +55,7 @@ export function createAllowedPins(config) {
       for (const { id, creator_user_id, creator_account_id } of rows) {
         if (!requested.has(id) || seen.has(id)) return new Set();
         seen.add(id);
-        const identity = [creator_user_id, creator_account_id];
-        if (!identity.every(value => typeof value === 'string' && value.trim())) continue;
-        const hash = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
-        if (hashes.has(hash)) allowed.add(id);
+        if (hashes.has(accountHash(creator_user_id, creator_account_id))) allowed.add(id);
       }
       return allowed;
     } catch {
