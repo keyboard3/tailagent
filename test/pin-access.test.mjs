@@ -33,6 +33,32 @@ test('pin database requires both viewer and creator to match full configured ide
   `]);
   const allowed = createAllowedPins({ database, accounts: ['a', 'b'].map(hash) });
   assert.deepEqual(await allowed([id, other], account('a')), new Set([id]));
+  execFileSync('/usr/bin/sqlite3', [database, `
+    ALTER TABLE threads ADD COLUMN name;
+    UPDATE threads SET name='official';
+  `]);
+  const names = new Map();
+  await allowed([id, other], account('a'), names);
+  assert.deepEqual([...names], [[id, 'official']]);
+  execFileSync('/usr/bin/sqlite3', [database, `
+    ALTER TABLE threads ADD COLUMN title;
+    UPDATE threads SET title='# Files mentioned by the user:
+private.png
+## My request:
+实际请求[Codex Mobile 文件附件]private';
+  `]);
+  const display = async () => {
+    const titles = new Map();
+    await allowed([id, other], account('a'), titles);
+    return [...titles];
+  };
+  assert.deepEqual(await display(), [[id, 'official']]);
+  execFileSync('/usr/bin/sqlite3', [database, 'UPDATE threads SET name=NULL']);
+  assert.deepEqual(await display(), [[id, '实际请求']]);
+  execFileSync('/usr/bin/sqlite3', [database, "UPDATE threads SET title='" + '文'.repeat(100) + "'"]);
+  assert.deepEqual(await display(), [[id, '文'.repeat(59) + '…']]);
+  execFileSync('/usr/bin/sqlite3', [database, 'UPDATE threads SET title=NULL']);
+  assert.deepEqual(await display(), []);
   for (const viewer of [undefined, account('c'), { ...account('a'), accountId: 'workspace-b' }]) {
     assert.equal((await allowed([id], viewer)).size, 0);
   }
@@ -46,7 +72,10 @@ function fixture(t) {
   const gateway = createGateway({
     windows: false, sharedAvailable: async () => true, sharedGuard: async () => ({ ok: true }), identity,
     allowPinnedSend: true,
-    allowedPins: async (ids, viewer) => new Set(viewer.userId === 'a' ? ids : []),
+    allowedPins: async (ids, viewer, names) => {
+      if (state.dbName) names?.set(id, state.dbName);
+      return new Set(viewer.userId === 'a' ? ids : []);
+    },
     transport: {
       close() {},
       async request(method, params) {
@@ -69,7 +98,7 @@ function fixture(t) {
     }
   });
   t.after(() => gateway.close());
-  return { gateway, state };
+  return { gateway, state, thread };
 }
 
 const options = { currentOnly: true, verify: async () => {}, includeSharedPins: true };
@@ -170,6 +199,7 @@ function writableFixture(t, extra = {}) {
             (!params.includedThreadIds || params.includedThreadIds.includes(key))).map(row));
         }
         if (method === 'thread/read') return { thread: row(params.threadId) };
+        if (method === 'thread/turns/list' && state.turns) return page(state.turns(params.threadId));
         if (method === 'thread/turns/list') return page(state.reverted ? [] :
           [{ id: 'turn', status: state.turn, items: state.items ?? [] }]);
         if (method === 'thread/items/read') {
@@ -224,7 +254,7 @@ test('shared writes use verified direct input and recheck access after resuming'
   assert.equal(await gateway.shared.canWritePin(id), true);
   assert.equal(await gateway.shared.canWritePin(outsider), false);
   const list = await gateway.shared.withSharedPins({ threads: [] });
-  assert.equal(list.canReorderPins, true);
+  assert.equal(list.canReorderPins, undefined);
   assert.equal(list.threads.find(row => row.id === id).sharedPinWritable, true);
   assert.equal(list.threads.some(row => row.id === outsider), false);
   const detail = await gateway.history(id, null, options);
@@ -425,4 +455,30 @@ test('pin attachment uploads are reauthorized before dispatch and discarded on r
   await assert.rejects(send({ files }), { ...denied, notDispatched: true });
   assert.equal(discarded, 1);
   assert.equal(state.writes.length, 1);
+});
+
+test('shared pin display follows completed answers without rewriting desktop order', async t => {
+  const { gateway, state } = writableFixture(t);
+  const order = [...state.order];
+  const answer = completedAt => ({ id: 'done', status: 'completed', completedAt,
+    items: [{ id: 'reply', type: 'agentMessage', text: 'ok' }] });
+  state.turns = key => key === id ? [answer(200)] :
+    [{ id: 'new', status: 'inProgress', items: [] }, answer(100)];
+  const result = await gateway.shared.withSharedPins({ threads: [] });
+  assert.deepEqual(result.threads.map(row => row.id), [id, order[0]]);
+  assert.deepEqual(state.order, order);
+  assert.deepEqual(state.writes, []);
+});
+
+test('only authorized unnamed pins use database names', async t => {
+  const { gateway, state, thread } = fixture(t);
+  const list = async () => (await gateway.shared.withSharedPins({ threads: [] })).threads;
+  state.dbName = 'database name';
+  assert.equal((await list())[0].title, state.dbName);
+  assert.equal((await gateway.shared.notificationPins())[0].name, null);
+  thread.name = 'existing';
+  assert.equal((await list())[0].title, 'existing');
+  thread.name = null;
+  state.viewer = account('c');
+  assert.deepEqual(await list(), []);
 });

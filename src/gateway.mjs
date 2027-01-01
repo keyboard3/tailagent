@@ -766,56 +766,102 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     return { threads, nextCursor, readStates: response.readStates };
   }
 
-  async function authorizedPins(threads) {
+  async function authorizedPins(threads, forDisplay = false) {
     const candidates = threads.filter(thread => isPinEligible(thread) && thread.attachedToThreadId == null);
     if (!candidates.length) return [];
     const viewer = await identity(sharedTransport);
-    const ids = await allowedPins(candidates.map(thread => thread.id), viewer);
+    const missingName = thread => typeof thread.name !== 'string' || !thread.name.trim() || thread.name.trim() === '未命名会话';
+    const names = forDisplay && candidates.some(missingName) ? new Map() : undefined;
+    const ids = await allowedPins(candidates.map(thread => thread.id), viewer, names);
     if (!(ids instanceof Set)) throw failure(503, unavailable);
     if (!ids.size) return [];
     const current = await identity(sharedTransport);
     if (viewer.userId !== current.userId || viewer.accountId !== current.accountId ||
         viewer.sessionId !== current.sessionId) return [];
-    return candidates.filter(thread => ids.has(thread.id));
+    const authorized = candidates.filter(thread => ids.has(thread.id));
+    if (!names) return authorized;
+    // Keep derived titles separate from names used by notifications and write verification.
+    return authorized.map(thread => {
+      const pinDisplayTitle = names.get(thread.id);
+      return pinDisplayTitle && missingName(thread) ? { ...thread, pinDisplayTitle } : thread;
+    });
   }
 
   function pinSummary(thread) {
     const { id, title, updatedAt } = threadSummary(thread);
-    return { id, title, updatedAt, pinned: true, canPin: sharedPinWrites, ...pinCapabilities };
+    return { id, title: thread.pinDisplayTitle ?? title, updatedAt, pinned: true, canPin: sharedPinWrites, ...pinCapabilities };
+  }
+
+  // Sorting must not mark a reply read, publish media, or use the notification cutoff.
+  const maxPinTimes = 256;
+  const pinTimes = new Map();
+  async function pinTime(thread, revision) {
+    const version = JSON.stringify([thread.updatedAt, revision, thread.status?.type, sharedEvents.epoch]);
+    const cached = pinTimes.get(thread.id);
+    if (cached?.version === version && cached.until > Date.now()) return cached.result;
+    const entry = { version, until: Infinity };
+    const slot = lane++ % pageReads.length;
+    entry.result = pageReads[slot].then(async () => {
+      const seen = new Set();
+      let cursor = null;
+      do {
+        const page = await turnPage(thread.id, cursor, replyTurnLimit, replyHistoryTransport);
+        for (const turn of page.data) {
+          const reply = await replyFromTurn(turn, 0, true, async () => sharedPinSession, !sharedPinSession);
+          if (reply?.at) return reply.at;
+        }
+        cursor = page.nextCursor;
+        if (seen.has(cursor)) break;
+        seen.add(cursor);
+      } while (cursor !== null);
+      return 0;
+    }).catch(() => 0).finally(() => { entry.until = Date.now() + 15000; });
+    pageReads[slot] = entry.result;
+    pinTimes.set(thread.id, entry);
+    if (pinTimes.size > maxPinTimes) pinTimes.delete(pinTimes.keys().next().value);
+    return entry.result;
   }
 
   async function withSharedPins(page, receiptMissing) {
     try {
       const current = new Map(page.threads.map(row => [row.id, row]));
       const all = await pinnedThreads(false);
-      let allowed = await authorizedPins(all.threads);
+      let allowed = await authorizedPins(all.threads, true);
       const unread = new Map();
+      const times = new Map();
       if (receiptMissing && allowed.length) {
         const rows = allowed.map(t => notificationRow(t, all.readStates));
         const replies = await readPinPage(rows);
         for (const reply of replies) {
+          if (reply.at) times.set(reply.thread.id, reply.at);
           if (await receiptMissing(reply.thread.id, reply)) unread.set(reply.thread.id, reply);
         }
-        // Reads can outlive a grant. Drop revoked pins before merging summaries.
+      }
+      if (allowed.length > 1) {
+        await Promise.all(allowed.map(async thread => {
+          if (times.has(thread.id)) return;
+          times.set(thread.id, await pinTime(thread, all.readStates?.[thread.id]?.revision));
+        }));
+      }
+      if (allowed.length && (receiptMissing || allowed.length > 1)) {
+        // Reads can outlive a grant. Recheck before exposing a summary or its position.
         const live = new Set((await notificationPins()).map(row => row.id));
         allowed = allowed.filter(row => live.has(row.id));
+        for (const key of times.keys()) if (!live.has(key)) times.delete(key);
       }
       const extra = allowed.filter(thread => !current.has(thread.id));
       const ids = new Set(allowed.map(row => row.id));
-      const canReorderPins = sharedPinWrites && ids.size >= 2 &&
-        page.threads.every(row => !row.pinned || ids.has(row.id));
-      if (!extra.length && !canReorderPins && !unread.size) return page;
       const ordered = new Map();
       for (const thread of extra) current.set(thread.id, pinSummary(thread));
       for (const [id, { turnId, itemId }] of unread) {
         if (ids.has(id)) current.get(id).unreadReply = { turnId, itemId };
       }
-      for (const { id } of all.threads) {
+      for (const { id } of [...all.threads].sort((a, b) => (times.get(b.id) || 0) - (times.get(a.id) || 0))) {
         const row = current.get(id);
         if (row?.pinned) ordered.set(id, row);
       }
       for (const row of page.threads) ordered.set(row.id, row);
-      return { ...page, threads: [...ordered.values()], ...(canReorderPins && { canReorderPins }) };
+      return { ...page, threads: [...ordered.values()] };
     } catch {
       // An unavailable pin database or login session must not block current-account discovery.
       return page;
@@ -836,7 +882,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
   async function readablePin(id) {
     if (pinReads) {
       const { threads } = await pinnedThreads(false, id);
-      const [pin] = await authorizedPins(threads.filter(row => row.id === id));
+      const [pin] = await authorizedPins(threads.filter(row => row.id === id), true);
       return pin;
     }
   }
@@ -1865,9 +1911,9 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
         if (!allowedPins) return result;
 
         const all = await pinnedThreads(false);
-        const extra = await authorizedPins(all.threads.filter(thread => !current.has(thread.id) && !unique.has(thread.id)));
+        const extra = await authorizedPins(all.threads.filter(thread => !current.has(thread.id) && !unique.has(thread.id)), true);
         const readable = new Map(extra.map(thread => [thread.id, {
-          ...threadSummary(thread), canPin: false, sharedPin: true
+          ...threadSummary(thread), ...(thread.pinDisplayTitle && { title: thread.pinDisplayTitle }), canPin: false, sharedPin: true
         }]));
         const ordered = new Map();
         for (const { id } of all.threads) {
