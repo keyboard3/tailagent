@@ -27,8 +27,13 @@ const body = [
   '行内 `code`',
   '    echo hello'
 ].join('\n\n')
+const diagramSpacing = Array.from({length:45}, (_, index) => `图表之间的正文第 ${index + 1} 段。`).join('\n\n')
+const longBody = Array.from({length:8}, (_, index) =>
+  fence(`flowchart TD\nA[起点] --> B[长消息图表 ${index + 1}]`)
+).join('\n\n' + diagramSpacing + '\n\n') + '\n\n' + diagramSpacing
 const items = [
   { id:'1', kind:'user', text:userText, images:[{url,alt:'截图'}] },
+  { id:'long-diagrams', kind:'answer', text:longBody },
   { id:'2', kind:'answer', text:body },
   { id:'3', kind:'answer', text:'', images:[{url,alt:'生成的图片'}, {url:'https://outside.invalid/evil',alt:'拒绝'}] }
 ]
@@ -70,24 +75,40 @@ try {
   await notice.locator('strong').waitFor({state:'attached'})
   assert.match(await notice.innerText(),/自动化提醒/)
   assert.doesNotMatch(await notice.innerText(),/最终回复|heartbeat/)
-  await page.locator('.mermaid-preview svg').nth(1).waitFor({state:'attached'})
-  assert.equal(await page.locator('.mermaid-preview svg').count(),2)
+  const longDiagrams=page.locator('[data-answer-id="long-diagrams"] .mermaid-diagram')
+  assert.equal(await longDiagrams.count(),8)
+  const lastDiagram=longDiagrams.last()
+  const lastPreview=lastDiagram.locator('.mermaid-preview svg')
+  await longDiagrams.first().scrollIntoViewIfNeeded()
+  await longDiagrams.first().locator('.mermaid-preview svg').waitFor()
+  assert.equal(await lastPreview.count(),0)
+  await lastDiagram.scrollIntoViewIfNeeded()
+  await lastPreview.waitFor()
+  assert.match(await lastPreview.textContent(),/长消息图表 8/)
+  const answer=page.locator('[data-answer-id="2"]')
+  const diagrams=answer.locator('.mermaid-diagram')
+  for (let index=0; index<6; index++) {
+    const diagram=diagrams.nth(index)
+    await diagram.scrollIntoViewIfNeeded()
+    await diagram.locator(index<2?'.mermaid-preview svg':'.mermaid-error').waitFor()
+  }
+  assert.equal(await answer.locator('.mermaid-preview svg').count(),2)
   assert.equal(await page.locator('.mermaid-preview a,.mermaid-preview foreignObject,.mermaid-preview script,.markdown img,.markdown a[href^="javascript:"]').count(),0)
-  assert.match(await page.locator('.mermaid-preview').first().textContent(),/手机/)
-  const styled = page.locator('.mermaid-preview').first()
+  const styled = answer.locator('.mermaid-preview').first()
+  assert.match(await styled.textContent(),/手机/)
   assert.equal(await styled.locator('rect[fill="#fff3cd"][stroke="#d69e00"][stroke-width="2px"]').count(),1)
   assert.equal(await styled.locator('text[fill="#123456"]').textContent(),'桌面')
   assert.equal(await styled.locator('[opacity="0"],[font-size="90px"],[style]').count(),0)
-  assert.equal(await page.locator('.mermaid-source[open]').count(),4)
-  assert.equal(await page.locator('.mermaid-error').count(),4)
-  assert.equal(await page.locator('.mermaid-error').filter({hasText:'外部资源'}).count(),3)
+  assert.equal(await answer.locator('.mermaid-source[open]').count(),4)
+  assert.equal(await answer.locator('.mermaid-error').count(),4)
+  assert.equal(await answer.locator('.mermaid-error').filter({hasText:'外部资源'}).count(),3)
   assert.equal(await page.getByRole('link',{name:'官网'}).getAttribute('href'),'https://example.org/path?q=1&x=2')
   assert.equal(await page.getByRole('link',{name:'用户链接'}).count(),1)
   assert.equal(await page.locator('.markdown code').filter({hasText:'untouched'}).count(),1)
   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{
     writeText:async text=>{if(window.denyCopy)throw Error('denied');window.copied=text}
   }}))
-  assert.equal(await page.locator('.copy-code').count(),8)
+  assert.equal(await answer.locator('.copy-code').count(),8)
   const diff=page.locator('.diff-view').first()
   assert.equal(await diff.locator('.diff-file').count(),2)
   assert.equal(await diff.locator('bdi').first().textContent(),'旧文件 → 新文件')
@@ -108,10 +129,10 @@ try {
   await js.getByRole('button',{name:'复制代码'}).tap()
   assert.equal(await page.evaluate(()=>window.copied),'const untouched = true\nif (a < b && b > 0) {\n  run()\n}\n')
   await js.getByText('已复制').waitFor()
-  await page.locator('.mermaid-source[open] .copy-code').first().tap()
+  await answer.locator('.mermaid-source[open] .copy-code').first().tap()
   assert.equal(await page.evaluate(()=>window.copied),'flowchart TD\nA --> [\n')
   await page.evaluate(()=>{window.denyCopy=true})
-  await page.locator('.copy-code').last().tap()
+  await answer.locator('.copy-code').last().tap()
   assert.equal(await page.evaluate(()=>window.getSelection().getRangeAt(0).toString()),'echo hello\n')
   await page.locator('.markdown-local-toggle').click()
   await page.getByText('/Users/sample/src/App.vue#L12',{exact:true}).first().waitFor()
@@ -148,7 +169,7 @@ try {
   await page.getByRole('button',{name:'关闭图片'}).tap()
   for (const width of [320,390,740]) {
     await page.setViewportSize({width,height:760})
-    const chart=page.locator('.mermaid-preview').nth(1)
+    const chart=diagrams.nth(1).locator('.mermaid-preview')
     await chart.scrollIntoViewIfNeeded()
     assert.ok(await chart.evaluate(el=>{
       const svg=el.querySelector('svg'), rect=svg.getBoundingClientRect()

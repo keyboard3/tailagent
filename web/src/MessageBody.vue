@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, ref, shallowReactive, watch } from 'vue'
+import { computed, ref, shallowReactive } from 'vue'
 import SentPicture from './SentPicture.vue'
 import './pictureGrid.css'
 import type { Item } from './thread'
 import type { Suggestion } from './suggestion'
 import { parseMessage, renderMessage, type DiagramResult } from './markdown'
+import { useLazyDiagrams } from './useLazyDiagrams'
 import { renderDiagram } from './diagram-renderer'
 import DiagramPreview from './DiagramPreview.vue'
 import { shallowRef, watchPostEffect } from 'vue'
@@ -24,10 +25,8 @@ const props = defineProps<{
 const emit = defineEmits<{ agree: [text: string] }>()
 const all = computed(() => props.actions?.find(action => !action.anchor))
 const thumbnails = ref<HTMLUListElement>()
-const maxDiagrams = 6
 const parsed = computed(() => parseMessage(props.text, props.compact))
 const results = shallowReactive(new Map<string, DiagramResult>())
-const pending = new Map<string, symbol>()
 const html = computed(() => renderMessage(parsed.value.tokens, results, props.actions))
 const body = shallowRef<HTMLElement>()
 const viewer = shallowRef<InstanceType<typeof DiagramPreview>>()
@@ -43,33 +42,7 @@ watchPostEffect(() => {
   }))
 })
 
-watch(() => parsed.value.diagrams, diagrams => {
-  const current = new Set(diagrams.map(diagram => diagram.key))
-  for (const key of pending.keys()) {
-    if (!current.has(key)) pending.delete(key)
-  }
-  for (const key of results.keys()) {
-    if (!current.has(key)) results.delete(key)
-  }
-
-  diagrams.forEach(({ key, source }, index) => {
-    if (pending.has(key) || results.has(key)) return
-    if (index >= maxDiagrams) {
-      results.set(key, { error: '这条消息的 Mermaid 图已达到显示上限。' })
-      return
-    }
-    const task = Symbol()
-    pending.set(key, task)
-    const isCurrent = () => pending.get(key) === task
-    void renderDiagram(source, isCurrent).then(result => {
-      if (!isCurrent()) return
-      results.set(key, result)
-      pending.delete(key)
-    })
-  })
-}, { immediate: true })
-
-onScopeDispose(() => pending.clear())
+useLazyDiagrams(body, html, parsed, results, renderDiagram)
 
 function comparablePath(path: string) {
   return /^[a-z]:[\\/]/i.test(path) ? path.replaceAll('\\', '/') : path
