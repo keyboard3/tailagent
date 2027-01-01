@@ -202,7 +202,12 @@ export function sharedControls({ client, identity, available, models, events, gu
     if (loading.has(id) && approvalTurn) return loading.get(id);
     if (!fresh && events.settings.has(id)) return events.settings.get(id);
     if (!loading.has(id)) {
+      if (approvalTurn) events.trace?.('resume', id, approvalTurn.id);
       const promise = readSettings(id).finally(() => loading.delete(id));
+      if (approvalTurn && events.trace) promise.then(
+        () => events.trace('resumed', id, approvalTurn.id),
+        () => events.trace('resume-failed', id, approvalTurn.id)
+      );
       loading.set(id, promise);
     }
     return loading.get(id);

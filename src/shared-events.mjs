@@ -73,7 +73,7 @@ function describe({ method, params: p }, turn) {
   }
 }
 
-export function createSharedEvents() {
+export function createSharedEvents(trace) {
   const requests = new Map();
   const settings = new Map();
   const runningTools = new Map();
@@ -87,6 +87,9 @@ export function createSharedEvents() {
     }
   }
   function reset() {
+    if (trace) for (const { message } of requests.values()) {
+      trace('disconnected', message.params.threadId, message.params.turnId, message.method, message.id);
+    }
     live.dispose();
     live = createOwnerLive();
     usage.clear();
@@ -94,6 +97,20 @@ export function createSharedEvents() {
   }
   function receive(message, reply) {
     const { id, method, params: p } = message;
+    if (trace && id != null) {
+      const event = typeof p?.threadId !== 'string' ? 'missing-thread' : !methods.has(method) ? 'unsupported'
+        : !p.turnId ? 'missing-turn' : 'received';
+      trace(event, p?.threadId, p?.turnId, methods.has(method) ? method : 'unknown', id);
+      if (method === elicitation && p?.mode) {
+        const mode = ['form', 'openai/form', 'openaiForm', 'url', 'openai/userVerification'].includes(p.mode) ? p.mode : 'unknown';
+        const fields = Object.keys(p.requestedSchema?.properties ?? {}).length;
+        trace('mcp-' + mode + '-fields-' + fields, p.threadId, p.turnId, method, id);
+        const kind = p._meta?.codex_approval_kind;
+        trace(['mcp_tool_call', 'browser_auth', 'tool_suggestion'].includes(kind) ? kind : 'other-kind',
+          p.threadId, p.turnId, method, id);
+      }
+    }
+    if (method === 'serverRequest/resolved') trace?.('resolved', p?.threadId, undefined, method, p?.requestId);
     if (!p || typeof p.threadId !== 'string') return;
     if (usage.receive(method, p) && method !== 'thread/closed') live.refresh(p.threadId);
     // Tool data and approval requests stay on the existing snapshot path.
@@ -124,12 +141,21 @@ export function createSharedEvents() {
       const m = entry.message;
       if (m.params.threadId !== p.threadId) continue;
       if (method === 'thread/closed' || (method === 'turn/completed' && p.turn?.id === m.params.turnId) ||
-          (method === 'serverRequest/resolved' && p.requestId === m.id)) requests.delete(key);
-      if (id != null && m.id === id) return;
+          (method === 'serverRequest/resolved' && p.requestId === m.id)) {
+        trace?.('invalidated', threadId, m.params.turnId, method, m.id);
+        requests.delete(key);
+      }
+      if (id != null && m.id === id) {
+        trace?.('duplicate', threadId, p.turnId, method, id);
+        return;
+      }
     }
     if (id != null && p.turnId && methods.has(method) && requests.size < 128) {
       requests.set(randomUUID(), { message, reply });
+      trace?.('registered', threadId, p.turnId, method, id);
       live.refresh(threadId);
+    } else if (id != null && p.turnId && methods.has(method)) {
+      trace?.('capacity', threadId, p.turnId, method, id);
     }
     if (method === 'serverRequest/resolved' || method === 'thread/status/changed') live.refresh(threadId);
   }
@@ -223,5 +249,5 @@ export function createSharedEvents() {
       kind: message.method === 'item/tool/requestUserInput' ? 'answer' : 'approval'
     }));
   }
-  return { receive, reset, listen, list, liveToolSteps, answer, settings, usage, pendingSignals, hasApproval, get pending() { return requests.size; }, get epoch() { return epoch; } };
+  return { trace, receive, reset, listen, list, liveToolSteps, answer, settings, usage, pendingSignals, hasApproval, get pending() { return requests.size; }, get epoch() { return epoch; } };
 }

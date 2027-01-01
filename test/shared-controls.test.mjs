@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createSharedEvents } from '../src/shared-events.mjs';
+import { approvalTrace } from '../src/approval-trace.mjs';
 import { sharedControls, validateOptions } from '../src/shared-controls.mjs';
 
 const threadId = randomUUID();
@@ -85,6 +86,31 @@ test('MCP special flows never expose secrets or allow a generic approval', async
     state.receive({ method: 'serverRequest/resolved', params: { threadId, requestId: mcp.id } });
     assert.equal(state.pending, 0);
   }
+});
+
+test('approval diagnostics separate filtered, invalidated and unscoped events without payloads', () => {
+  const rows = [], target = { threadId, turnId: turn.id };
+  const trace = approvalTrace(target, Date.now() + 60000, row => rows.push(row));
+  const events = createSharedEvents(trace);
+  const unknown = { id: 'private-id', method: 'unknown/request', params };
+  events.receive({ ...unknown, params: { ...params, threadId: randomUUID() } });
+  events.receive({ ...unknown, params: {} });
+  trace('resume', threadId, turn.id);
+  events.receive({ ...unknown, params: {} });
+  events.receive(unknown);
+  assert.equal(events.pending, 0);
+  events.receive(approval);
+  events.receive({ method: 'serverRequest/resolved', params: { threadId, requestId: approval.id } });
+  assert.deepEqual(rows.map(r => r.event), ['resume', 'missing-thread', 'unsupported', 'received',
+    'registered', 'resolved', 'invalidated']);
+  assert.equal(rows[1].scope, 'unscoped');
+  assert.equal(rows[2].method, 'unknown');
+  assert.equal(rows[3].tag, rows[5].tag);
+  for (const secret of [threadId, turn.id, unknown.id, unknown.method, params.command, params.cwd])
+    assert.ok(!JSON.stringify(rows).includes(secret));
+  approvalTrace(target, Date.now() - 1, () => assert.fail())('resume', threadId, turn.id);
+  for (let i = 0; i < 300; i++) trace('resume', threadId, turn.id);
+  assert.equal(rows.length, 256);
 });
 
 test('missing approvals bypass cached settings once per turn and reconnect', async () => {

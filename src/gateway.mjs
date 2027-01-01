@@ -7,6 +7,7 @@ import { sharedSteps } from './shared-steps.mjs';
 import { desktopActivity } from './owner-activity.mjs';
 import { browserInventory } from './browser-tools.mjs';
 import { canReviewTurn, createSharedEvents } from './shared-events.mjs';
+import { openApprovalTrace } from './approval-trace.mjs';
 import { ownerAccount } from './owner-account.mjs';
 import { sharedControls, settingView } from './shared-controls.mjs';
 import { setThreadName, threadName } from './thread-name.mjs';
@@ -465,7 +466,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
   const historyTransport = suppliedTransport ?? createTransport(socket, { timeoutMs, historyOnly: true });
   const replyHistoryTransport = suppliedTransport ?? createTransport(socket, { timeoutMs, historyOnly: true });
   const taskHistoryTransport = suppliedTransport ?? createTransport(socket, { timeoutMs, historyOnly: true });
-  const sharedEvents = createSharedEvents();
+  const sharedEvents = createSharedEvents(sharedGuard ? openApprovalTrace() : undefined);
   const sharedTransport = sharedGuard && (suppliedTransport ?? createTransport(socket, {
     timeoutMs: timeoutMs ?? 15000, sharedOnly: true, sharedEvents
   }));
@@ -1691,6 +1692,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
         }
         if (waiting) {
           const keys = sharedEvents.list(id, latest).map(r => r.key);
+          if (approvalTurn && !keys.length) sharedEvents.trace?.('empty-snapshot', id, latest.id);
           if (keys.length) page.approvals = { turnId: latest.id, keys };
         }
       }
