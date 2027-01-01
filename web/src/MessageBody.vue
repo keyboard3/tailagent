@@ -21,6 +21,7 @@ const props = defineProps<{
   shared?: boolean
   generation?: string
   actions?: Suggestion[]
+  openFile?: (path: string) => void
 }>()
 const emit = defineEmits<{ agree: [text: string] }>()
 const all = computed(() => props.actions?.find(action => !action.anchor))
@@ -83,6 +84,10 @@ async function handleMarkdownClick(event: MouseEvent) {
           return
         }
       }
+    }
+    if (props.openFile && code?.textContent) {
+      props.openFile(code.textContent)
+      return
     }
     path.hidden = !path.hidden
     button.setAttribute('aria-expanded', String(!path.hidden))

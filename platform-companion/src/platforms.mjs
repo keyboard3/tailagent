@@ -1,3 +1,4 @@
+import {filePreview} from '../../src/file-preview.mjs'
 import {createUploadStore} from './uploads.mjs'
 import {requestPermission,clearPermissions,decidePermission} from '../../src/acp-permissions.mjs'
 import {peerText} from './attachment-text.mjs'
@@ -623,6 +624,42 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
       fail('平台未确认所选设置，请刷新核对。',503)
     return snapshot(s)
   }
+  const displayed=new WeakMap()
+  function rememberAnswers(p,result,older){
+    if(!p?.rows.has(result.id)||result.channel)return
+    const pages=displayed.get(p)??new Map()
+    displayed.set(p,pages)
+    const answers=result.messages.filter(m=>m.role==='answer'&&typeof m.text==='string').map(m=>m.text)
+    const previous=pages.get(result.id)
+    pages.delete(result.id)
+    const combined=older&&previous?[...answers,...previous.answers]:answers
+    let length=0
+    let start=combined.length
+    while(start>0&&length+combined[start-1].length<=1600000&&combined.length-start<800){
+      length+=combined[--start].length
+    }
+    pages.set(result.id,{sessionId:p.rows.get(result.id).sessionId,answers:combined.slice(start)})
+    if(pages.size>20)pages.delete(pages.keys().next().value)
+  }
+  async function previewFile({platform,threadId,path,confirmed},principal){
+    if(!names.includes(platform)||typeof threadId!=='string'||typeof path!=='string'||
+       (confirmed!==undefined&&typeof confirmed!=='boolean'))fail('文件预览请求格式错误。',400)
+    const slot=instances.get(platform)
+    const p=slot?.p
+    const row=p?.rows.get(threadId)
+    const page=p&&displayed.get(p)?.get(threadId)
+    const check=()=>{
+      if(closed||!row||row.channel||page?.sessionId!==row.sessionId||slot.retiring||p.dead||instances.get(platform)!==slot||slot.p!==p||
+         slot.scope!==key('platforms',home,principal)||p.rows.get(threadId)?.sessionId!==row.sessionId)
+        fail('请重新打开当前会话。',403)
+    }
+    check()
+    const result=await filePreview({path,confirmed,cwd:row.cwd,answers:page.answers}).catch(()=>{
+      fail('无法预览此文件，请核对助手回复中的链接。',400)
+    })
+    check()
+    return result
+  }
   async function request(path,data,principal,recheck,access={}){
     const result=await dispatch(path,data,principal,recheck,access)
     if(result?.epoch&&Array.isArray(result.rows))result.capabilities=capabilities(result,access)
@@ -632,6 +669,7 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
       if(path.startsWith('/platforms/antigravity/')||path==='/platforms/antigravity')result.capabilities.quota=true
     }
     if(result?.id&&Array.isArray(result.messages)){
+      rememberAnswers(instances.get(path.split('/')[2])?.p,result,data?.action==='older')
       if(data?.action!=='older'&&!result.channel)result.attachments=true
       // Project only the browser copy. Replayed text and history signatures
       // must retain their original values for the next revision check.
@@ -857,5 +895,5 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
     await Promise.all([...instances.values()].map(slot=>slot.p?.client.close()))
     instances.clear()
   }
-  return {request,busy,close}
+  return {request,previewFile,busy,close}
 }

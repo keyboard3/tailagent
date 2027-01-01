@@ -28,6 +28,7 @@ import {readLocalImage,readUploadedDiff} from './local-image.mjs'
 import {imageType} from './images.mjs'
 import {ownerItems,prepareInput,validateOwnerFiles} from './owner-attachments.mjs'
 import {settingView,validateOptions} from './shared-controls.mjs'
+import {codexPreview} from './file-preview.mjs'
 
 export const uuid=/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
 export function problem(message,status=409){return Object.assign(new Error(message),{publicMessage:message,statusCode:status})}
@@ -342,6 +343,19 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       await ownerView(id,turn,true,refs)
     }
     return refs
+  }
+  async function filePreview(data){
+    const id=data.threadId
+    await authorize()
+    await rowFor(id)
+    const thread=await meta(id)
+    const view=loaded.has(id)&&!desktop.has(id)?permissions.get(id):undefined
+    const result=await codexPreview(data,thread,cursor=>historyPage(id,cursor),view?.access).catch(()=>{
+      throw problem('无法预览此文件，请核对助手回复中的链接。',400)
+    })
+    await authorize()
+    requireOk(!view||view===permissions.get(id)&&loaded.has(id)&&!desktop.has(id),'会话权限已变化。')
+    return result
   }
   async function image(id,key,cancelled=()=>false){
     if(cancelled())throw problem('图片请求已取消。',409)
@@ -873,7 +887,7 @@ export function createOwnerSession({client,account,host,desktopGateway,desktopIn
       const value=await readFile(pendingFile(id),'utf8').catch(()=>null)
       if(value===key)await unlink(pendingFile(id)).catch(()=>{})
     }})
-  return {currentAccountOnly,fullAccess,create,creation,projects,verification,verificationResult,manageProject,list,detail,transcript,image,markRead,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active,
+  return {currentAccountOnly,fullAccess,create,creation,projects,verification,verificationResult,manageProject,list,detail,transcript,image,filePreview,markRead,models,accountInfo,listen,action,event,onRequest,canRelease,dispose,loaded,active,
     restoreDesktop:desktop.restore,desktopIds:desktop.ids,browserTools:createBrowserTools(client,loaded,authorize),pushRequests,
     get activityRevision(){return active.revision}}
 }

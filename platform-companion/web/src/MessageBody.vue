@@ -10,7 +10,7 @@ import { useCodeCopy } from '../../../web/src/useCodeCopy'
 import DiffView from '../../../web/src/DiffView.vue'
 
 defineOptions({ inheritAttrs: false })
-const props = defineProps<{ text: string; compact?: boolean; actions?: Suggestion[] }>()
+const props = defineProps<{ text: string; compact?: boolean; actions?: Suggestion[]; openFile?: (path: string) => void }>()
 const emit = defineEmits<{ agree: [text: string] }>()
 const all = computed(() => props.actions?.find(action => !action.anchor))
 const parsed = computed(() => parseMessage(props.text, props.compact))
@@ -57,12 +57,16 @@ async function handleMarkdownClick(event: MouseEvent) {
   const button = event.target.closest<HTMLButtonElement>('.markdown-local-toggle, .markdown-local-copy')
   const path = button?.closest('.markdown-local-link')?.querySelector<HTMLElement>('.markdown-local-path')
   if (!button || !path) return
+  const code = path.querySelector('code')
   if (button.classList.contains('markdown-local-toggle')) {
+    if (props.openFile && code?.textContent) {
+      props.openFile(code.textContent)
+      return
+    }
     path.hidden = !path.hidden
     button.setAttribute('aria-expanded', String(!path.hidden))
     return
   }
-  const code = path.querySelector('code')
   if (!code?.textContent) return
   try {
     await navigator.clipboard.writeText(code.textContent)

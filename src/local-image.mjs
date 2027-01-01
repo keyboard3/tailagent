@@ -232,6 +232,12 @@ export async function readLocalImage({ path, threadId, projectRoot, uploadClient
   }
 }
 
+export async function readPreviewFile(file) {
+  if (process.platform === 'win32') return (await readWindowsFile(file, '', true)).bytes;
+  if (process.platform !== 'darwin') throw new Error();
+  return readMacImage(file, true);
+}
+
 async function readMacImage(file, assistant, clipboard = false) {
   const statPath = assistant || clipboard ? previewStat : path => lstat(path, statOptions);
   const directories = await snapshotDirectories(file, statPath);

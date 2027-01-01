@@ -51,6 +51,8 @@ import PictureGallery from './PictureGallery.vue'
 import SentPicture from './SentPicture.vue'
 import SentDiff from './SentDiff.vue'
 import MessageBody from './MessageBody.vue'
+import FilePreview from './FilePreview.vue'
+import { useFilePreview } from './useFilePreview'
 import FloatingLinkPreview from './FloatingLinkPreview.vue'
 import AnswerActions from './AnswerActions.vue'
 import CopyAnswer from './CopyAnswer.vue'
@@ -317,6 +319,10 @@ watch(selectedId, () => {
 const selected = computed(() => threads.value.find(thread => thread.id === selectedId.value)
   ?? (linkedThread.value?.id === selectedId.value ? linkedThread.value : undefined))
 const foreignPin = computed(() => shared && !!(checkingPin.value || selected.value?.sharedPin || detail.value?.sharedPin))
+const { filePreview, previewKey, openFile, requestPreview } = useFilePreview(() => {
+  if (!direct || remoteShared || foreignPin.value || !detail.value || !props.generation) return
+  return { threadId: selectedId.value, generation: props.generation, base: props.base ?? '/api/owner' }
+})
 // Older peers expose history or text-only pins. Require matching live authorization
 // before enabling the normal conversation controls and stream.
 const limitedPin = computed(() => foreignPin.value &&
@@ -1992,6 +1998,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <FilePreview v-if="previewKey" :key="previewKey" ref="filePreview" :request="requestPreview" />
   <div class="phone-workspace" :style="[viewportStyle, { '--diff-width': diffWidth + 'px' }]"
     :class="{ 'phone-mobile-thread': mobileThread, 'phone-reading': immersive, 'phone-submitting': desktopSending || pending?.accepted }"
     @pointerdown.capture="chrome.onPointerDown" @focusin="chrome.onFocus" @focusout="chrome.onBlur"
@@ -2210,6 +2217,7 @@ onBeforeUnmount(() => {
                 </details>
                 <MessageBody v-else-if="item.text" :class="{ 'phone-user-bubble': item.kind === 'user' }"
                   :text="item.text" :compact="item.kind === 'user'"
+                  :open-file="item.kind === 'answer' && !item.automation ? openFile : undefined"
                   :actions="settingsAllowed && turn.id === detail?.turns.at(-1)?.id && suggestion?.itemId === item.id ? suggestion.actions : undefined"
                   @agree="agree(turn.id, item.id, $event)"
                   :pictures="direct && !foreignPin && item.kind !== 'user' ? item.assistantPreviews : undefined"

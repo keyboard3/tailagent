@@ -382,7 +382,8 @@ export function createOwnerMode({sharedWorkspace=false,host=createOwnerHost(),ga
       }
       return status(ctx)
     }
-    if(path==='/platforms'||path.startsWith('/platforms/')){
+    const platformPreview=path==='/file-preview'&&data?.platform!==undefined&&data.platform!=='codex'
+    if(platformPreview||path==='/platforms'||path.startsWith('/platforms/')){
       check(!closing&&!transitioning&&!job&&['desktop','phone'].includes(mode),'请等待设备交接完成。')
       check(ctx.local||ctx.principal?.key,'仅限本机或已验证的 Tailscale 账号。',403)
       check(mode==='desktop'||workspace(ctx)||delegated(ctx),'请使用已接管的设备。',403)
@@ -407,6 +408,13 @@ export function createOwnerMode({sharedWorkspace=false,host=createOwnerHost(),ga
           check(!proxy&&ctx.generation===generation&&!closing&&!transitioning&&!job&&
             (mode==='desktop'||workspace(ctx))&&(!ctx.local||identity===await ctx.platformKey?.(true)),
             '项目访问权限已变化，请重新选择。',403)
+        }
+        if(platformPreview){
+          check(!proxy,'请使用直连设备。',403)
+          await authorize()
+          const result=await platforms.filePreview(data,identity||'local',ctx.local===true)
+          await authorize()
+          return result
         }
         const download=data?.action==='download'
         if(download)check(!proxy&&ctx.download&&/^\/platforms\/dshphone\/[\w-]{43}$/.test(path),'请从主机直连入口下载。',403)
@@ -440,6 +448,14 @@ export function createOwnerMode({sharedWorkspace=false,host=createOwnerHost(),ga
     }
     activeCalls++
     try{
+      if(path==='/file-preview'&&data!==undefined){
+        check(workspace(ctx),'请使用直连主控设备。',403)
+        await recheckSession()
+        const result=await session.filePreview(data)
+        await recheckSession()
+        check(workspace(ctx),'设备授权已变化。',403)
+        return result
+      }
       const readId=data!==undefined&&readReceipt.exec(path)?.[1]
       if(readId){
         check(workspace(ctx)||delegated(ctx),'此设备没有确认已读的权限。',403)

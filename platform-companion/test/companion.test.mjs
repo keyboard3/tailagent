@@ -2,7 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {once} from 'node:events'
 import {request} from 'node:http'
-import {mkdtemp,rm,mkdir} from 'node:fs/promises'
+import {mkdtemp,rm,mkdir,writeFile,realpath} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {chromium} from 'playwright'
@@ -30,8 +30,32 @@ async function setup(t){
   r.on('error',reject)
   r.end(body)
  })
- return {call,events,state,pending}
+ return {call,events,state,pending,root}
 }
+test('preview requires owner, a displayed assistant link and explicit confirmation',async t=>{
+ const {call,pending,root}=await setup(t)
+ const api=async(path,data)=>JSON.parse((await call('/api/platforms/deepseek'+path,JSON.stringify(data))).body)
+ const {rows,epoch}=await api('',{action:'connect'})
+ const threadId=rows[0].id
+ const {revision}=await api('/'+threadId,{action:'open',epoch})
+ const path=join(await realpath(root),'note.md')
+ await writeFile(path,'# Note')
+ const text='[note]('+path+')'
+ await api('/'+threadId,{action:'send',text,revision,epoch})
+ const preview=(confirmed,headers)=>call('/api/file-preview',JSON.stringify({platform:'deepseek',threadId,path,confirmed}),headers)
+ assert.equal((await preview(true)).status,400)
+ const agent=pending.get('deepseek')
+ agent.emit('agent_message_chunk',text)
+ agent.resolve({stopReason:'end_turn'})
+ await call('/api/platforms/deepseek/'+threadId)
+ assert.equal((await preview(true,{'Tailscale-User-Login':'other@example.test'})).status,403)
+ const prompt=await preview(false)
+ assert.equal(prompt.status,409)
+ assert.equal(JSON.parse(prompt.body).confirm,true)
+ const result=await preview(true)
+ assert.equal(result.status,200)
+ assert.equal(Buffer.from(JSON.parse(result.body).data,'base64').toString(),'# Note')
+})
 test('companion accepts an explicit decision for an active ACP permission',async t=>{
  const {call,pending}=await setup(t)
  const api=async(path,data)=>{

@@ -31,6 +31,8 @@ import { activate, takeVisitTarget, visit } from './recent'
 import { beforeWebUpdate, type WorkspaceResume } from './updates'
 import { type External, names, localGet, localSet } from './platform'
 import MessageBody from './MessageBody.vue'
+import FilePreview from './FilePreview.vue'
+import { useFilePreview } from './useFilePreview'
 import FloatingLinkPreview from './FloatingLinkPreview.vue'
 import { parseMessage } from './markdown'
 import { platformSuggestion } from './platformSuggestion'
@@ -71,6 +73,11 @@ function requestQuota(){
 }
 const panel = ref<'projects'|'account'>()
 const current = ref<Detail>()
+const epoch = ref('')
+const { filePreview, previewKey, openFile, requestPreview } = useFilePreview(() => {
+  if (current.value?.channel || !['hermes','deepseek','antigravity'].includes(props.name) || props.remote || !props.generation || !epoch.value) return
+  return { threadId: current.value?.id, platform: props.name, generation: props.generation, epoch: epoch.value, base: '/api/owner' }
+})
 const source = computed(()=>{
   const name=names[props.name]
   if(agyDesktop&&current.value)return name+(current.value.live===true?' · 实时':' · 索引')
@@ -179,7 +186,6 @@ async function read(path:string,body?:Record<string,unknown>){
 const stopped = ref(false)
 const syncing = ref('')
 const pendingStop = ref('')
-const epoch = ref('')
 const desktopModels = computed(()=>agyDesktop&&writable.value&&capabilities.value?.models===true)
 const desktopModelOptions = ref<PlatformModelOption[]>([])
 const loadingDesktopModels = ref(false)
@@ -852,6 +858,7 @@ onBeforeUnmount(()=>{
 </script>
 
 <template>
+  <FilePreview v-if="previewKey" :key="previewKey" ref="filePreview" :request="requestPreview" />
   <ConnectionView v-if="!epoch && !current && !stopped && (connecting || error)"
     :title="(connecting ? '正在连接 ' : '无法连接 ') + names[name]" :failed="!connecting"
     :message="connecting ? '' : error" @retry="connect()">
@@ -952,6 +959,7 @@ onBeforeUnmount(()=>{
                 <MessageBody :text="body" />
               </HermesReport>
               <MessageBody v-else :text="artifactText(m)" :compact="m.role==='user' && name!=='hermes'" :class="{'phone-user-bubble':m.role==='user'}"
+                :open-file="m.role==='answer' ? openFile : undefined"
                 :actions="suggestion?.message===m?suggestion.actions:undefined" @agree="agree(m,$event)" />
               <PlatformSentDiff v-for="(file,i) in sentDiffs.lookup(current.id,m.index,m.text)" :key="i" :file="file" />
               <PictureGallery v-if="sentDiffs.images(current.id,m.index,m.text)?.length">

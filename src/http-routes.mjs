@@ -197,6 +197,7 @@ export function createRoutes({gateway,owner,workspace,startup,maintenance,record
           }
           if(ctx.stage)
             res.setHeader('Server-Timing',['prepare;dur='+(checked-started).toFixed(1),'dispatch;dur='+(performance.now()-checked).toFixed(1),...stages].join(', '))
+          if(route==='/file-preview'&&result?.confirm)return json(res,409,result)
           return json(res,200,result)
         }catch(error){
           if(res.headersSent||res.destroyed)return res.end()
@@ -343,6 +344,7 @@ export function createRoutes({gateway,owner,workspace,startup,maintenance,record
             res.writeHead(200,{'Content-Type':result.mime,'Content-Length':result.bytes.length});
             return res.end(result.bytes);
           }
+          if(route==='/file-preview'&&result?.confirm)return json(res,409,result);
           return json(res,200,result);
         }
         if (workspace) return fail(410,'请刷新页面并使用共享工作区。');

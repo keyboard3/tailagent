@@ -41,10 +41,11 @@ export function createCompanion({host,identify=createServeIdentity(host),platfor
       const multipart=write&&contentType==='multipart/form-data'
       if(write&&(h.origin!==origin||(!multipart&&contentType!=='application/json')))return deny()
       const match=route.exec(path)||(!write&&activity.exec(path))
+      const preview=write&&path==='/api/file-preview'
       const reader=method==='GET'&&path.split('?',1)[0]==='/api/reader'
       const asset=!write&&isWebAsset(path)&&path!=='/sw.js'
-      if(!match&&!reader&&!asset)return json(404,{message:'没有这个入口。'})
-      if((match||reader)&&h['x-mobile-request']!=='1')return deny()
+      if(!match&&!reader&&!asset&&!preview)return json(404,{message:'没有这个入口。'})
+      if((match||reader||preview)&&h['x-mobile-request']!=='1')return deny()
       const who=await identify(req,write)
       if(!who?.key)return deny()
       if(reader)return await serveReader(req,res,new URL(path,origin).searchParams.get('url'))
@@ -57,7 +58,7 @@ export function createCompanion({host,identify=createServeIdentity(host),platfor
       }
       let data
       if(write){
-        if(!match[1]||match[3]||(multipart&&!match[2]))return deny()
+        if(preview?multipart:(!match[1]||match[3]||(multipart&&!match[2])))return deny()
         if(multipart){
           if(uploading>=2)return json(503,{message:'附件上传繁忙，请稍后再试。'})
           uploading++
@@ -82,11 +83,17 @@ export function createCompanion({host,identify=createServeIdentity(host),platfor
           try{data=JSON.parse(bytes.toString('utf8'))}catch{return json(400,{message:'请求格式错误。'})}
           if(Object.hasOwn(data??{},'files'))return deny()
         }
-        if(!data||typeof data!=='object'||Array.isArray(data)||!(match[2]?sessionActions:actions).has(data.action))return deny()
+        if(!data||typeof data!=='object'||Array.isArray(data))return deny()
+        if(!preview&&!(match[2]?sessionActions:actions).has(data.action))return deny()
       }
       const recheck=async()=>{
         if((await identify(req,true))?.key!==who.key)
           throw Object.assign(new Error(),{statusCode:403,publicMessage:'设备身份已变化，请重新核对。'})
+      }
+      if(preview){
+        const result=await platforms.previewFile(data,who.key)
+        await recheck()
+        return json(result.confirm?409:200,result)
       }
       json(200,await platforms.request(path.slice(4),data,who.key,data?.files?recheck:undefined,{authorize:recheck}))
     }catch(e){

@@ -24,6 +24,8 @@ import QuickSwitch from './QuickSwitch.vue'
 import { activate } from './recent'
 import { type External, names, localGet, localSet } from './platform'
 import MessageBody from './MessageBody.vue'
+import FilePreview from '../../../web/src/FilePreview.vue'
+import { useFilePreview } from '../../../web/src/useFilePreview'
 import FloatingLinkPreview from '../../../web/src/FloatingLinkPreview.vue'
 import { parseMessage } from './markdown'
 import { platformSuggestion } from '../../../web/src/platformSuggestion'
@@ -59,6 +61,11 @@ const panel = ref<'projects'|'account'>()
 const source = computed(()=>names[props.name]+' · '+(capabilities.value?.transport==='gateway' ||
   (!capabilities.value?.transport&&desktop.value) ? '桌面网关' : 'ACP'))
 const current = ref<Detail>()
+const epoch = ref('')
+const { filePreview, previewKey, openFile, requestPreview } = useFilePreview(() => {
+  if (current.value?.channel || !epoch.value) return
+  return { threadId: current.value?.id, platform: props.name, epoch: epoch.value, base: '/api' }
+})
 const model = computed(()=>[current.value?.info?.model,current.value?.info?.provider]
   .filter(value=>typeof value==='string'&&value.trim()).join(' · '))
 const runningCount = computed(()=>list.value.filter(r=>r.running).length)
@@ -157,7 +164,6 @@ async function read(path:string,body?:Record<string,unknown>){
 const stopped = ref(false)
 const syncing = ref('')
 const pendingStop = ref('')
-const epoch = ref('')
 const settings=usePlatformSettings<Detail>(current,epoch,(id,body)=>props.api(base+'/'+id,body),accept,()=>gone)
 const {pending:pendingSettings,caption:settingsCaption}=settings
 const sentDiffs = useSentDiffs(epoch)
@@ -749,6 +755,7 @@ onBeforeUnmount(()=>{
 </script>
 
 <template>
+  <FilePreview v-if="previewKey" :key="previewKey" ref="filePreview" :request="requestPreview" />
   <ConnectionView v-if="!epoch && !current && !stopped && (connecting || error)"
     :title="(connecting ? '正在连接 ' : '无法连接 ') + names[name]" :failed="!connecting"
     :message="connecting ? '' : error" @retry="connect()">
@@ -840,6 +847,7 @@ onBeforeUnmount(()=>{
                 <MessageBody :text="body" />
               </HermesReport>
               <MessageBody v-else :text="m.text" :compact="m.role==='user' && name!=='hermes'" :class="{'phone-user-bubble':m.role==='user'}"
+                :open-file="m.role==='answer' ? openFile : undefined"
                 :actions="suggestion?.message===m?suggestion.actions:undefined" @agree="agree(m,$event)" />
               <PlatformSentDiff v-for="(file,i) in sentDiffs.lookup(current.id,m.index,m.text)" :key="i" :file="file" />
               <PictureGallery v-if="sentDiffs.images(current.id,m.index,m.text)?.length">

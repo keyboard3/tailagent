@@ -35,6 +35,26 @@ async function fixture(t, platform) {
   return { gateway, shared, account, id, turnId, itemId, call, request, records, generation };
 }
 
+test('file preview only accepts direct requests from the current shared workspace', async t => {
+  const { request, shared, id, generation, account } = await fixture(t, 'darwin');
+  const body = { threadId: id, path: 'notes.md' };
+  const ctx = { generation, method: 'POST' };
+  let calls = 0;
+  shared.filePreview = async () => {
+    calls++;
+    return { confirm: true, path: '/notes.md' };
+  };
+  await assert.rejects(request('/file-preview', body, ctx), { statusCode: 403 });
+  assert.equal(calls, 0);
+  const direct = { ...ctx, direct: true };
+  assert.deepEqual(await request('/file-preview', body, direct), { confirm: true, path: '/notes.md' });
+  shared.filePreview = async () => {
+    account.accountId = 'changed';
+    return { data: 'private' };
+  };
+  await assert.rejects(request('/file-preview', body, direct), { statusCode: 409 });
+});
+
 test('Mac shared pins are added only to the first page after account-only unread discovery', async t => {
   const { call, shared, id, account } = await fixture(t, 'darwin');
   const pin = { id: randomUUID(), sharedPin: true, pinned: true };
@@ -377,6 +397,59 @@ test('shared reads check account and connection on both sides of a snapshot', as
   account.userId = 'user';
   shared.epoch = randomUUID();
   await assert.rejects(call('/threads'), { statusCode: 409 });
+});
+
+test('file preview uses cached resume permissions and rejects a concurrent downgrade without resuming', {
+  skip: process.platform !== 'darwin'
+}, async t => {
+  const { records, id, turnId, account } = await fixture(t);
+  const cwd = await realpath(records);
+  const path = join(cwd, 'notes.md');
+  await writeFile(path, 'hello');
+  const thread = { id, cwd, ephemeral: false, source: 'vscode', status: { type: 'idle' }, canAcceptDirectInput: true };
+  const settings = { sandboxPolicy: { type: 'workspaceWrite' }, approvalPolicy: 'on-request' };
+  const page = data => ({ data, nextCursor: null });
+  let resumes = 0;
+  let onRead;
+  const gateway = createGateway({
+    transport: {
+      async request(method, params) {
+        switch (method) {
+          case 'thread/list': return page([thread]);
+          case 'thread/turns/list': {
+            if (params.itemsView === 'full') await onRead?.();
+            return page([{ id: turnId, status: 'completed', items: [{ type: 'agentMessage', text: '[notes](notes.md)' }] }]);
+          }
+          case 'thread/read': return { thread };
+          case 'thread/queue/list': return page([]);
+          case 'thread/resume': resumes++; return { thread, ...settings };
+          case 'model/list': return page([]);
+          default: assert.fail(method);
+        }
+      },
+      close() {}
+    },
+    sharedAvailable: async () => true,
+    sharedGuard: async () => ({ ok: true }),
+    identity: async () => account
+  });
+  t.after(() => gateway.close());
+  const preview = () => gateway.shared.filePreview({ threadId: id, path });
+  const refresh = () => gateway.shared.action(id, { action: 'settings', turnId });
+  assert.deepEqual(await preview(), { confirm: true, path });
+  assert.equal(resumes, 0);
+  for (const type of ['workspaceWrite', 'dangerFullAccess']) {
+    settings.sandboxPolicy = { type };
+    await refresh();
+    assert.equal((await preview()).data, Buffer.from('hello').toString('base64'));
+  }
+  assert.equal(resumes, 2);
+  onRead = async () => {
+    settings.sandboxPolicy = { type: 'readOnly' };
+    await refresh();
+  };
+  await assert.rejects(preview(), { statusCode: 409 });
+  assert.equal(resumes, 3);
 });
 
 test('shared settings reuse the scoped catalog, read turn metadata and return confirmed settings', async t => {

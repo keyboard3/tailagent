@@ -8,6 +8,26 @@ import {createPlatforms as createRelayPlatforms} from '../src/platforms.mjs'
 import {createPlatforms as createCompanionPlatforms} from '../platform-companion/src/platforms.mjs'
 import {createCompanion} from '../platform-companion/src/server.mjs'
 
+test('Hermes desktop preview binds displayed history to the owner and session',async t=>{
+  const workspace=await mkdtemp(join(tmpdir(),'hermes-preview-'))
+  const api=createRelayPlatforms({workspace,discover:async()=>({hermes:{desktop:{}}}),
+    makeClient:()=>({start:async()=>({protocolVersion:1}),close:async()=>{},
+      async request(method){
+        if(method==='catalog')return {rows:[{sessionId:'native',title:'Demo'}]}
+        const file=method==='older'?'old':'new'
+        return {sessionId:'native',revision:1,messages:[{role:'answer',text:'[file](/'+file+'.md)'}]}
+      }})})
+  t.after(async()=>{await api.close();await rm(workspace,{recursive:true,force:true})})
+  const base='/platforms/hermes'
+  const {epoch,rows:[{id}]}=await api.request(base,{action:'connect'},'owner')
+  const preview=(path,owner='owner')=>api.filePreview({platform:'hermes',threadId:id,path},owner)
+  await api.request(base+'/'+id,{action:'open',epoch},'owner')
+  await assert.rejects(preview('/old.md'))
+  await api.request(base+'/'+id,{action:'older',cursor:'page',epoch},'owner')
+  for(const path of ['/new.md','/old.md'])assert.deepEqual(await preview(path),{confirm:true,path})
+  await assert.rejects(preview('/old.md','other'))
+})
+
 test('companion routes authenticated platform overview GETs without an HTTP body',async()=>{
   const host='desktop.example.ts.net:10444'
   const calls=[]

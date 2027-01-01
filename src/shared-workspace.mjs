@@ -504,6 +504,13 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       await validate();
       return shared.listen(id, ctx.stream, validate, { verifyBatches: foreign });
     }
+    if (pathname === '/file-preview' && ctx.method === 'POST') {
+      requireState(ctx.direct === true && uuid.test(body?.threadId) &&
+        (!body.platform || body.platform === 'codex'), '请直连当前主机查看文件。', 403);
+      const result = await shared.filePreview(body);
+      await verifySession();
+      return result;
+    }
     if (pathname === '/projects/remove' && ctx.method === 'POST') {
       requireState(ctx.direct === true, '请直连当前主机移除项目。', 403);
       const result = await removeProject(body, session, verify);

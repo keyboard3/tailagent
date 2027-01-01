@@ -13,6 +13,7 @@ import { setThreadName, threadName } from './thread-name.mjs';
 import { moveAndConfirmPin, pinnedSection } from './owner-pins.mjs';
 import { createHash } from 'node:crypto';
 import { changePreview } from './change-preview.mjs'
+import { codexPreview } from './file-preview.mjs'
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { withFiles, showAttachments, peerText } from './attachment-text.mjs';
@@ -1792,6 +1793,30 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
           threadId: id, detail: 'toolsAndAuthOnly', limit: 16
         });
         return browserInventory(page);
+      },
+      async filePreview(data) {
+        const id = threadId(data.threadId);
+        const snapshot = async () => {
+          const { thread } = await readScope(id, false, true);
+          const info = await readThread(id);
+          if (!info || thread.cwd !== info.cwd || info.canAcceptDirectInput === false ||
+              info.attachedToThreadId != null || sending.has(id)) throw failure(404, unavailable);
+          // Only use settings already verified by normal session activity.
+          // A preview must not resume a thread to discover its permissions.
+          const settings = sharedEvents.settings.get(id);
+          const status = info.status?.type;
+          const access = ['idle', 'active'].includes(status) ? settings?.access : undefined;
+          return { info, access, status, version: settings?.version, epoch: sharedEvents.epoch };
+        };
+        const { info, access, status, version, epoch } = await snapshot();
+        const result = await codexPreview(data, info, cursor => turnPage(id, cursor), access).catch(() => {
+          throw failure(400, '无法预览此文件，请核对助手回复中的链接。');
+        });
+        const current = await snapshot();
+        if (current.epoch !== epoch || current.version !== version || current.status !== status ||
+            current.info.cwd !== info.cwd || current.info.canAcceptDirectInput !== info.canAcceptDirectInput)
+          throw failure(409, '会话或权限已变化，请重新打开文件。');
+        return result;
       },
       async resolveThread(id) {
         const current = await currentScope(threadId(id), true);

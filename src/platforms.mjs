@@ -1,3 +1,4 @@
+import {filePreview as previewLinkedFile} from './file-preview.mjs'
 import {createUploadStore} from './uploads.mjs'
 import {requestPermission,clearPermissions,decidePermission} from './acp-permissions.mjs'
 import {artifacts,resolveArtifact} from './dsh-artifacts.mjs'
@@ -129,6 +130,7 @@ function update(s,u){
 
 export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=createOwnerClient,makeHistory=createDeepSeekHistory,workspace=root,home=homedir(),projectRoots,uploadStore=createUploadStore()}={}){
   const instances=new Map(),paused=new Set()
+  const desktopAnswers=new WeakMap()
   // A dropped bridge may have sent the text. Reconnecting cannot authorize a replay.
   const uncertain=new Map()
   let closed=false,config,discovery,expires=0
@@ -723,6 +725,21 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
       if(agy)Object.assign(result.capabilities,{quota:true,models:true})
     }
     if(result?.id&&Array.isArray(result.messages)){
+      // The gateway returns transcript pages separately from its control session.
+      const connection=instances.get('hermes')?.p
+      const row=connection?.rows.get(result.id)
+      if(path.startsWith('/platforms/hermes/')&&connection?.desktop&&row&&!row.channel){
+        const pages=desktopAnswers.get(connection)??new Map()
+        desktopAnswers.set(connection,pages)
+        const prior=pages.get(result.id)
+        const answers=result.messages.filter(m=>m.role==='answer'&&typeof m.text==='string').map(m=>m.text)
+        if(data?.action==='older'&&prior?.sessionId===row.sessionId)answers.push(...prior.answers)
+        let length=0
+        const retained=answers.slice(0,800).filter(text=>(length+=text.length)<=1600000)
+        pages.delete(result.id)
+        pages.set(result.id,{sessionId:row.sessionId,answers:retained})
+        if(pages.size>20)pages.delete(pages.keys().next().value)
+      }
       if(!agy&&!path.startsWith('/platforms/dshphone')&&data?.action!=='older'&&!result.channel)result.attachments=true
       // Project only the browser copy. Replayed text and history signatures
       // must retain their original values for the next revision check.
@@ -963,6 +980,37 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
       if(!slot.p||slot.p.dead)instances.delete(name)
     }
   }
+  async function filePreview({platform,threadId,path,confirmed},principal,local){
+    if(!['hermes','deepseek','antigravity'].includes(platform)||typeof threadId!=='string')
+      fail('当前平台不支持主机文件预览。',400)
+    const slot=instances.get(platform)
+    const p=slot?.p
+    const row=p?.rows.get(threadId)
+    const check=()=>{
+      if(closed||!row||slot.retiring||p.dead||instances.get(platform)!==slot||slot.p!==p||
+         !(local&&slot.local)&&slot.scope!==key('platforms',home,principal)||
+         p.rows.get(threadId)?.sessionId!==row.sessionId)
+        fail('请重新打开当前会话。',403)
+    }
+    check()
+    let answers
+    if(p.desktop){
+      const page=desktopAnswers.get(p)?.get(threadId)
+      if(row.channel||!page||page.sessionId!==row.sessionId||!p.sessions.has(threadId))
+        fail('请重新打开当前会话。',403)
+      answers=page.answers
+    }else{
+      const session=p.sessions.get(row.sessionId)
+      const source=session??await p.history?.read(row)
+      if(!source||session?.replaying||session&&session.id!==threadId)fail('请重新打开当前会话。')
+      answers=source.messages.filter(m=>m.role==='answer').map(m=>m.text)
+    }
+    const result=await previewLinkedFile({path,confirmed,cwd:row.cwd,answers}).catch(()=>{
+      fail('无法预览此文件，请核对助手回复中的链接。',400)
+    })
+    check()
+    return result
+  }
   function busy(){
     return [...instances.values()].some(slot=>slot.busy||[...(slot.p?.sessions.values()??[])].some(s=>s.run))
   }
@@ -981,5 +1029,5 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
       throw failed.reason
     }
   }
-  return {request,busy,close}
+  return {request,filePreview,busy,close}
 }
