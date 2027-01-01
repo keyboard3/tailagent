@@ -25,7 +25,7 @@ import PictureTile from './PictureTile.vue'
 import './pictureGrid.css'
 import { useSentDiffs } from './useSentDiffs'
 import { useOwnerAttachments } from './useOwnerAttachments'
-import { composerKeys } from './composer'
+import { dismissKeyboard, composerKeys } from './composer'
 import QuickSwitch from './QuickSwitch.vue'
 import { activate, takeVisitTarget, visit } from './recent'
 import { beforeWebUpdate, type WorkspaceResume } from './updates'
@@ -1002,7 +1002,7 @@ onBeforeUnmount(()=>{
         </p>
         <p v-if="modelMismatch" role="status">请求模型 {{ modelMismatch.requested }}，实际生成模型 {{ modelMismatch.actual }}。</p>
         <p v-if="current && !writable" role="status">当前连接仅供查看，请直连原设备续聊。</p>
-        <form v-if="current && !current.channel && writable" class="phone-composer workspace-composer" @submit.prevent="act('send')">
+        <form v-if="current && !current.channel && writable" class="phone-composer workspace-composer" @submit.prevent="act('send'); dismissKeyboard($event)">
           <OwnerAttachments :key="epoch+':'+current.id" :draft="attached" :thread-id="current.id" :direct="canAttach" :disabled="acting">
             <textarea ref="textarea" :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
               :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="1" maxlength="60000"></textarea>

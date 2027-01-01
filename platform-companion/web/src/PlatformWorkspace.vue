@@ -19,6 +19,7 @@ import PictureTile from '../../../web/src/PictureTile.vue'
 import '../../../web/src/pictureGrid.css'
 import { useSentDiffs } from '../../../web/src/useSentDiffs'
 import { useOwnerAttachments } from './useOwnerAttachments'
+import { dismissKeyboard } from '../../../web/src/composer'
 import { composerKeys } from './composer'
 import QuickSwitch from './QuickSwitch.vue'
 import { activate } from './recent'
@@ -883,7 +884,7 @@ onBeforeUnmount(()=>{
           下轮使用 {{ settingsCaption }}
           <button type="button" class="phone-more" :disabled="acting" @click="settings.cancel(current.id)">取消预选</button>
         </p>
-        <form v-if="current && !current.channel" class="phone-composer workspace-composer" @submit.prevent="act('send')">
+        <form v-if="current && !current.channel" class="phone-composer workspace-composer" @submit.prevent="act('send'); dismissKeyboard($event)">
           <OwnerAttachments :key="epoch+':'+current.id" :draft="attached" :thread-id="current.id" :direct="canAttach" :disabled="acting">
             <textarea ref="textarea" :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
               :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="1" maxlength="60000"></textarea>

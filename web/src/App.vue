@@ -5,7 +5,7 @@ import ResumeButton from './ResumeButton.vue'
 import PlatformMenu from './PlatformMenu.vue'
 import WorkspaceHeading from './WorkspaceHeading.vue'
 import { useProjectPreview } from './projectPreview'
-import { composerKeys, useSlowSend } from './composer'
+import { dismissKeyboard, composerKeys, useSlowSend } from './composer'
 import QuickSwitch from './QuickSwitch.vue'
 import ContextUsage from './ContextUsage.vue'
 import ChangePreview from './ChangePreview.vue'
@@ -2271,7 +2271,7 @@ onBeforeUnmount(() => {
             <p v-if="preparing" class="composer-notice" role="status">正在准备附件…</p>
             <p v-else-if="attachments.some(attachment => attachment.renamed)" class="composer-notice" role="status">部分文件名已调整为列表中的名称。</p>
             <div class="workspace-composer">
-            <form class="composer" @submit.prevent="send">
+            <form class="composer" @submit.prevent="send(); dismissKeyboard($event)">
               <ul v-if="attachments.length" class="composer-attachments" aria-label="待发送附件">
                 <li v-for="attachment in attachments" :key="attachment.id" class="composer-attachment" :class="{ 'is-image': attachment.image }">
                   <button v-if="attachment.image" class="attachment-thumbnail" type="button" :title="attachment.file.name"

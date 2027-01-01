@@ -11,7 +11,7 @@ import CombinedThreads from './CombinedThreads.vue'
 import ProjectRemove from './ProjectRemove.vue'
 import { deviceLabels, groupProjects, type SidebarProject } from './sidebarProjects'
 import { useProjectPreview } from './projectPreview'
-import { composerKeys, useSlowSend } from './composer'
+import { dismissKeyboard, composerKeys, useSlowSend } from './composer'
 import DeviceList from "./DeviceList.vue"
 import { deviceKey } from "./devices"
 import { computed, provide, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
@@ -2391,7 +2391,7 @@ onBeforeUnmount(() => {
                 :disabled="hasMacVerificationTemplate" @click="appendMacVerificationTemplate">Mac 验证模板</button>
               <span id="mac-verification-template-help">仅填入草稿，由主模型决定是否调用</span>
             </div>
-            <form class="phone-composer workspace-composer" @submit.prevent="send">
+            <form class="phone-composer workspace-composer" @submit.prevent="send(); dismissKeyboard($event)">
               <label v-if="!shared && detail?.reviewSupported && !desktop && !activeId && (hasContent || needsReview)" class="phone-review-option">
                 <input v-model="needsReview" type="checkbox" :disabled="!settingsAllowed" />完成后验收
               </label>

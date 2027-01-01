@@ -140,6 +140,7 @@ async function scene(action, width, outcome) {
   assert.equal(calls.length, 0)
   if (mobile) {
     // Simulate the composer moving as soon as the software keyboard closes.
+    assert.equal(await draft.evaluate(el => document.activeElement === el), true)
     await draft.evaluate(el => el.addEventListener('blur', () => {
       el.form.style.transform = 'translateY(300px)'
     }, { once: true }))
@@ -147,6 +148,7 @@ async function scene(action, width, outcome) {
     await Promise.race([posted, page.waitForTimeout(2000)])
     assert.equal(calls.length, 1, action + ' should submit on the first tap')
     assert.equal(calls[0].text, message)
+    assert.equal(await page.evaluate(() => document.activeElement instanceof HTMLTextAreaElement), false)
     release({ state: 'accepted' })
     return page.close()
   }
