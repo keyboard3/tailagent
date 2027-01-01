@@ -214,6 +214,7 @@ async function completionFixture(t) {
     notificationStatus: async () => session,
     markUnread: async (_, rows) => {
       for (const row of rows) row.unreadReply = { turnId: turn.id, itemId: 'answer' };
+      return rows.map(row => ({ thread: row, turnId: turn.id }));
     },
     async unreadTurn(account, id) {
       assert.equal(account, scope);
@@ -231,8 +232,52 @@ async function completionFixture(t) {
   thread.updatedAt = turn.completedAt = time / 1000;
   thread.status = 'idle';
   thread.unread = true;
-  return { ios, thread, turn, sent, checks, workspace, provider, advance:ms => time+=ms, root };
+  return { ios, thread, turn, sent, checks, workspace, provider, shared, advance:ms => time+=ms, root };
 }
+
+test('读取任务期间撤权的置顶不会进入 iOS 快照、实时活动或角标', async t => {
+  const f = await completionFixture(t);
+  Object.assign(f.thread, { sharedPin: true, notificationPin: true });
+  let revoked = false;
+  f.shared.notificationTurn = async () => {
+    revoked = true;
+    return f.turn;
+  };
+  f.workspace.markUnread = async () => {
+    assert.equal(revoked, true);
+    return [];
+  };
+  const snap = await f.ios.handle(null, { ...ctx, titles: true });
+  assert.deepEqual(snap.events, []);
+  assert.deepEqual(snap.state, { ...base, tasks: [] });
+  assert.equal(snap.badge, 0);
+  assert(!JSON.stringify(snap).includes(f.thread.id));
+});
+
+test('共享置顶只通知仍授权的完成回复，即使允许显示标题也脱敏', async t => {
+  const f = await completionFixture(t);
+  Object.assign(f.thread, { sharedPin: true, notificationPin: true, status: 'waitingApproval' });
+  f.shared.resolveReadablePin = async () => null;
+  await f.ios.poll();
+  assert.deepEqual(f.sent, []);
+  f.thread.status = 'idle';
+  f.advance(7000);
+  await f.ios.poll();
+  assert.deepEqual(f.sent, []);
+  f.shared.resolveReadablePin = async () => f.thread;
+  await f.ios.poll();
+  await f.ios.poll();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0].event.kind, 'completed');
+  assert.match(f.sent[0].event.title, /^任务 #/);
+  assert(!JSON.stringify(f.sent).includes(f.thread.name));
+  const snap = await f.ios.handle(null, { ...ctx, titles: true });
+  assert.equal(snap.events[0].id, f.sent[0].event.id);
+  assert.equal(snap.events[0].thread, f.thread.id);
+  assert(!JSON.stringify(snap).includes(f.thread.name));
+  f.shared.notificationThreads = async () => ({ threads: [], signals: [] });
+  assert.deepEqual((await f.ios.handle(null, ctx)).events, []);
+});
 
 test('完成后五秒内电脑读过，即使设备快照仍为未读也不再提醒',async t=>{
   const f = await completionFixture(t);

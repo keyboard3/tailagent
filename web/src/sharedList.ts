@@ -47,6 +47,7 @@ export function resolveUnread(page: UnreadPage, previous: Thread[], get: (path: 
   return get('/unread?ticket=' + encodeURIComponent(page.unreadTicket)).then(result => {
     if (!current() || !Array.isArray(result?.threads)) return
     const updates = new Map<string, Thread>(result.threads.map((row: Thread) => [row.id, row]))
+    page.unreadPending = [...ids].filter(id => !updates.has(id))
     for (const row of page.threads) {
       if (!ids.has(row.id) || !updates.has(row.id)) continue
       row.unreadReply = updates.get(row.id)?.unreadReply

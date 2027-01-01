@@ -36,6 +36,23 @@ function requestView({ key, questions, kind, title, detail, canAccept, desktopOn
 
 export function createSharedWorkspace({ gateway, records, platform = process.platform }) {
   const shared = gateway.shared;
+  // A single durable cutover for all viewers, including those who log in later.
+  // Exclusive creation leaves the timestamp unchanged across service restarts.
+  if (shared.startPinUnread) {
+    const marker = join(records, 'pin-unread-since');
+    const since = (async () => {
+      await mkdir(records, { recursive: true, mode: 0o700 });
+      await writeFile(marker, '', { flag: 'wx', mode: 0o600 }).catch(error => {
+        if (error.code !== 'EEXIST') throw error;
+      });
+      const stat = await lstat(marker);
+      return stat.isFile() ? stat.mtimeMs : Infinity;
+    })();
+    shared.startPinUnread(since.catch(() => {
+      console.warn('无法初始化共享置顶未读时间，暂停共享置顶提醒。');
+      return Infinity;
+    }));
+  }
   const accounts = new WeakMap();
   const removing = new Set();
   const confirmations = new Map();
@@ -121,12 +138,14 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       verify, loadSettings: !cursor, includeUnread: !cursor, generation, historyOnly
     });
     const { shared: state, turns, nextCursor, settings, approvals } = page;
+    const unreadReply = !cursor && page.unreadReply?.itemId && await receiptMissing(scope, id, page.unreadReply)
+      ? page.unreadReply : undefined;
     if (page.sharedPin && !page.sharedPinSession) {
       const enabled = page.sharedPinWritable === true;
       const history = { turns, nextCursor, sharedPin: true, ...(enabled && { sharedPinWritable: true }) };
       if (historyOnly) return history;
       return {
-        ...history, requests: [], activeId: enabled && state?.active ? state.turnId : null,
+        ...history, ...(unreadReply && { unreadReply }), requests: [], activeId: enabled && state?.active ? state.turnId : null,
         blocked: !enabled ? '其他账号的置顶会话仅供查看。'
           : page.reason || (page.writable === true ? '' : '暂时无法确认共享会话可写。'),
         ...(enabled && state?.access && { fullAccess: state.access === 'danger-full-access' }), settings: {}
@@ -144,8 +163,6 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
       }
     }
     if (historyOnly) return { ...pinFlags, turns, nextCursor };
-    const unreadReply = !page.sharedPinSession && !cursor && page.unreadReply && await receiptMissing(scope, id, page.unreadReply)
-      ? page.unreadReply : undefined;
     return {
       ...pinFlags, turns, nextCursor, requests,
       ...(page.waitingStatus && { waitingStatus: page.waitingStatus }),
@@ -201,7 +218,7 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
   }
 
   async function markUnread(scope, threads, indexed = false) {
-    if (!threads.length) return;
+    if (!threads.length) return [];
     const replies = await shared.pageReplies(threads, { indexed });
     const latest = new Map(replies.map(reply => [reply.thread.id, reply]));
     await Promise.all(threads.map(async thread => {
@@ -210,10 +227,12 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
         thread.unreadReply = { turnId: reply.turnId, itemId: reply.itemId };
       }
     }));
+    // Notification callers also need the authorized reply set, including read replies.
+    return replies;
   }
 
   async function markRead(scope, id, body, verify) {
-    const replies = await shared.pageReplies([{ id }]);
+    const replies = await shared.pageReplies([{ id }], { receipt: true });
     const reply = replies.find(row => row.thread.id === id &&
       row.turnId === body?.turnId && row.itemId === body?.itemId);
     if (!reply) return { cleared: false };
@@ -447,7 +466,13 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     let foreign = false;
     if (target && uuid.test(target) && (shared.resolveSessionPin || (writing && shared.withSharedPins))) {
       foreign = !await shared.resolveThread(target);
-      if (foreign && shared.resolveSessionPin) {
+      if (foreign && writing && pathname === '/threads/' + target + '/read' && shared.resolveReadablePin) {
+        verify = async () => {
+          requireState(await shared.resolveReadablePin(target), '会话不可用。', 404);
+          await verifySession();
+        };
+        await verify();
+      } else if (foreign && shared.resolveSessionPin) {
         requireState(!pathname.endsWith('/read') && !pathname.endsWith('/changes'), '会话不可用。', 404);
         const checkPin = async () => {
           requireState(await shared.resolveSessionPin(target), '会话不可用。', 404);
@@ -489,7 +514,8 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     if (pathname === '/threads' && Array.isArray(result.threads)) {
       // Keep foreign pins out of in-flight account pages and unread tickets.
       if (shared.withSharedPins && !searchParams.get('cursor') && !searchParams.has('indexDepth')) {
-        result = await shared.withSharedPins(result);
+        const missing = searchParams.get('fast') === '1' ? undefined : (id, reply) => receiptMissing(session.scope, id, reply);
+        result = await shared.withSharedPins(result, missing);
       }
       const removed = new Set(await readdir(removedDirectory(session.scope)).catch(() => []));
       for (const row of result.threads) {

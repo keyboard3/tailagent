@@ -227,7 +227,7 @@ async function requestPush(send, subscription, payload, options) {
   }
 }
 
-export async function createPush({ gateway, owner, root, subject, send = sendNotification, interval = 10_000 }) {
+export async function createPush({ gateway, owner, workspace, root, subject, send = sendNotification, interval = 10_000 }) {
   if (!isAbsolute(root)) throw new Error(storageError);
   const directoryPath = resolve(root);
   const path = join(directoryPath, 'state.json');
@@ -464,7 +464,7 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
           kind: value.kind, ...(tasks ? { threadId: value.threadId } : { eventId }),
           ...destination(scope, value.threadId, value.kind, ...(tasks ? [value.turnId] :
             web ? [createHash('sha256').update(key).digest('hex')] : [])),
-          ...notificationDetails(value.threadId, value.title, value.text)
+          ...(!value.privatePin && notificationDetails(value.threadId, value.title, value.text))
         });
         const result = requestPush(send, subscription, payload, { ...options, urgency: 'high' });
         return { result, eventId, attempts: retry?.attempts ?? 0 };
@@ -491,7 +491,21 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
     const delayed = retries.get(subscription) ?? new Map();
     retries.set(subscription, delayed);
     for (const id of delayed.keys()) if (!latest.has(id)) delayed.delete(id);
-    for (const { preview, ...reply } of latest.values()) {
+    for (const { preview, privatePin, ...reply } of latest.values()) {
+      if (privatePin) {
+        // Keep history and permission checks outside the subscription write queue.
+        const device = devices.get(endpoint);
+        if (!device || !shouldSend(device, reply) || device.recent.get(reply.threadId)?.turnId === reply.turnId) continue;
+        let verified = false;
+        try {
+          verified = await workspace.unreadTurn(scope, reply.threadId) === reply.turnId &&
+            !!await shared.resolveReadablePin(reply.threadId);
+        } catch { /* Keep unverified replies out of subsequent badges. */ }
+        if (!verified) {
+          latest.delete(reply.threadId);
+          continue;
+        }
+      }
       // Hand off the send immediately after checking the current state, then release
       // the state queue so foreground sync and unsubscribe can proceed during I/O.
       const task = await serialize(async () => {
@@ -511,12 +525,15 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
         const retry = delayed.get(reply.threadId);
         const attempts = retry?.key === replyKey(reply) ? retry.attempts : 0;
         if (attempts && retry.after > now) return;
+        // Historical records also include foreground syncs with no ownership flag.
+        // On a shared-pin host count only rows still in the authorized feed.
         const unread = new Set([...device.recent.values()]
-          .filter(previous => previous.unread && previous.at >= now - day).map(previous => previous.threadId));
+          .filter(previous => previous.unread && previous.at >= now - day &&
+            (!shared?.notificationPins || latest.has(previous.threadId))).map(previous => previous.threadId));
         for (const candidate of latest.values()) if (shouldSend(device, candidate)) unread.add(candidate.threadId);
         const payload = JSON.stringify({ ...reply, count: unread.size,
           ...destination(scope, reply.threadId, 'reply', reply.turnId, reply.itemId, String(reply.at)),
-          ...notificationDetails(reply.threadId, preview.title, preview.text) });
+          ...(preview && notificationDetails(reply.threadId, preview.title, preview.text)) });
         const result = requestPush(send, subscription, payload, options);
         return { result, attempts };
       });
@@ -558,10 +575,14 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
       if (shared) {
         const session = await sharedSession();
         const targets = subscribed.filter(d => d.desktopScope === session.scope);
-        if (targets.length) await Promise.allSettled([
-          pollDesktop(gateway, targets, session.scope, session),
-          pollReplies(shared, targets, session.scope, session),
-          pollTasks(shared, targets, session.scope, session)
+        if (!targets.length) return;
+        // If discovery fails, retry on the next poll instead of exposing the ordinary feed.
+        const pins = shared.notificationPins ? await shared.notificationPins() : [];
+        const pinIds = new Set(pins.map(row => row.id));
+        await Promise.allSettled([
+          pollDesktop(gateway, targets, session.scope, session, pinIds),
+          pollReplies(shared, targets, session.scope, session, pins, pinIds),
+          pollTasks(shared, targets, session.scope, session, pinIds)
         ]);
         return;
       }
@@ -593,7 +614,7 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
     }
   }
 
-  async function pollTasks(api, targets, scope, session) {
+  async function pollTasks(api, targets, scope, session, pinIds) {
     if (!api.taskNotifications) return;
     const page = await api.taskNotifications(true);
     if (!session && scope !== 'mac' && page.scope !== scope) return;
@@ -604,41 +625,59 @@ export async function createPush({ gateway, owner, root, subject, send = sendNot
         if (!uuid.test(threadId) || !turnId || !['longRunning','failed','interrupted'].includes(kind) ||
             !Number.isFinite(at) || at <= device.subscribedAt || at > now || at < now - day) continue;
         const key = 'task-' + createHash('sha256').update(JSON.stringify([threadId, turnId, kind, slot])).digest('base64url');
-        events.set(key, { kind, threadId, title, turnId });
+        events.set(key, { kind, threadId, title, turnId, privatePin: pinIds?.has(threadId) });
         if (events.size >= recentLimit) break;
       }
       return deliverWaiting(device.subscription, 'desktopScope', scope, events, null, session, true);
     }));
   }
 
-  async function pollDesktop(api, targets, scope, session) {
+  async function pollDesktop(api, targets, scope, session, pinIds) {
     if (!api.list) return;
     const page = await api.list(null);
     if (page.attentionUnavailable || (!session && scope !== 'mac' && page.scope !== scope)) return;
     const waiting = new Map(), observed = new Set();
-    for (const { id, attention, running, sharedPin, attentionUnknown, title } of page.threads) {
+    for (const { id, attention, running, sharedPin, attentionUnknown, title, pinned } of page.threads) {
       if (!uuid.test(id) || sharedPin || attentionUnknown) continue;
       if (typeof running === 'boolean' || attention) observed.add(id);
       for (const kind of ['waitingAnswer', 'waitingApproval']) {
-        if (attention === kind || attention === 'waitingBoth') waiting.set(id + ':' + kind, { kind, threadId: id, title });
+        if (attention === kind || attention === 'waitingBoth') waiting.set(id + ':' + kind, {
+          kind, threadId: id, title, privatePin: pinIds?.has(id) || (shared?.notificationPins && pinned)
+        });
       }
       if (waiting.size >= recentLimit) break;
     }
     await Promise.allSettled(targets.map(d => deliverWaiting(d.subscription, 'desktopScope', scope, waiting, observed, session)));
   }
 
-  async function pollReplies(api, targets, scope, session) {
+  async function pollReplies(api, targets, scope, session, pins = [], pinIds) {
     const page = await api.replies(true);
     if (!session && scope !== 'mac' && page.scope !== scope) return;
     const now = Date.now();
     const latest = new Map();
     for (const item of page.replies) {
+      // The creator's ordinary feed can also contain a shared pin, including a preview.
+      if (pinIds?.has(item.thread?.id)) continue;
       const reply = replyFrom({ ...item, threadId: item.thread?.id }, now);
       if (reply && reply.at >= now - day && (latest.get(reply.threadId)?.at ?? 0) < reply.at) latest.set(reply.threadId, {
-        ...reply, preview: { title: item.thread.title, text: item.preview }
+        ...reply, preview: api.notificationPins && item.thread.pinned ? undefined :
+          { title: item.thread.title, text: item.preview }
       });
     }
-    await Promise.allSettled(targets.map(d => deliver(d.subscription, latest, now, scope, session)));
+    if (pins.length) {
+      const recent = pins.filter(row => row.updatedAt * 1000 >= now - day);
+      // Resolve all badge candidates before sending the first ordinary reply.
+      const replies = await workspace.markUnread(scope, recent).catch(() => []);
+      const unread = new Map(recent.map(row => [row.id, row.unreadReply]));
+      for (const item of replies) {
+        const reply = replyFrom({ ...item, threadId: item.thread?.id }, now);
+        const receipt = unread.get(reply?.threadId);
+        if (reply && receipt && replyKey(receipt) === replyKey(reply) && reply.at >= now - day) {
+          latest.set(reply.threadId, { ...reply, privatePin: true });
+        }
+      }
+    }
+    await Promise.allSettled(targets.map(d => deliver(d.subscription, pins.length ? new Map(latest) : latest, now, scope, session)));
   }
 
   schedule();

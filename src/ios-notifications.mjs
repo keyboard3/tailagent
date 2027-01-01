@@ -41,11 +41,11 @@ export function createNotificationFeed({ shared, workspace, now = Date.now }) {
     const { threads, signals } = await shared.notificationThreads();
     const { generation, scope } = session;
     const state = { running: 0, approval: 0, answer: 0, result: '' };
-    const events = [], active = [], observed = [], unread = [];
+    const candidates = [], active = [], observed = [], unread = [];
     const focus = [], names = new Map();
     for (const t of threads) {
       const code = '任务 #' + digest([scope, t.id]).slice(0, 5).toUpperCase();
-      const title = notificationTitle(t.name);
+      const title = t.notificationPin || t.privatePin ? undefined : notificationTitle(t.name);
       names.set(t.id, { code, title });
     }
     // 只有最近变动的会话需要检查终态。未知状态不能当作完成。
@@ -55,10 +55,12 @@ export function createNotificationFeed({ shared, workspace, now = Date.now }) {
         const thread = t.id;
         if (!uuid.test(thread)) continue;
         const name = names.get(thread);
+        // A grant for another account's replies does not grant its task or approval stream.
+        if (t.sharedPin && !['idle', 'notLoaded'].includes(t.status)) continue;
         if (waiting.has(t.status)) {
           const kind = t.status === 'waitingAnswer' ? 'answer' : 'approval';
           const signal = signals.find(s => s.thread === thread && s.kind === kind);
-          events.push({ thread, kind, ...name, id: digest([scope, thread, kind, signal?.key]) });
+          candidates.push({ thread, kind, ...name, id: digest([scope, thread, kind, signal?.key]) });
           focus.push({ ...name, kind, priority: kind === 'approval' ? 0 : 1, at: t.updatedAt });
           state[kind]++;
           active.push(thread);
@@ -80,11 +82,12 @@ export function createNotificationFeed({ shared, workspace, now = Date.now }) {
             if (t.updatedAt * 1000 < now() - 3000) turns.set(key, turn);
             if (turns.size > 200) turns.delete(turns.keys().next().value);
           }
-          if (turn.silent) continue;
+          if (turn.silent || (t.sharedPin && turn.status !== 'completed')) continue;
           const id = turn.status === 'completed' ? completionId(scope, thread, turn.id)
             : digest([scope, thread, turn.id, turn.status]);
           const event = { thread, kind: turn.status, ...name, id, at: t.updatedAt };
           if (turn.status === 'completed') {
+            if (t.notificationPin) event.notificationPin = true;
             // Codex 的 completedAt 精度为秒。以该秒末为界，避免少等近一秒。
             const stamp = turn.completedAt;
             if (!firstObserved.has(id)) firstObserved.set(id, now());
@@ -93,11 +96,15 @@ export function createNotificationFeed({ shared, workspace, now = Date.now }) {
               ? Math.min(stamp * 1000 + 999, observedAt) : observedAt;
             event.readyAt = completedAt + graceMs;
           }
-          events.push(event);
+          candidates.push(event);
         }
       }
     }));
-    await workspace.markUnread(scope, unread);
+    // Pin authorization can change while task summaries are loading. Only a
+    // matching reply from the final authorized read may appear in the snapshot.
+    const replies = await workspace.markUnread(scope, unread);
+    const visible = new Set(replies?.map(r => completionId(scope, r.thread.id, r.turnId)));
+    const events = candidates.filter(e => !e.notificationPin || visible.has(e.id));
     const unreadTurns = new Map(unread.map(t => [t.id, t.unreadReply?.turnId]));
     let nextDue;
     for (const event of events) {
@@ -116,7 +123,8 @@ export function createNotificationFeed({ shared, workspace, now = Date.now }) {
   return async function snapshot() {
     const before = await workspace.notificationStatus();
     if (!before.available || !before.scope || !before.generation) throw invalid(503, '共享会话不可用。');
-    if (previous?.generation === before.generation && now() - previous.at < 2500 &&
+    if (previous?.generation === before.generation && !previous.events.some(e => e.notificationPin) &&
+        now() - previous.at < 2500 &&
         !(previous.nextDue <= now())) return previous;
     pending ??= refresh(before).finally(() => { pending = undefined; });
     const result = await pending;
@@ -271,6 +279,7 @@ export async function createIOSNotifications({ root, shared, workspace, now = Da
           }
           // 不能复用五秒前的未读快照。重试时同样检查电脑和手机的已读回执。
           try {
+            if (event.notificationPin && !await shared.resolveReadablePin(event.thread)) continue;
             const turnId = await workspace.unreadTurn(snap.scope, event.thread);
             if (completionId(snap.scope, event.thread, turnId) !== event.id) {
               seen.add(event.id);

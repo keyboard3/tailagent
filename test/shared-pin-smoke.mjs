@@ -11,12 +11,17 @@ const origin = 'https://mac.example.ts.net:10443'
 const root = '/api/shared/workspace'
 const pin = { id: randomUUID(), title: '共同置顶', pinned: true, project: 'demo', projectKey: 'demo', updatedAt: 1 }
 const imagePath = root + '/threads/' + pin.id + '/images/' + 'i'.repeat(32)
+const generatedPath = root + '/threads/' + pin.id + '/images/' + 'g'.repeat(32)
+let showGenerated = false, releaseImage
+const imageReady = new Promise(resolve => { releaseImage = resolve })
 const personal = { id: randomUUID(), title: '个人对话', updatedAt: 2 }
 const errors = []
 let other = true
 let writable = false, moved = false, unpinned = false, running = false, interrupted = true
 const writes = []
 const turn = randomUUID()
+let unreadReply = { turnId: turn, itemId: 'old' }
+const receipts = []
 const sentTurn = randomUUID()
 let sentItem, echoVisible = false
 let session = false, liveReads = 0, approval = false
@@ -65,11 +70,19 @@ try {
     if (path === '/api/owner/devices') return send({ autoShared: true, devices: [] })
     if (path === '/api/shared/status') return send({ available: true })
     if (path === root + '/status') return send({ available: true, host: 'Mac', scope, generation })
-    if (path === imagePath && session && other && url.searchParams.get('generation') === generation) {
+    if ((path === imagePath || path === generatedPath) && session && other && url.searchParams.get('generation') === generation) {
+      if (path === generatedPath) await imageReady
       return route.fulfill({ contentType: 'image/png', body: Buffer.from(
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') })
     }
     if (req.headers()['x-owner-generation'] !== generation) return route.fulfill({ status: 409, json: {} })
+    if (req.method() === 'POST' && path === root + '/threads/' + pin.id + '/read' && other && !unpinned) {
+      const reply = req.postDataJSON()
+      if (reply.itemId !== unreadReply?.itemId || reply.turnId !== unreadReply?.turnId) return send({ cleared: false })
+      receipts.push(reply)
+      unreadReply = undefined
+      return send({ cleared: true })
+    }
     if (req.method() === 'POST' && path === root + '/threads/' + pin.id && writable && other && !unpinned) {
       const body = req.postDataJSON()
       if (session && body.action !== 'pin') {
@@ -100,10 +113,14 @@ try {
     }
     if (req.method() === 'GET') {
       if (path === root + '/threads') {
-        const foreign = { ...pin, sharedPin: true, canPin: writable, sharedPinWritable: writable, sharedPinSession: session }
+        const foreign = { ...pin, unreadReply, sharedPin: true, canPin: writable, sharedPinWritable: writable, sharedPinSession: session }
         const pins = !writable ? [foreign] : unpinned || omitted ? [own] : moved ? [own, foreign] : [foreign, own]
         return send({ canReorderPins: other && writable && !unpinned, threads: other ? [personal, ...pins] : [{ ...pin, canPin: true }] })
       }
+      if (path === root + '/threads/' + personal.id) return send({
+        settings: {}, requests: [], turns: [{ id: 'personal', status: 'completed', items: [{ id: 'text', kind: 'answer', text: '个人历史' }] }]
+      })
+      if (path === root + '/threads/' + personal.id + '/live') return send({})
       if (path === root + '/threads/' + pin.id + '/live' && session && other) {
         liveReads++
         return route.fulfill({ contentType: 'application/x-ndjson', body: '{"type":"ready"}\n' })
@@ -112,18 +129,23 @@ try {
         return route.fulfill({ status: unpinned ? 404 : 503, json: { message: '单会话核验失败' } })
       }
       if (path === root + '/threads/' + pin.id) return send({
+        unreadReply,
         sharedPinSession: session && other,
         sharedPin: other, sharedPinWritable: other && writable, fullAccess: other && writable,
         activeId: other && running ? sentTurn : null,
         blocked: other && !session && running ? '请等待当前轮次完成。' : other && !writable ? '其他账号的置顶会话仅供查看。' : '', settings: session ? settings : {},
         requests: approval ? [{ id: approvalId, kind: 'approval', title: '测试审批', detail: '模拟操作' }] : [],
-        turns: [{ id: turn, status: interrupted ? 'interrupted' : 'completed', editItemId: 'user', items: [
+        turns: [{ id: turn, status: interrupted && !unreadReply ? 'interrupted' : 'completed', editItemId: 'user', items: [
           { id: 'user', kind: 'user', text: '请求内容', images: session && other
-            ? [{ url: imagePath + '?generation=' + generation, alt: '共享图片' }] : [] }, { id: 'answer', kind: 'answer', text: '置顶历史' }
+            ? [{ url: imagePath + '?generation=' + generation, alt: '共享图片' }] : [] },
+          { id: 'answer', kind: 'answer', text: '置顶历史' }
         ] }, ...(echoVisible ? [{
           id: sentTurn, status: running ? 'inProgress' : 'completed',
           editItemId: sentItem?.id,
-          items: running ? [sentItem, ...additions] : [sentItem, ...additions, { id: 'done', kind: 'answer', text: '本轮完成' }]
+          items: running ? [sentItem, ...additions] : [sentItem, ...additions,
+            { id: 'done', kind: 'answer', text: '本轮完成', automation: session && unreadReply?.itemId === 'done' },
+            ...(showGenerated ? [{ id: 'generated', kind: 'answer', text: '',
+              images: [{ url: generatedPath + '?generation=' + generation, alt: '生成结果' }] }] : [])]
         }] : [])]
       })
       if (!other && path.endsWith('/live')) return send({})
@@ -133,16 +155,45 @@ try {
     return route.fulfill({ status: 404, json: {} })
   })
   await page.goto(origin)
-  const row = page.locator('[data-thread-id="' + pin.id + '"]')
+  const row = page.locator('[data-group="已置顶"] [data-thread-id="' + pin.id + '"]')
   await row.getByText('其他账号 · 只读').waitFor()
+  await row.locator('.unread-dot').waitFor()
+  await page.locator('[data-group="未读回复"]').getByText(pin.title).waitFor()
   await page.getByRole('button', { name: '切换设备', exact: true }).click()
   await page.getByRole('button', { name: '全部设备', exact: true }).click()
   const combined = page.getByRole('navigation', { name: '全部设备会话' })
-  await combined.getByText(personal.title, { exact: true }).waitFor()
-  await row.getByText('其他账号 · 只读').click()
+  await combined.locator('[data-group="未读回复"]').getByText(pin.title).waitFor()
+  await combined.getByText(personal.title, { exact: true }).click()
+  await page.getByText('个人历史').waitFor()
+  await page.setViewportSize({ width: 390, height: 840 })
+  await page.locator('.phone-menu .reply-count').waitFor()
+  assert.equal(await page.locator('.quick-trigger .reply-count').innerText(), '1')
+  assert.equal(await page.locator('.reply-alert').count(), 0)
+  await page.locator('.quick-trigger').click()
+  await page.locator('.quick-row').getByText(pin.title, { exact: false }).waitFor()
+  await page.getByRole('button', { name: '关闭常用会话' }).click()
+  unreadReply = { turnId: turn, itemId: 'answer' }
+  const pushReply = () => page.evaluate(data => navigator.serviceWorker.dispatchEvent(
+    new MessageEvent('message', { origin: location.origin, data })), { type: 'reply-arrived', threadId: pin.id, ...unreadReply })
+  await pushReply()
+  await page.locator('.reply-alert').getByText('新回复 · ' + pin.title).click()
   await page.getByText('置顶历史').waitFor()
+  await page.locator('.reply-count').waitFor({ state: 'detached' })
+  assert.deepEqual(receipts, [{ turnId: turn, itemId: 'answer' }])
+  await page.setViewportSize({ width: 1250, height: 820 })
+  await row.locator('.unread-dot').waitFor({ state: 'detached' })
+  await combined.getByText(personal.title, { exact: true }).click()
+  await page.getByText('个人历史').waitFor()
+  await page.evaluate(destination => { location.hash = 'notice=' + destination },
+    ['a'.repeat(43), pin.id, 'reply', turn, 'answer', Date.now()].join('/'))
+  await page.getByText('置顶历史').waitFor()
+  assert.equal(await page.getByRole('dialog', { name: '通知待办' }).count(), 0)
   await page.getByText('其他账号的置顶会话仅供查看。').waitFor()
   assert.equal(await page.locator('.phone-composer, .pin-button, .phone-folder').count(), 0)
+  // A system notification targets the local workspace. Return to the combined list.
+  await page.getByRole('button', { name: '切换设备', exact: true }).click()
+  await page.getByRole('button', { name: '全部设备', exact: true }).click()
+  await combined.getByText(personal.title, { exact: true }).waitFor()
   writable = true
   const refresh = page.getByRole('button', { name: '重新同步会话' })
   await refresh.click()
@@ -196,6 +247,25 @@ try {
   await refresh.click()
   await page.getByRole('button', { name: '添加附件' }).waitFor()
   await page.getByAltText('共享图片').evaluate(image => image.decode())
+  showGenerated = true
+  unreadReply = { turnId: sentTurn, itemId: 'generated' }
+  const readImage = page.waitForResponse(res => res.url().endsWith('/threads/' + pin.id + '/read'))
+  await pushReply()
+  const generated = page.getByAltText('生成结果')
+  await generated.scrollIntoViewIfNeeded()
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  assert.equal(receipts.length, 1, 'a visible placeholder is not a read receipt')
+  releaseImage()
+  await generated.evaluate(image => image.decode())
+  await readImage
+  assert.deepEqual(receipts[1], { turnId: sentTurn, itemId: 'generated' })
+  showGenerated = false
+  unreadReply = { turnId: sentTurn, itemId: 'done' }
+  const readAutomation = page.waitForResponse(res => res.url().endsWith('/threads/' + pin.id + '/read'))
+  await pushReply()
+  await page.getByText('本轮完成', { exact: true }).scrollIntoViewIfNeeded()
+  await readAutomation
+  assert.deepEqual(receipts[2], { turnId: sentTurn, itemId: 'done' })
   await page.getByRole('button', { name: '复制会话为 Markdown' }).waitFor()
   await page.getByRole('button', { name: '编辑消息', exact: true }).click()
   assert.equal(await page.getByLabel('编辑消息正文').inputValue(), '接着做')

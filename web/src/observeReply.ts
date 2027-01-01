@@ -18,6 +18,10 @@ function visibleReply(article: HTMLElement) {
     return !!target && (node.contains(target) || (node.parentElement?.contains(target) && target.contains(node)))
   }
 
+  // A generated image can be the entire reply. Ignore placeholders and failed loads.
+  for (const image of article.querySelectorAll<HTMLImageElement>(':scope > .chat-pictures > .chat-thumbnail > img')) {
+    if (image.complete && image.naturalWidth && hit(image.getBoundingClientRect(), image, bounds)) return true
+  }
   // A completed diagram can contain only shapes. Its loading and error labels are UI.
   for (const preview of article.querySelectorAll(':scope > .markdown .mermaid-preview')) {
     const svg = preview.querySelector(':scope > svg')
@@ -61,6 +65,7 @@ export function observeReply(article: HTMLElement, onVisible: () => void) {
   const dialogs = new MutationObserver(check)
   dialogs.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] })
   dialogs.observe(article, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden', 'open'] })
+  article.addEventListener('load', check, { ...options, capture: true })
   document.addEventListener('visibilitychange', check, options)
   document.addEventListener('scroll', check, { ...options, capture: true })
   document.addEventListener('transitionend', check, options)

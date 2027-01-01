@@ -22,10 +22,10 @@ import {createWindowsSharedStartup} from './windows-shared-startup.mjs';
 import {createWindowsSharedGuard} from './windows-shared-guard.mjs';
 import {warmWindowsLock} from './windows-lock.mjs';
 
-async function startPush(gateway,owner) {
+async function startPush(gateway,owner,workspace) {
   try {
     return await createPush({
-      gateway,owner,root:localPath('push'),
+      gateway,owner,workspace,root:localPath('push'),
       subject:process.env.MOBILE_PUSH_SUBJECT || 'https://github.com/keyboard3/tailagent/issues'
     });
   } catch {
@@ -61,7 +61,7 @@ async function macRuntime(web) {
   const ios=mac ? await createIOSNotifications({
     root:localPath('ios-push'), shared:gateway.shared, workspace
   }).catch(()=>console.warn('iOS 通知服务启动失败，会话服务继续运行。')) : undefined;
-  const push=await startPush(gateway,owner);
+  const push=await startPush(gateway,owner,workspace);
   return {
     server:mobileServer(gateway,{
       tailnetHost:process.env.MOBILE_TAILNET_HOST,push,ios,listWatchRoot:join(homedir(),'.codex'),owner,web,maintenance,workspace,startup

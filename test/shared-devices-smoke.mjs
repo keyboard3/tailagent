@@ -46,6 +46,9 @@ try{
     }
     if(path==='/api/owner/status')return send({sharedWorkspace:true,platforms:true,platformOverview:true,host:'Mac',mode:'desktop',trusted:true,generation:randomUUID()})
     if(path==='/api/owner/platforms')return send({scope:'e'.repeat(43),installed:['hermes','deepseek']})
+    if(req.method()==='GET' && ['/api/owner/platforms/antigravity','/api/owner/platforms/dshphone'].includes(path)){
+      return send({scope:'e'.repeat(43),connected:false,rows:[]})
+    }
     if(path==='/api/owner/platforms/hermes/'+'h'.repeat(43)){
       return send({id:'h'.repeat(43),title:'整理会议纪要',pinned:true,revision:1,messages:[{role:'answer',text:'会议正文'}]})
     }

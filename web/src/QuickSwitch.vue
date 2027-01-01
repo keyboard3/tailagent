@@ -5,7 +5,7 @@ import { platformKey, type Platform } from './platform'
 import { acrossDevices, type RequestTarget } from './recent'
 import { deviceKey } from './devices'
 import { activityKey, type ActivityRow } from './activity'
-import { projectLabel } from './thread'
+import { projectLabel, type Thread } from './thread'
 import { orderShortcuts } from './quickOrder'
 import QuickSwipe from './QuickSwipe.vue'
 import { protectedRow, useQuickDismissals, type QuickState } from './quickDismiss'
@@ -14,6 +14,7 @@ import { CornerUpLeft, MessagesSquare, X } from 'lucide-vue-next'
 type Row = { id: string; title: string; project: string; updatedAt?: number; pinned?: boolean; running?: boolean; sharedPin?: boolean }
 const props = defineProps<{
   current: string; items: Row[]
+  unreadRows?: Thread[]; unreadCount?: number
   ready: boolean; disabled?: boolean
   openRequest?: (target:RequestTarget)=>void
   openReview?: (id:string)=>void
@@ -28,7 +29,7 @@ const devices=inject(deviceKey)
 const platform = hub?.current.value || 'codex'
 const labels = { codex: 'Codex', hermes: 'Hermes', deepseek: 'DeepSeek', antigravity: 'Antigravity CLI', antigravitydesktop: 'Antigravity 桌面', dshphone: 'DSH Phone' }
 const feed=inject(activityKey)
-type Choice = Row & QuickState & { source?:string; visitOrder?: number; last?: boolean; platform: Platform; device?:string;host?:string;session?:string;live?:ActivityRow }
+type Choice = Row & QuickState & { localUnread?: boolean; source?:string; visitOrder?: number; last?: boolean; platform: Platform; device?:string;host?:string;session?:string;live?:ActivityRow }
 const visits=ref<ReturnType<typeof acrossDevices>>([])
 const all=ref(false)
 const query=ref('')
@@ -60,6 +61,11 @@ const candidates=computed(()=>{
     const existing=map.get(key)
     map.set(key,existing?{...existing,pinned:row.pinned}:{...row,platform})
   }
+  for(const row of props.unreadRows??[]){
+    if(row.id===props.current)continue
+    const key=keyOf({...row,platform})
+    map.set(key,{...map.get(key),...row,platform,localUnread:true})
+  }
   let first=true
   for(const [visitOrder,visit] of visits.value.entries()){
     const sameDevice=visit.device===undefined||visit.device===here.value
@@ -87,7 +93,8 @@ const choices=computed(()=>{
     const q=query.value.trim().toLowerCase()
     return rows.filter(r=>[r.title,r.host,labels[r.platform],r.project,r.live?.access,r.live&&status(r.live)].join(' ').toLowerCase().includes(q))
   }
-  return rows
+  const unread = candidates.value.filter(r=>r.localUnread && visible(r) && !rows.includes(r))
+  return [...rows,...unread]
 })
 function position() {
   const el = dialog.value, button = trigger.value
@@ -141,9 +148,13 @@ function outside(e: MouseEvent) {
   const b = dialog.value?.getBoundingClientRect()
   if (b && (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom)) close()
 }
-function pick({id, platform: dest, device,live}: Choice) {
+function pick({id, platform: dest, device,live,sharedPin}: Choice) {
   if (!opened.value || props.disabled) return
   close()
+  if(sharedPin){
+    if(props.unreadRows?.some(row=>row.id===id&&row.sharedPin&&row.pinned))emit('select', id)
+    return
+  }
   if(live){
     if(device===here.value&&dest===platform&&live.request&&props.openRequest){
       props.openRequest(live.request)
@@ -173,7 +184,8 @@ onBeforeUnmount(close)
   <button type="button" class="quick-trigger" ref="trigger" aria-label="快速切换会话" title="快速切换会话"
     aria-haspopup="dialog" :aria-expanded="opened" :disabled="disabled" @click="show">
     <MessagesSquare :size="19" :stroke-width="1.8" aria-hidden="true" />
-    <span v-if="pending" class="quick-count waiting-count" role="status" :aria-label="pending+' 条会话待处理'">{{ pending>99?'99+':pending }}</span>
+    <span v-if="unreadCount" class="reply-count" role="status" :aria-label="unreadCount+' 条会话有未读回复'">{{ unreadCount>99?'99+':unreadCount }}</span>
+    <span v-else-if="pending" class="quick-count waiting-count" role="status" :aria-label="pending+' 条会话待处理'">{{ pending>99?'99+':pending }}</span>
     <span v-else-if="count" class="quick-count" role="status" :aria-label="count+' 条会话有进度'">{{ count>99?'99+':count }}</span>
   </button>
   <Teleport to="body">
@@ -186,13 +198,14 @@ onBeforeUnmount(close)
       <div v-if="feed?.note.value" class="quick-empty" role="status">{{feed.note.value}}</div>
       <div v-if="!choices.length" class="quick-empty">{{ feed?.loading.value?'正在同步…':query?'没有匹配的会话':'暂无其他会话' }}</div>
       <QuickSwipe v-for="(row,index) in choices" :key="keyOf(row)" :title="row.title"
-        :enabled="!all && !needsAction(row)" @dismiss="dismiss(row)">
+        :enabled="!all && !needsAction(row) && !row.sharedPin" @dismiss="dismiss(row)">
         <button type="button" class="quick-row" :data-first="index===0"
           :class="{ previous: row.last, waiting: row.live && needsAction(row.live) }" @click="pick(row)">
           <CornerUpLeft v-if="row.last" :size="13" aria-label="上次" />
           <AgentIcon v-if="all" :name="row.platform" />
           <span class="quick-name">{{ row.title || '未命名会话' }}
-            <small v-if="row.live && (progress(row.live)||all)">
+            <small v-if="row.localUnread && !needsAction(row)"><b>新回复</b>{{ row.sharedPin ? '其他账号 · 共享置顶' : '' }}</small>
+            <small v-else-if="row.live && (progress(row.live)||all)">
               <b v-if="progress(row.live)" :class="{running:row.running&&!needsAction(row.live)}">{{ status(row.live) }}</b>
               {{ row.project||needsAction(row.live) ? projectLabel(row.project||'') : '' }}
             </small>

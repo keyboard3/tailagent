@@ -371,7 +371,7 @@ const groups = computed(() => {
   for (const thread of threads.value) {
     const current = thread.id === selectedId.value ? currentActivity.value : undefined
     if (thread.pinned) pinned.push(thread)
-    if (thread.sharedPin) continue
+    if (thread.sharedPin && (!shared || !thread.pinned)) continue
     if (current ? activeId.value : thread.running) running.push(thread)
     else if (current ? current.unreadReply : thread.unreadReply) unread.push(thread)
     else if (!thread.pinned) recent.push(thread)
@@ -806,6 +806,7 @@ async function readList(force = false, refresh = false, extend = false) {
         () => {
           if (!loadedPages.includes(page)) return
           sourceThreads.value = [...sourceThreads.value]
+          trackReplies()
           feed?.rememberPages(props.scope, props.generation, loadedPages)
         }, row => filterReceipt(row.id, row))
       for (const page of pages) if (!loadedPages.includes(page)) void hydrate(page)
@@ -854,6 +855,7 @@ async function readList(force = false, refresh = false, extend = false) {
       linkedThread.value = undefined
     }
     sourceThreads.value = result.threads
+    if (shared) trackReplies()
     if (removedPin) void readDetail()
     // A separately authorized pin can stay outside the list indefinitely.
     // Keep polling detail without tearing down the stream on every list refresh.
@@ -1777,12 +1779,13 @@ watch(() => props.activityRevision, () => {
 
 const unreadTarget = computed(() => {
   const reply = detail.value?.unreadReply
-  if (foreignPin.value || !reply || props.busy || syncError.value || (isNarrow.value && drawerOpen.value)) return
+  if (!reply || props.busy || syncError.value || (isNarrow.value && drawerOpen.value)) return
   if (!currentActivity.value && selected.value && !sameReply(selected.value.unreadReply, reply)) return
   const turn = detail.value?.turns.find(t => t.id === reply.turnId)
   const item = turn?.items.find(i => i.id === reply.itemId)
-  if (turn?.status !== 'completed' || item?.kind !== 'answer' || item.automation) return
-  if (item.text.trim() || item.questions?.length) return reply
+  // Shared history already filters silent automation and identifies the eligible answer.
+  if (turn?.status !== 'completed' || item?.kind !== 'answer' || (!shared && item.automation)) return
+  if (item.text.trim() || item.questions?.length || (shared && direct && !limitedPin.value && item.images?.length)) return reply
 })
 function sameReply(a: UnreadReply | undefined, b: UnreadReply) {
   return a?.turnId === b.turnId && a.itemId === b.itemId
@@ -1791,6 +1794,48 @@ const reads = new Set<string>()
 const receipts = new Set<string>()
 function replyKey(id: string, reply: UnreadReply) {
   return JSON.stringify([id, reply.turnId, reply.itemId])
+}
+const unreadRows = computed(() => shared && !props.busy && !listError.value
+  ? threads.value.filter(row => row.unreadReply && !row.running && (!row.sharedPin || row.pinned))
+  : [])
+const unreadCount = computed(() => drawerOpen.value ? 0 : unreadRows.value.length)
+const alertKey = ref('')
+const replyAlert = computed(() => alertKey.value && selectedId.value && !(isNarrow.value && drawerOpen.value)
+  ? unreadRows.value.find(row => row.id !== selectedId.value && replyKey(row.id, row.unreadReply!) === alertKey.value)
+  : undefined)
+let alertTimer: number | undefined
+// A newly discovered row (including its first deferred lookup) is a baseline.
+// Keep only identities from this account's current authorized list.
+let knownReplies = new Map<string, string>()
+function trackReplies() {
+  const pending = new Set(loadedPages.flatMap(page => page.unreadPending ?? []))
+  const next = new Map<string, string>()
+  for (const row of sourceThreads.value) {
+    const key = row.unreadReply ? replyKey(row.id, row.unreadReply) : ''
+    if (!key && pending.has(row.id) && !knownReplies.has(row.id)) continue
+    next.set(row.id, key)
+    if (!key || !knownReplies.has(row.id) || knownReplies.get(row.id) === key ||
+        row.id === selectedId.value || !selectedId.value || document.hidden || props.busy ||
+        (isNarrow.value && drawerOpen.value)) continue
+    alertKey.value = key
+    chrome.reveal()
+    window.clearTimeout(alertTimer)
+    alertTimer = window.setTimeout(() => { alertKey.value = '' }, 10000)
+  }
+  knownReplies = next
+}
+watch(selectedId, () => { alertKey.value = '' })
+function openReply(row: Thread) {
+  if (!row.unreadReply || action.value || checking.value || props.busy) return
+  const id = row.id
+  notice = { id, scope: props.scope, kind: 'reply', turnId: row.unreadReply.turnId, itemId: row.unreadReply.itemId, at: Date.now(),
+    fallback: () => { if (selectedId.value === id) actionError.value = '暂时无法定位该回复，请核对会话。' } }
+  selectOpened(id)
+}
+function pushArrived(event: MessageEvent) {
+  if (event.origin && event.origin !== location.origin) return
+  if (document.hidden || props.busy) return
+  if (event.data?.type === 'inbox-arrived' || event.data?.type === 'reply-arrived') refreshActivity()
 }
 function filterReceipt(id: string, snapshot: { unreadReply?: UnreadReply }) {
   if (snapshot.unreadReply && receipts.has(replyKey(id, snapshot.unreadReply))) delete snapshot.unreadReply
@@ -1908,6 +1953,7 @@ onMounted(() => {
   window.addEventListener('online', online)
   window.addEventListener('offline', offline)
   document.addEventListener('visibilitychange', visibilityChanged)
+  if (shared && !remoteShared) navigator.serviceWorker?.addEventListener('message', pushArrived)
   timer = window.setInterval(() => {
     if (document.hidden || props.busy || action.value || checking.value) return
     ++pollCount
@@ -1925,6 +1971,8 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   clearTimeout(pinTimer)
+  window.clearTimeout(alertTimer)
+  if (shared && !remoteShared) navigator.serviceWorker?.removeEventListener('message', pushArrived)
   saveReading()
   window.removeEventListener('pagehide', saveReading)
   destroyed = true
@@ -1948,9 +1996,14 @@ onBeforeUnmount(() => {
 
     <div ref="phoneTop"  class="phone-top" :inert="immersive">
       <header class="phone-header session-header">
+        <div v-if="replyAlert" class="reply-alert" role="status">
+          <button type="button" :disabled="!!action || checking" @click="openReply(replyAlert)">新回复 · {{ titleOf(replyAlert) }}</button>
+          <button type="button" aria-label="关闭新回复提醒" @click="alertKey = ''"><X :size="16" /></button>
+        </div>
         <button ref="menuButton" class="phone-icon phone-menu" type="button" aria-label="最近会话"
           aria-controls="phone-navigation" :aria-expanded="drawerOpen" @click="toggleDrawer">
           <X v-if="drawerOpen" :size="21" /><Menu v-else :size="21" />
+          <span v-if="unreadCount" class="reply-count" role="status" :aria-label="unreadCount + ' 条会话有未读回复'">{{ unreadCount > 99 ? '99+' : unreadCount }}</span>
         </button>
         <WorkspaceHeading web :shared="shared" :full-access="detail?.fullAccess" :context="shared && devices?.autoShared.value && selectedId ? undefined : hostAlias || host"
           :title="selected ? titleOf(selected) : !selectedId ? (creating ? '新建会话' : '会话工作区') : undefined" />
@@ -2344,6 +2397,7 @@ onBeforeUnmount(() => {
               <div class="phone-tools">
                 <div v-if="!limitedPin" class="phone-model-options">
                   <QuickSwitch v-if="!isNarrow || !drawerOpen" :items="threads" :current="selectedId"
+                    :unread-rows="unreadRows" :unread-count="unreadCount"
                     :ready="!!detail" :disabled="busy || !!action || checking || !!listError"
                     :open-request="openRequest" :open-review="openReview" @select="selectOpened" />
                   <PhonePicker :models="models" :model="pickedModel"

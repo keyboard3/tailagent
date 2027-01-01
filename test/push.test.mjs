@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, stat, symlink } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import test from 'node:test';
@@ -181,6 +181,8 @@ test('validates requests, bounds devices, and keeps push state private', async t
   if (!windows) {
     const insecure = join(parent, 'insecure');
     await mkdir(insecure, { mode: 0o755 });
+    // A restrictive process umask would otherwise make the empty fixture private.
+    await chmod(insecure, 0o755);
     await assert.rejects(createPush({ gateway: {}, root: insecure, subject }), /本地状态/);
   }
   const linked = join(parent, 'linked');

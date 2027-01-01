@@ -425,8 +425,8 @@ async function sharedPinTurn(turn, ownsSubmission) {
 }
 
 // The list and the detail view must agree on which reply can be marked read.
-async function replyFromTurn(turn, earliest, headOnly, imageVisible) {
-  if (!turn?.id || turn.status !== 'completed' || turn.error != null ||
+async function replyFromTurn(turn, earliest, headOnly, imageVisible, textOnly = false) {
+  if (!turn?.id || turn.status !== 'completed' || turn.error != null || turn.hidden || turn.restricted ||
       (turn.itemsView != null && turn.itemsView !== 'full')) return;
   const completedAt = Number.isSafeInteger(turn.completedAt) && turn.completedAt > 0 ? turn.completedAt * 1000 : 0;
   const lastMessage = lastVisibleAgentMessage(turn);
@@ -439,6 +439,7 @@ async function replyFromTurn(turn, earliest, headOnly, imageVisible) {
     if (!headOnly && (at < earliest || at <= 0)) continue;
     const entry = publicItem(item, turn.status, lastMessage, automation);
     if (entry?.kind !== 'answer') continue;
+    if (textOnly && (item.type === 'imageGeneration' || !entry.text?.trim())) continue;
     if (item.type === 'imageGeneration') {
       if (!await imageVisible(item, entry)) continue;
     } else if (!entry.text.trim() && !entry.questions?.length) {
@@ -472,7 +473,8 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     prepareInput,
     recent: async () => (await threadPage({ limit: 100, useStateDbOnly: true })).data.filter(isOrdinary)
   });
-  const sharedPinWrites = !!(controls && !windows && allowedPins && allowSharedPinWrites === true);
+  const pinReads = !!(controls && !windows && allowedPins);
+  const sharedPinWrites = pinReads && allowSharedPinWrites === true;
   const sharedPinSession = sharedPinWrites && allowSharedPinSession === true;
   const pinCapabilities = { sharedPin: true, ...(sharedPinWrites && { sharedPinWritable: true }),
     ...(sharedPinSession && { sharedPinSession: true }) };
@@ -782,18 +784,32 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     return { id, title, updatedAt, pinned: true, canPin: sharedPinWrites, ...pinCapabilities };
   }
 
-  async function withSharedPins(page) {
+  async function withSharedPins(page, receiptMissing) {
     try {
       const current = new Map(page.threads.map(row => [row.id, row]));
       const all = await pinnedThreads(false);
-      const allowed = await authorizedPins(all.threads);
+      let allowed = await authorizedPins(all.threads);
+      const unread = new Map();
+      if (receiptMissing && allowed.length) {
+        const rows = allowed.map(t => notificationRow(t, all.readStates));
+        const replies = await readPinPage(rows);
+        for (const reply of replies) {
+          if (await receiptMissing(reply.thread.id, reply)) unread.set(reply.thread.id, reply);
+        }
+        // Reads can outlive a grant. Drop revoked pins before merging summaries.
+        const live = new Set((await notificationPins()).map(row => row.id));
+        allowed = allowed.filter(row => live.has(row.id));
+      }
       const extra = allowed.filter(thread => !current.has(thread.id));
       const ids = new Set(allowed.map(row => row.id));
       const canReorderPins = sharedPinWrites && ids.size >= 2 &&
         page.threads.every(row => !row.pinned || ids.has(row.id));
-      if (!extra.length && !canReorderPins) return page;
+      if (!extra.length && !canReorderPins && !unread.size) return page;
       const ordered = new Map();
       for (const thread of extra) current.set(thread.id, pinSummary(thread));
+      for (const [id, { turnId, itemId }] of unread) {
+        if (ids.has(id)) current.get(id).unreadReply = { turnId, itemId };
+      }
       for (const { id } of all.threads) {
         const row = current.get(id);
         if (row?.pinned) ordered.set(id, row);
@@ -817,12 +833,17 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     throw failure(404, '找不到当前可访问的会话。');
   }
 
-  async function requireSharedPin(id) {
-    if (sharedPinWrites) {
+  async function readablePin(id) {
+    if (pinReads) {
       const { threads } = await pinnedThreads(false, id);
       const [pin] = await authorizedPins(threads.filter(row => row.id === id));
-      if (pin) return pin;
+      return pin;
     }
+  }
+
+  async function requireSharedPin(id) {
+    const pin = sharedPinWrites && await readablePin(id);
+    if (pin) return pin;
     throw failure(404, '找不到当前可访问的置顶会话。');
   }
 
@@ -942,7 +963,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       }));
   }
 
-  async function readReply(id, earliest, imageContext, headOnly = false) {
+  async function readReply(id, earliest, imageContext, headOnly = false, textOnly = false) {
     let cursor = null;
     const seenCursors = new Set();
     let projectRead;
@@ -956,7 +977,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
             if (await images.publish({ id, turnId: turn.id, itemId: item.id, source, project })) return true;
           }
           return false;
-        });
+        }, textOnly);
         if (reply) return reply;
       }
       if (nextCursor === null) break;
@@ -1003,10 +1024,81 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     return verified;
   }
 
+  let pinSince = Promise.resolve(Date.now());
+  async function freshPinReply(reply) {
+    if (reply?.at >= await pinSince) return reply;
+  }
+
+  // Neither Desktop's read cursor nor the sender identifies who saw a shared
+  // reply. Only the viewing account's receipt can clear it after activation.
+  async function notificationReply(id, allowNative = false) {
+    const access = await readScope(id, pinReads);
+    const pin = access.pin || (pinReads && access.thread?.section?.id === pinnedSection && await readablePin(id));
+    if (!pin && !access.unread) return;
+    const reply = await readReply(id, 0, undefined, true, !!access.pin && !sharedPinSession);
+    if (!pin) return reply;
+    if (!await readablePin(id)) return;
+    return allowNative && access.unread ? reply : freshPinReply(reply);
+  }
+
+  function notificationRow(t, readStates) {
+    return {
+      id: t.id, name: t.name, updatedAt: t.updatedAt, revision: readStates?.[t.id]?.revision,
+      unread: hasUnread(t, readStates),
+      ...(pinReads && sectionPinState(t.section) === true && { privatePin: true }),
+      status: t.status?.type === 'active' ? activeStatus(t.status.activeFlags) : t.status?.type
+    };
+  }
+
+  async function notificationPins() {
+    const { threads, readStates } = await pinnedThreads(false);
+    return (await authorizedPins(threads)).map(t => ({
+      ...notificationRow(t, readStates), notificationPin: true, unread: true
+    }));
+  }
+
   let pageCache;
   const pageReads = Array(4).fill(Promise.resolve());
   let lane = 0;
-  async function pageReplies(threads, { indexed = false } = {}) {
+  // Cache only reply identifiers, never grants or read receipts. Both callers
+  // validate the complete set of pins before and after this bounded lookup.
+  let pinCache;
+  async function readPinPage(rows) {
+    const key = JSON.stringify([await identity(sharedTransport), sharedEvents.epoch]);
+    if (pinCache?.key !== key) pinCache = { key, entries: new Map() };
+    const { entries } = pinCache;
+    const since = await pinSince;
+    const pending = rows.map(thread => {
+      if (thread.updatedAt > 0 && thread.updatedAt * 1000 + 999 < since) return;
+      const cached = entries.get(thread.id);
+      const version = JSON.stringify([thread.updatedAt, thread.revision, thread.status]);
+      if (cached?.version === version && cached.until > Date.now()) return cached.result;
+      const slot = lane++ % pageReads.length;
+      const entry = { version, until: Infinity };
+      entry.result = pageReads[slot].then(async () => {
+        const restricted = !sharedPinSession && !await currentScope(thread.id);
+        const reply = await freshPinReply(await readReply(thread.id, 0, undefined, true, restricted));
+        entry.until = thread.updatedAt > 0 && thread.updatedAt * 1000 < Date.now() - 2000 ? Date.now() + 15000 : 0;
+        return reply && { thread: { id: thread.id }, ...reply };
+      }).catch(() => { entry.until = 0; });
+      pageReads[slot] = entry.result;
+      entries.set(thread.id, entry);
+      if (entries.size > 256) entries.delete(entries.keys().next().value);
+      return entry.result;
+    });
+    return (await Promise.all(pending)).filter(Boolean);
+  }
+
+  async function pageReplies(threads, { indexed = false, receipt = false } = {}) {
+    if (pinReads && threads.some(t => t.notificationPin)) {
+      const wanted = new Set(threads.filter(t => t.notificationPin).map(row => row.id));
+      const rows = (await notificationPins()).filter(t => wanted.has(t.id));
+      const replies = await readPinPage(rows);
+      const regular = threads.filter(t => !t.notificationPin);
+      const own = regular.length ? await pageReplies(regular, { indexed }) : [];
+      const live = new Set((await notificationPins()).map(row => row.id));
+      return own.concat(replies.filter(row => live.has(row.thread.id)));
+    }
     const account = await identity(sharedTransport);
     const key = JSON.stringify([account, sharedEvents.epoch]);
     let batch;
@@ -1014,12 +1106,16 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     const { entries } = pageCache;
     const pending = threads.map(thread => {
       // Without a list timestamp, recheck Desktop read state on every request.
-      const cacheable = thread.updatedAt > 0 && !thread.running;
+      const cacheable = !receipt && thread.updatedAt > 0 && !thread.running;
       const cached = cacheable && entries.get(thread.id);
       if (cached && cached.updatedAt === thread.updatedAt && cached.until > Date.now()) return cached.result;
       const entry = { updatedAt: thread.updatedAt, until: Infinity };
       const slot = lane++ % pageReads.length;
       entry.result = pageReads[slot].then(async () => {
+        if (pinReads && receipt) {
+          const reply = await notificationReply(thread.id, true);
+          return reply && { thread, ...reply };
+        }
         // A missing local receipt alone does not imply a new reply.
         let unread;
         if (indexed && windows && windowsIndexHome && threads.length > 1) {
@@ -1153,7 +1249,8 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       activeTurns = active;
       terminalTurns = terminal;
       events.sort((a, b) => b.at - a.at || a.threadId.localeCompare(b.threadId));
-      return { events, titles: new Map([...distinct].map(([id, thread]) => [id, thread.name])) };
+      return { events, titles: new Map([...distinct].map(([id, thread]) =>
+        [id, pinReads && sectionPinState(thread.section) === true ? undefined : thread.name])) };
     }
 
     return async function taskNotifications(details) {
@@ -1378,7 +1475,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
   }
 
   async function loadHistory(id, cursor, { currentOnly, includeSharedPins, ownsSubmission, verify, loadSettings, generation, historyOnly, includeUnread }) {
-    const { scope, pin, unread } = await readScope(id, !currentOnly || includeSharedPins, !!(currentOnly && verify && generation));
+    const { scope, pin, unread, thread: discovered } = await readScope(id, !currentOnly || includeSharedPins, !!(currentOnly && verify && generation));
     const sessionPin = currentOnly && scope === 'other' && sessionAllowed(verify);
     if (currentOnly && scope === 'other' && !sessionPin) {
       // Project only text. Never resume, subscribe, publish attachments or inspect the worktree.
@@ -1386,6 +1483,8 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       const turns = await Promise.all([...new Map(data.map(turn => [turn.id, turn])).values()]
         .reverse().map(turn => sharedPinTurn(turn, ownsSubmission)));
       const latest = data[0];
+      if (!cursor && includeUnread) pinCache?.entries.delete(id);
+      const reply = !cursor && includeUnread && await freshPinReply(await replyFromTurn(latest, 0, true, null, true));
       let access;
       const state = sharedPinWrites && !cursor && !sending.has(id)
         ? await sharedState(id, latest, async () => {
@@ -1402,6 +1501,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       const reason = !sharedPinWrites ? '其他账号的置顶会话仅供查看。' : !state ? '暂时无法确认共享连接或当前轮次。'
         : state.active ? '请等待当前轮次完成。' : state.queued ? queueBlocked : '';
       return { turns, nextCursor, sharedPin: true, writable: !reason, reason,
+        ...(reply && { unreadReply: { turnId: reply.turnId, itemId: reply.itemId } }),
         ...(sharedPinWrites && { sharedPinWritable: true }),
         ...(state && { shared: { active: state.active, turnId: state.turnId, ...(access && { access }) } }) };
     }
@@ -1497,14 +1597,15 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
         ? await readContextUsage({ home: dirname(dirname(rolloutRoot)), path: thread.path, id }) : measured;
       if (usage) page.contextUsage = usage;
     }
-    if (currentOnly && !sessionPin && !cursor && includeUnread) {
+    if (currentOnly && !cursor && includeUnread) {
       // This request already checked ownership. Never reuse that check across requests.
       pageCache?.entries.delete(id);
-      if (unread) {
+      pinCache?.entries.delete(id);
+      if (unread || sessionPin || (pinReads && discovered?.section?.id === pinnedSection && await readablePin(id))) {
         const latest = turns.at(-1);
         const reply = await replyFromTurn(data[0], 0, true, item =>
           latest?.items.some(entry => entry.id === item.id && entry.images?.length));
-        if (reply) page.unreadReply = { turnId: reply.turnId, itemId: reply.itemId };
+        if (reply && (unread || await freshPinReply(reply))) page.unreadReply = { turnId: reply.turnId, itemId: reply.itemId };
       }
     }
     if (currentOnly && !cursor && scope === 'current') {
@@ -1616,7 +1717,13 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
 
   return {
     shared: controls && {
-      withSharedPins: allowedPins && !windows ? withSharedPins : undefined,
+      withSharedPins: pinReads ? withSharedPins : undefined,
+      startPinUnread: pinReads ? since => { pinSince = since; } : undefined,
+      notificationPins: pinReads ? notificationPins : undefined,
+      resolveReadablePin: pinReads ? async id => {
+        const pin = await readablePin(threadId(id));
+        return pin ? pinSummary(pin) : null;
+      } : undefined,
       canWritePin: sharedPinWrites ? async id => !!await requireSharedPin(threadId(id)).catch(() => null) : undefined,
       resolveSessionPin: sharedPinSession ? async id => {
         try {
@@ -1646,25 +1753,21 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
       },
       replies: sharedReplies,
       taskNotifications: sharedTaskNotifications,
-      // 只采用当前账号已有的会话名称，不从首条消息或工作目录生成推送标题。
       async notificationThreads() {
         const page = await notificationPage();
-        return {
-          threads: page.data.filter(t => isOrdinary(t) && chatSources.includes(t.source) && t.attachedToThreadId == null)
-            .map(t => ({
-              id: t.id, name: t.name, updatedAt: t.updatedAt, revision: page.readStates?.[t.id]?.revision,
-              unread: hasUnread(t, page.readStates),
-              status: t.status?.type === 'active' ? activeStatus(t.status.activeFlags) : t.status?.type
-            })),
-          signals: sharedEvents.pendingSignals()
-        };
+        const rows = page.data.filter(t => isOrdinary(t) && chatSources.includes(t.source) && t.attachedToThreadId == null)
+          .map(t => notificationRow(t, page.readStates));
+        const threads = new Map(rows.map(row => [row.id, row]));
+        if (pinReads) {
+          for (const pin of await notificationPins()) {
+            if (!threads.has(pin.id)) pin.sharedPin = true;
+            threads.set(pin.id, pin);
+          }
+        }
+        return { threads: [...threads.values()], signals: sharedEvents.pendingSignals() };
       },
       notificationTurn: readTaskTurn,
-      async notificationReply(id) {
-        // 投递前重新核对桌面已读状态和最新一轮，跳过页面列表的短期缓存。
-        if (!(await readScope(id, false)).unread) return;
-        return readReply(id, 0, undefined, true);
-      },
+      notificationReply: id => notificationReply(id),
       pageReplies,
       previewList: windows && windowsIndexHome ? previewList : undefined,
       indexExtension: windows && windowsIndexHome ? indexExtension : undefined,
