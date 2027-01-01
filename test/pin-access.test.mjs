@@ -103,6 +103,16 @@ function fixture(t) {
 
 const options = { currentOnly: true, verify: async () => {}, includeSharedPins: true };
 
+test('shared pin lists expose runtime changes without disclosing active flags', async t => {
+  const { gateway, thread } = fixture(t);
+  for (const [type, running] of [['active', true], ['idle', false], ['active', true], ['notLoaded', undefined]]) {
+    thread.status = { type, activeFlags: ['waitingOnApproval'] };
+    const { threads: [pin] } = await gateway.shared.withSharedPins({ threads: [] });
+    assert.equal(pin.running, running);
+    assert.equal('attention' in pin || 'status' in pin, false);
+  }
+});
+
 test('shared pins add only safe summaries and text, even with legacy sending enabled', async t => {
   const { gateway, state } = fixture(t);
   const own = { id: randomUUID() };

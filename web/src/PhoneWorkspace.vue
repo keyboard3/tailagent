@@ -366,13 +366,18 @@ const currentActivity = computed(() => {
   const snapshot = detail.value
   if (snapshot && (snapshot.activityRevision ?? 0) >= listActivityRevision.value) return snapshot
 })
+function isThreadRunning(thread: Thread) {
+  // Read-only pin details omit the active turn even while it is running.
+  if (thread.id === selectedId.value && currentActivity.value && !readOnlyPin.value) return !!activeId.value
+  return !!thread.running
+}
 const groups = computed(() => {
   const running: Thread[] = [], unread: Thread[] = [], pinned: Thread[] = [], recent: Thread[] = []
   for (const thread of threads.value) {
     const current = thread.id === selectedId.value ? currentActivity.value : undefined
     if (thread.pinned) pinned.push(thread)
     if (thread.sharedPin && (!shared || !thread.pinned)) continue
-    if (current ? activeId.value : thread.running) running.push(thread)
+    if (isThreadRunning(thread)) running.push(thread)
     else if (current ? current.unreadReply : thread.unreadReply) unread.push(thread)
     else if (!thread.pinned) recent.push(thread)
   }
@@ -1818,9 +1823,8 @@ function trackReplies() {
         row.id === selectedId.value || !selectedId.value || document.hidden || props.busy ||
         (isNarrow.value && drawerOpen.value)) continue
     alertKey.value = key
-    chrome.reveal()
     window.clearTimeout(alertTimer)
-    alertTimer = window.setTimeout(() => { alertKey.value = '' }, 10000)
+    alertTimer = window.setTimeout(() => { alertKey.value = '' }, immersive.value ? 3000 : 10000)
   }
   knownReplies = next
 }
@@ -1993,10 +1997,11 @@ onBeforeUnmount(() => {
     @pointerdown.capture="chrome.onPointerDown" @focusin="chrome.onFocus" @focusout="chrome.onBlur"
     @compositionstart="chrome.onCompositionStart" @compositionend="chrome.onCompositionEnd" @keydown="onKey">
     <ConversationLinkDialog v-if="shared" ref="linkPanel" />
+    <div v-if="immersive && replyAlert" class="reading-reply" role="status">新回复 · {{ titleOf(replyAlert) }}</div>
 
     <div ref="phoneTop"  class="phone-top" :inert="immersive">
       <header class="phone-header session-header">
-        <div v-if="replyAlert" class="reply-alert" role="status">
+        <div v-if="!immersive && replyAlert" class="reply-alert" role="status">
           <button type="button" :disabled="!!action || checking" @click="openReply(replyAlert)">新回复 · {{ titleOf(replyAlert) }}</button>
           <button type="button" aria-label="关闭新回复提醒" @click="alertKey = ''"><X :size="16" /></button>
         </div>
@@ -2114,14 +2119,14 @@ onBeforeUnmount(() => {
               :pin-order="pinOrder" @move="movePin(thread.id, $event)"
               :thread="thread" :selected="thread.id === selectedId" :disabled="!!action || checking"
               :busy="busy || !!pinning || !!action || checking" :waiting="pinning === thread.id"
-              :running="!!(thread.id === selectedId && currentActivity ? activeId : thread.running)"
+              :running="isThreadRunning(thread)"
               :unread="!!(thread.id === selectedId && currentActivity ? currentActivity.unreadReply : thread.unreadReply)"
               @select="selectOpened(thread.id)" @toggle-pin="togglePin(thread)" />
           </template>
           <PinnedThreadRow v-else-if="group.name === '处理中'" v-for="thread in group.rows" :key="thread.id"
               :thread="thread" :selected="thread.id === selectedId" :disabled="!!action || checking"
               :busy="busy || !!pinning || !!action || checking" :waiting="pinning === thread.id"
-              :running="!!(thread.id === selectedId && currentActivity ? activeId : thread.running)"
+              :running="isThreadRunning(thread)"
               :unread="!!(thread.id === selectedId && currentActivity ? currentActivity.unreadReply : thread.unreadReply)"
               :subtitle="thread.project ? projectLabel(thread.project) : undefined"
               @select="selectOpened(thread.id)" @toggle-pin="togglePin(thread)">

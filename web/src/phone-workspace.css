@@ -74,6 +74,12 @@
   position: absolute; top: 0; right: -3px; border-radius: 10px; padding: 2px 5px;
   background: #1265c7; color: white; font-size: 10px; font-weight: 700; line-height: 13px;
 }
+.reading-reply {
+  position: absolute; z-index: 3; top: calc(env(safe-area-inset-top) + 8px); right: max(12px, env(safe-area-inset-right));
+  max-width: 60%; padding: 5px 10px; border-radius: 16px; background: var(--raised);
+  color: var(--ink); font-size: 12px; box-shadow: 0 2px 8px #0002; pointer-events: none;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
 .reply-alert {
   position: absolute; z-index: 1; top: calc(100% + 10px);
   left: 50%; transform: translateX(-50%); display: flex; max-width: calc(100% - 32px);

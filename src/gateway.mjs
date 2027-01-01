@@ -788,8 +788,9 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
   }
 
   function pinSummary(thread) {
-    const { id, title, updatedAt } = threadSummary(thread);
-    return { id, title: thread.pinDisplayTitle ?? title, updatedAt, pinned: true, canPin: sharedPinWrites, ...pinCapabilities };
+    const { id, title, updatedAt, running } = desktopSummary(thread);
+    return { id, title: thread.pinDisplayTitle ?? title, updatedAt, pinned: true, canPin: sharedPinWrites,
+      ...(running !== undefined && { running }), ...pinCapabilities };
   }
 
   // Sorting must not mark a reply read, publish media, or use the notification cutoff.

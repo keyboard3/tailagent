@@ -113,7 +113,7 @@ try {
     }
     if (req.method() === 'GET') {
       if (path === root + '/threads') {
-        const foreign = { ...pin, unreadReply, sharedPin: true, canPin: writable, sharedPinWritable: writable, sharedPinSession: session }
+        const foreign = { ...pin, running, unreadReply, sharedPin: true, canPin: writable, sharedPinWritable: writable, sharedPinSession: session }
         const pins = !writable ? [foreign] : unpinned || omitted ? [own] : moved ? [own, foreign] : [foreign, own]
         return send({ canReorderPins: other && writable && !unpinned, threads: other ? [personal, ...pins] : [{ ...pin, canPin: true }] })
       }
@@ -132,7 +132,7 @@ try {
         unreadReply,
         sharedPinSession: session && other,
         sharedPin: other, sharedPinWritable: other && writable, fullAccess: other && writable,
-        activeId: other && running ? sentTurn : null,
+        activeId: other && writable && running ? sentTurn : null,
         blocked: other && !session && running ? '请等待当前轮次完成。' : other && !writable ? '其他账号的置顶会话仅供查看。' : '', settings: session ? settings : {},
         requests: approval ? [{ id: approvalId, kind: 'approval', title: '测试审批', detail: '模拟操作' }] : [],
         turns: [{ id: turn, status: interrupted && !unreadReply ? 'interrupted' : 'completed', editItemId: 'user', items: [
@@ -154,9 +154,18 @@ try {
     errors.push(req.method() + ' ' + path)
     return route.fulfill({ status: 404, json: {} })
   })
+  running = true
   await page.goto(origin)
   const row = page.locator('[data-group="已置顶"] [data-thread-id="' + pin.id + '"]')
   await row.getByText('其他账号 · 只读').waitFor()
+  const spinner = row.locator('.pin-state.phone-spin')
+  await spinner.waitFor()
+  running = false
+  await spinner.waitFor({ state: 'detached' })
+  running = true
+  await spinner.waitFor()
+  running = false
+  await spinner.waitFor({ state: 'detached' })
   await row.locator('.unread-dot').waitFor()
   await page.locator('[data-group="未读回复"]').getByText(pin.title).waitFor()
   await page.getByRole('button', { name: '切换设备', exact: true }).click()
@@ -172,9 +181,20 @@ try {
   await page.locator('.quick-trigger').click()
   await page.locator('.quick-row').getByText(pin.title, { exact: false }).waitFor()
   await page.getByRole('button', { name: '关闭常用会话' }).click()
-  unreadReply = { turnId: turn, itemId: 'answer' }
+  unreadReply = { turnId: turn, itemId: 'reading' }
   const pushReply = () => page.evaluate(data => navigator.serviceWorker.dispatchEvent(
     new MessageEvent('message', { origin: location.origin, data })), { type: 'reply-arrived', threadId: pin.id, ...unreadReply })
+  await page.getByText('个人历史').hover()
+  await page.mouse.wheel(0, 120)
+  await page.locator('.phone-reading').waitFor()
+  await pushReply()
+  await page.locator('.phone-reading .reading-reply').waitFor()
+  assert.equal(await page.locator('dialog[open], .reply-alert').count(), 0)
+  await page.locator('.reading-reply').waitFor({ state: 'detached' })
+  await page.locator('.phone-reading').waitFor()
+  await page.getByText('个人历史').click()
+  await page.locator('.quick-trigger .reply-count').waitFor()
+  unreadReply = { turnId: turn, itemId: 'answer' }
   await pushReply()
   await page.locator('.reply-alert').getByText('新回复 · ' + pin.title).click()
   await page.getByText('置顶历史').waitFor()
@@ -189,6 +209,10 @@ try {
   await page.getByText('置顶历史').waitFor()
   assert.equal(await page.getByRole('dialog', { name: '通知待办' }).count(), 0)
   await page.getByText('其他账号的置顶会话仅供查看。').waitFor()
+  running = true
+  await spinner.waitFor({ timeout: 20000 })
+  running = false
+  await spinner.waitFor({ state: 'detached', timeout: 20000 })
   assert.equal(await page.locator('.phone-composer, .pin-button, .phone-folder').count(), 0)
   // A system notification targets the local workspace. Return to the combined list.
   await page.getByRole('button', { name: '切换设备', exact: true }).click()
