@@ -33,6 +33,19 @@ const list = ref<HTMLElement>()
 const closeButton = ref<HTMLButtonElement>()
 const active = ref<Kind>()
 let opener: HTMLButtonElement | undefined
+const dropdown = computed(() => !props.settingsRows && (active.value === 'model' || active.value === 'effort'))
+watch(dropdown, (enabled, _, cleanup) => {
+  if (!enabled) return
+  function position() {
+    if (!opener || !panel.value) return
+    const rect = opener.getBoundingClientRect()
+    panel.value.style.setProperty('--trigger-left', rect.left + 'px')
+    panel.value.style.setProperty('--trigger-top', rect.top + 'px')
+  }
+  position()
+  window.addEventListener('resize', position)
+  cleanup(() => window.removeEventListener('resize', position))
+}, { flush: 'post' })
 const accessOptions = [
   { value: 'default', label: 'Codex 默认权限', disabled: false },
   { value: 'full', label: '完整访问', disabled: false },
@@ -230,7 +243,7 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
   </button>
 
   <Teleport to="body">
-    <dialog ref="panel" class="picker-sheet" :class="{ searchable }" :aria-label="title"
+    <dialog ref="panel" class="picker-sheet" :class="{ searchable, dropdown, 'effort-menu': active === 'effort' }" :aria-label="title"
       @click.self="dismissBackdrop" @close="restoreFocus">
       <header class="picker-header">
         <h2>{{ title }}</h2>
@@ -413,6 +426,31 @@ watch([modelDisabled, effortDisabled], ([noModel, noEffort]) => {
 .session-settings .picker-trigger:focus-visible { outline-offset: -3px; border-radius: 12px; }
 @media (min-width: 701px) {
   .picker-sheet { inset: 0; margin: auto; border-radius: 20px; border-block-end: 1px solid var(--line); }
+  .picker-trigger:is(.model-trigger, .effort-trigger), .dropdown .picker-option, .dropdown .model-search, .dropdown .model-group {
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 400;
+  }
+  .picker-trigger[aria-expanded="true"] { background: var(--control-active); }
+  .picker-sheet.dropdown {
+    --menu-width: 288px;
+    inset: auto auto calc(100% - var(--trigger-top) + 6px) clamp(8px, var(--trigger-left), 100% - var(--menu-width) - 8px);
+    margin: 0;
+    inline-size: var(--menu-width);
+    max-block-size: min(380px, var(--trigger-top) - 14px);
+    padding: 5px;
+    border-radius: 12px;
+    box-shadow: 0 6px 24px #0002, 0 1px 4px #0001;
+  }
+  .picker-sheet.effort-menu { --menu-width: 184px; }
+  .dropdown::backdrop { background: transparent; }
+  .dropdown .picker-header { display: none; }
+  .dropdown .picker-options { gap: 2px; padding: 0; }
+  .dropdown .picker-option { min-block-size: 34px; padding: 6px 10px; border: 0; border-radius: 7px; }
+  .dropdown .picker-option[aria-pressed="true"] { background: var(--control-active); }
+  .dropdown .picker-option svg { width: 16px; height: 16px; }
+  .dropdown .model-search { margin: 2px 2px 6px; min-height: 34px; }
 }
 @media (hover: hover) {
   .picker-trigger:not(:disabled):hover,

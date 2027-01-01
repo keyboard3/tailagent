@@ -859,7 +859,8 @@ onBeforeUnmount(()=>{
             <p v-if="current.notice" role="status">{{ current.notice }}</p>
           </template>
         </div>
-        <JumpToLatest :key="current?.id" :message="transcript.at(-1)?.index" @follow="follow" />
+        <JumpToLatest :key="current?.id" :composer-visible="small && !immersive && !!current && !current.channel"
+          :message="transcript.at(-1)?.index" @follow="follow" />
       </div>
       <footer class="phone-composer-wrap" ref="footer" :inert="immersive">
         <ToolPermission v-if="current?.permission" :key="current.permission.id" :request="current.permission"

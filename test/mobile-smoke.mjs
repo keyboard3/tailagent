@@ -181,6 +181,9 @@ try {
   await page.getByText('收到。',{exact:true}).waitFor();
   await page.waitForFunction(()=>{const el=document.querySelector('.timeline');return el.scrollHeight-el.scrollTop-el.clientHeight<3});
   await page.locator('.timeline').evaluate(el=>{el.scrollTop=10});
+  await page.locator('.jump-button').waitFor({state:'attached'});
+  assert.equal(await page.locator('.jump-button').isVisible(),false);
+  await timeline.dispatchEvent('wheel',{deltaY:-100});
   await page.locator('.jump-button').waitFor();
   turns.push({id:'c',status:'completed',items:[{id:'7',kind:'answer',text:'桌面更新'}]});
   await page.getByText('桌面更新',{exact:true}).waitFor();

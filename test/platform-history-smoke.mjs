@@ -82,6 +82,16 @@ async function scene(companion,mobile){
     assert.equal(await page.getByText('之前的问题',{exact:true}).count(),1)
     const timeline=page.locator('.ext-timeline'),jump=page.locator('.jump-button')
     await timeline.evaluate(el=>{el.scrollTop=0})
+    if(mobile){
+      await jump.waitFor({state:'attached'})
+      await page.locator('.phone-send').waitFor()
+      assert.equal(await jump.isVisible(),false)
+      await timeline.dispatchEvent('wheel',{deltaY:-100})
+      await jump.waitFor()
+      await timeline.dispatchEvent('click')
+      assert.equal(await jump.isVisible(),false)
+      await timeline.dispatchEvent('wheel',{deltaY:-100})
+    }
     await jump.waitFor()
     const bounds=await timeline.boundingBox(),arrow=await jump.boundingBox()
     assert.equal(arrow.width,40)
@@ -95,7 +105,10 @@ async function scene(companion,mobile){
       return el.scrollHeight-el.clientHeight-el.scrollTop<3
     })
     await jump.waitFor({state:'hidden'})
-    if(mobile)await enter('会话列表')
+    if(mobile){
+      await timeline.dispatchEvent('click')
+      await enter('会话列表')
+    }
     removed=true
     await enter('刷新会话')
     await page.getByText('请选择或新建会话。').waitFor({state:'attached'})

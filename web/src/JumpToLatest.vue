@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowDown } from 'lucide-vue-next'
 
-const props = defineProps<{ message?: string | number }>()
+const props = defineProps<{ message?: string | number; composerVisible: boolean }>()
 const emit = defineEmits<{ follow: [] }>()
 const anchor = ref<HTMLElement>()
 const visible = ref(false)
@@ -83,7 +83,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="anchor" class="latest-anchor">
+  <div ref="anchor" class="latest-anchor" :class="{ covered: composerVisible }">
     <button v-if="visible" type="button" class="jump-button" :class="{ bright, pending }"
       :aria-label="pending ? '回到底部，有新消息' : '回到底部'" title="回到底部" @click.stop="jump">
       <ArrowDown :size="20" aria-hidden="true" />
@@ -93,6 +93,11 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .latest-anchor { position: sticky; bottom: 0; height: 0; z-index: 3; overflow-anchor: none; }
+.latest-anchor.covered { visibility: hidden; }
+/* Wait for the composer to slide away, but hide immediately when it returns. */
+@media (prefers-reduced-motion: no-preference) {
+  .latest-anchor:not(.covered) { transition: visibility 0s 180ms; }
+}
 .latest-anchor .jump-button {
   position: absolute; right: max(16px, env(safe-area-inset-right)); bottom: max(12px, env(safe-area-inset-bottom));
   display: grid; place-items: center; width: 40px; height: 40px; padding: 0;

@@ -64,6 +64,24 @@ async function exercise(touch) {
   }
   await page.locator('[data-thread-id="' + row.id + '"] .phone-thread').first().click()
   const button = name => page.getByRole('button', { name, exact: true })
+  if (!touch) {
+    for (const selector of ['.model-trigger', '.effort-trigger']) {
+      const trigger = page.locator(selector)
+      await trigger.click()
+      const menu = page.locator('dialog.dropdown[open]')
+      const bounds = await menu.boundingBox()
+      assert.ok(bounds.y >= 0 && bounds.y + bounds.height < (await trigger.boundingBox()).y)
+      assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= page.viewportSize().width)
+      assert.equal(await trigger.evaluate(el => getComputedStyle(el).fontSize), '14px')
+      await menu.locator('[aria-pressed=true] svg').waitFor()
+      assert.ok(await menu.locator('.picker-option span').evaluateAll(rows =>
+        rows.every(row => getComputedStyle(row).fontSize === '14px')))
+      await page.keyboard.press('ArrowDown')
+      await menu.locator('[aria-pressed=false]:focus').waitFor()
+      await page.keyboard.press('Escape')
+      await menu.waitFor({ state: 'hidden' })
+    }
+  }
   const select = async (name, option) => {
     await button(name).click()
     await page.locator('dialog[open] .picker-options button').filter({ hasText: option }).first().click()

@@ -50,7 +50,7 @@ const showEffort = computed(() => !!props.effortOptions?.length)
       <LoaderCircle v-if="pendingStop" class="spinning" :size="16" /><Square v-else :size="15" />
     </button>
     <span v-else-if="running" class="watching">{{ stopping ? '正在停止' : '仅跟踪' }}</span>
-    <button v-else class="phone-send" type="submit" :disabled="sendDisabled" aria-label="发送">
+    <button v-else class="phone-send" type="submit" @mousedown.prevent :disabled="sendDisabled" aria-label="发送">
       <LoaderCircle v-if="sending" class="spinning" :size="17" /><ArrowUp v-else :size="17" />
     </button>
   </div>

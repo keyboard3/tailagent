@@ -138,7 +138,18 @@ async function scene(action, width, outcome) {
   assert.equal(await draft.inputValue(), message)
   assert.equal(await send.isEnabled(), true)
   assert.equal(calls.length, 0)
-  if (mobile) return page.close()
+  if (mobile) {
+    // Simulate the composer moving as soon as the software keyboard closes.
+    await draft.evaluate(el => el.addEventListener('blur', () => {
+      el.form.style.transform = 'translateY(300px)'
+    }, { once: true }))
+    await send.tap()
+    await Promise.race([posted, page.waitForTimeout(2000)])
+    assert.equal(calls.length, 1, action + ' should submit on the first tap')
+    assert.equal(calls[0].text, message)
+    release({ state: 'accepted' })
+    return page.close()
+  }
 
   const sidebar = page.locator('.phone-thread, .phone-folder-add')
   const opacity = () => sidebar.evaluateAll(nodes => nodes.map(node => Number(getComputedStyle(node).opacity)))

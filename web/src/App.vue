@@ -2217,7 +2217,8 @@ onBeforeUnmount(() => {
               {{ activeStatus === '进行中' ? '正在处理…' : activeStatus }}
             </p>
           </div>
-          <JumpToLatest :key="selected.id" :message="turns.at(-1)?.items.at(-1)?.id" @follow="scrollToBottom" />
+          <JumpToLatest :key="selected.id" :composer-visible="narrowLayout && !immersive"
+            :message="turns.at(-1)?.items.at(-1)?.id" @follow="scrollToBottom" />
         </div>
 
         <footer ref="composerRegion" class="composer-region">
@@ -2290,7 +2291,7 @@ onBeforeUnmount(() => {
                   @input="editDraft(($event.target as HTMLTextAreaElement).value)" v-on="sendKeys" @paste="onComposerPaste"></textarea>
                 <ResumeButton v-if="showResume" class="send-button" :busy="resuming"
                   :disabled="resuming || stoppingShared || !readiness.allowed" @click="resumeInterrupted" />
-                <button v-else class="send-button" type="submit" :disabled="!canSend" :aria-label="sharedTurn?.active ? '追加指令' : '发送消息'"
+                <button v-else class="send-button" type="submit" @mousedown.prevent :disabled="!canSend" :aria-label="sharedTurn?.active ? '追加指令' : '发送消息'"
                   :aria-describedby="showSendReason ? 'send-reason' : undefined">
                   <LoaderCircle v-if="pending?.state === 'sending' || pending?.state === 'accepted'" class="spinning" :size="19" />
                   <ArrowUp v-else :size="21" />

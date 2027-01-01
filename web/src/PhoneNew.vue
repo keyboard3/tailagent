@@ -271,7 +271,7 @@ defineExpose({canReload:()=>!useDefaultPermissions.value&&!working.value&&!loadi
               :placeholder="current ? '给 Codex 发消息…' : '先写下想法，再选择项目…'"></textarea>
           </OwnerAttachments>
           <div class="phone-tools">
-            <button class="phone-send" type="submit" aria-label="创建并发送"
+            <button class="phone-send" type="submit" @mousedown.prevent aria-label="创建并发送"
               :disabled="(access==='danger-full-access'&&!confirmFull) || locked || modelsLoading || !current || !hasContent || attachments.state.preparing">
               <LoaderCircle v-if="saving" class="phone-spin" :size="20" /><ArrowUp v-else :size="20" />
             </button>

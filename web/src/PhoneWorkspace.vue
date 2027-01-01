@@ -2336,7 +2336,8 @@ onBeforeUnmount(() => {
               </article>
             </section>
           </div>
-          <JumpToLatest :key="selectedId" :message="renderedTurns.at(-1)?.items.at(-1)?.id" @follow="follow" />
+          <JumpToLatest :key="selectedId" :composer-visible="mobileThread && !immersive && !readOnlyPin"
+            :message="renderedTurns.at(-1)?.items.at(-1)?.id" @follow="follow" />
         </div>
 
         <div ref="composerRegion" class="phone-composer-region" :inert="immersive">
@@ -2424,7 +2425,7 @@ onBeforeUnmount(() => {
                   <Square :size="15" aria-hidden="true" />
                 </button>
                 <ResumeButton v-if="showResume" class="phone-send" :disabled="!canResume" :busy="action === 'resume'" @click="resume" />
-                <button v-else class="phone-send" type="submit" :aria-label="sendLabel" :title="sendLabel" :disabled="!canSend">
+                <button v-else class="phone-send" type="submit" @mousedown.prevent :aria-label="sendLabel" :title="sendLabel" :disabled="!canSend">
                   <LoaderCircle v-if="desktopSending || pending?.accepted" :size="19" class="phone-spin" aria-hidden="true" />
                   <ArrowUp v-else :size="20" aria-hidden="true" />
                 </button>
