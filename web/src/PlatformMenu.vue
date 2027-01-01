@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, watch, inject, ref, onMounted, onBeforeUnmount } from 'vue'
 import AgentIcon from './AgentIcon.vue'
-import { Check, ChevronDown, RefreshCw, Laptop, PackageCheck, QrCode } from 'lucide-vue-next'
+import { Check, ChevronDown, RefreshCw, Laptop, PackageCheck, QrCode, SlidersHorizontal } from 'lucide-vue-next'
 import { platformKey, names, agentLabels, type AgentFilter } from './platform'
 import { deviceKey, localEntry } from './devices'
 import SystemUpdates from './SystemUpdates.vue'
@@ -18,10 +18,17 @@ watch(() => hub?.ready.value ? hub.installed.value : undefined, list => {
   if (devices && !devices.current.value && list) devices.installed.value=list
 }, { immediate:true })
 const choices = computed<AgentFilter[]>(() => {
-  const extras=filtering.value && devices?.current.value ? devices.installed.value : hub?.installed.value ?? []
+  const extras=filtering.value && devices?.current.value ? devices.installed.value :
+    manageHere.value && !filtering.value && hub?.selectable ? hub.selectable.value : hub?.installed.value ?? []
   return combined.value ? ['all','codex',...extras] : ['codex',...extras]
 })
 const open = ref(false)
+const manageHere = computed(() => !!hub?.manage)
+function manage() {
+  open.value = false
+  platformButton.value?.focus()
+  hub?.manage?.()
+}
 const root = ref<HTMLElement>()
 const platformButton = ref<HTMLButtonElement>()
 const updates = ref<InstanceType<typeof SystemUpdates>>()
@@ -71,7 +78,10 @@ onBeforeUnmount(() => {
         type="button" :aria-pressed="current === name" @click="choose(name)">
         <AgentIcon :name="name" /><span>{{ combined || name==='all' ? agentLabels[name] : names[name] }}</span> <Check v-if="current === name" :size="15" />
       </button>
-      <template v-if="!filtering">
+      <button v-if="manageHere" type="button" class="manage" :disabled="disabled" @click="manage">
+        <SlidersHorizontal :size="16"/>智能体管理
+      </button>
+      <template v-else-if="!filtering">
         <p v-if="hub.error.value" role="status">{{ hub.error.value }}</p>
         <p v-else-if="!hub.ready.value">正在查找本机平台…</p>
         <p v-else-if="!hub.installed.value.length">没有发现其他平台。</p>
@@ -109,4 +119,19 @@ onBeforeUnmount(() => {
 .compact .platform-current svg { flex: none; }
 .compact .platform-current[aria-expanded=true] { border-color: var(--muted); }
 .compact .platform-choices { z-index: 5; top: calc(100% + 7px); }
+.platform-menu {
+  --green: light-dark(#222, #eee);
+  --ink: var(--green);
+  --raised: light-dark(#fff, #292929);
+  --line: light-dark(#e7e7e7, #404040);
+  --edge: var(--line);
+  --control-active: light-dark(#efefef, #414141);
+  --control-hover: light-dark(#f5f5f5, #383838);
+}
+.platform-choices { box-shadow: 0 4px 18px #0001, 0 1px 3px #0001; border-radius: 13px; overscroll-behavior: contain; }
+.platform-choices .manage { border-top: 1px solid var(--line); border-radius: 0; margin-top: 4px; }
+@media (min-width: 768px) {
+  .platform-choices button { min-height: 36px; font-size: 13px; border-radius: 8px; }
+  .platform-choices button:hover { background: var(--control-hover); }
+}
 </style>
