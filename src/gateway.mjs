@@ -6,7 +6,7 @@ import { hashProjectKey, sharedTitle, temporaryDirectory } from './shared-displa
 import { sharedSteps } from './shared-steps.mjs';
 import { desktopActivity } from './owner-activity.mjs';
 import { browserInventory } from './browser-tools.mjs';
-import { createSharedEvents } from './shared-events.mjs';
+import { canReviewTurn, createSharedEvents } from './shared-events.mjs';
 import { ownerAccount } from './owner-account.mjs';
 import { sharedControls, settingView } from './shared-controls.mjs';
 import { setThreadName, threadName } from './thread-name.mjs';
@@ -1471,7 +1471,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     if (data.action === 'pending' || data.action === 'answer') {
       const { scope } = await readScope(id, sessionAllowed(verify));
       const latest = (await turnPage(id, null, 1)).data[0];
-      if (latest?.status !== 'inProgress' || latest.id !== data.turnId || !(await sharedGuard(id)).ok)
+      if (!canReviewTurn(latest) || latest.id !== data.turnId || !(await sharedGuard(id)).ok)
         throw failure(409, '审批已结束或共享连接已变化。');
       await verifyScope(id, scope, verify);
       if (data.action === 'pending') return { requests: sharedEvents.list(id, latest) };
@@ -1666,7 +1666,7 @@ export function createGateway({ windows = process.platform === 'win32', windowsI
     }
     if (controls && !cursor && (scope === 'current' || sessionPin) && data[0]) {
       const latest = data[0];
-      const waiting = latest.status === 'inProgress' && thread?.status?.type === 'active' &&
+      const waiting = canReviewTurn(latest) && thread?.status?.type === 'active' &&
         !thread.attachedToThreadId && (shared || (await sharedGuard(id)).ok);
       const opening = !!(loadSettings && currentOnly && verify && shared?.unloaded && !reason);
       if (waiting || opening || (page.shared && !shared.unloaded)) {

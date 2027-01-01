@@ -10,6 +10,83 @@ const params = { threadId, turnId: turn.id, command: 'printf hello', cwd: '/tmp'
 const approval = { id: 22, method: 'item/commandExecution/requestApproval', params };
 const models = async () => ({ models: [{ id: 'a', efforts: ['low', 'high'] }] });
 
+const mcp = { id: 80, method: 'mcpServer/elicitation/request', params: {
+  threadId, turnId: turn.id, mode: 'form', message: 'Allow browser access?', serverName: 'example',
+  requestedSchema: { type: 'object', properties: {} },
+  _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'],
+    connector_name: 'Computer', tool_params: { app: 'Chrome' } }
+} };
+
+test('MCP approval replays once and only replies with the explicit single-use action', async () => {
+  for (const action of ['accept', 'cancel']) {
+    const state = createSharedEvents(), replies = [];
+    state.receive(mcp, r => replies.push(r));
+    state.receive(mcp, () => assert.fail());
+    const [card] = state.list(threadId, turn);
+    assert.equal(state.pending, 1);
+    assert.equal(card.elicitation, true);
+    assert.equal(card.cancelOnly, true);
+    assert.match(card.detail, /Chrome/);
+    assert.doesNotMatch(card.detail, /always/);
+    const data = { key: card.key, turnId: turn.id, accept: action === 'accept', mcpAction: action };
+    await assert.rejects(state.answer(threadId, turn, { ...data, accept: false, mcpAction: 'decline' }));
+    await assert.rejects(state.answer(threadId, turn, { ...data, mcpAction: undefined }));
+    await assert.rejects(state.answer(threadId, turn, { ...data, accept: !data.accept }));
+    await assert.rejects(state.answer(threadId, turn, { ...data, forSession: true }));
+    await state.answer(threadId, turn, data);
+    await assert.rejects(state.answer(threadId, turn, data));
+    assert.deepEqual(replies, [{ action, content: null,
+      _meta: action === 'cancel' ? { codex_approval_cancellation_reason: 'user' } : null }]);
+  }
+});
+
+test('ordinary empty MCP forms allow decline independently of cancellation', async () => {
+  for (const action of ['accept', 'decline', 'cancel']) {
+    const state = createSharedEvents(), replies = [];
+    state.receive({ ...mcp, params: { ...mcp.params, _meta: null } }, r => replies.push(r));
+    const [card] = state.list(threadId, turn);
+    assert.equal(card.cancelOnly, false);
+    await state.answer(threadId, turn, { key: card.key, turnId: turn.id, accept: action === 'accept', mcpAction: action });
+    assert.deepEqual(replies, [{ action, content: action === 'accept' ? {} : null, _meta: null }]);
+  }
+});
+
+test('a previously reviewed approval cannot be used after the turn becomes private', async () => {
+  const state = createSharedEvents();
+  state.receive(mcp, () => assert.fail());
+  const [card] = state.list(threadId, turn);
+  for (const flag of ['hidden', 'restricted']) {
+    const privateTurn = { ...turn, [flag]: true };
+    assert.deepEqual(state.list(threadId, privateTurn), []);
+    await assert.rejects(state.answer(threadId, privateTurn, {
+      key: card.key, turnId: turn.id, accept: true, mcpAction: 'accept'
+    }), { statusCode: 409 });
+  }
+});
+
+test('MCP special flows never expose secrets or allow a generic approval', async () => {
+  for (const patch of [{ mode: 'url' }, { mode: 'openai/userVerification' },
+    { requestedSchema: { type: 'object', properties: { password: { type: 'string' } } } },
+    { _meta: { ...mcp.params._meta, 'openai/elicitation': {} } },
+    { message: 'Authorization: Bearer PRIVATE_FIXTURE' },
+    { _meta: { ...mcp.params._meta, tool_params_display: [{ name: 'token', display_name: 'token', value: 'PRIVATE_FIXTURE' }] } },
+    { _meta: { ...mcp.params._meta, tool_params: { headers: ['Authorization: Bearer PRIVATE_FIXTURE'] },
+      tool_params_display: [{ name: 'app', value: 'Chrome' }] } },
+    { _meta: { ...mcp.params._meta, tool_params_display: [{ name: 'app', value: 'Edge' }] } },
+    { _meta: { ...mcp.params._meta, tool_params: { app: 'PRIVATE_FIXTURE' } } },
+    { _meta: { ...mcp.params._meta, tool_params: { token: 'secret' } } }]) {
+    const state = createSharedEvents();
+    state.receive({ ...mcp, params: { ...mcp.params, ...patch } }, () => assert.fail());
+    const [card] = state.list(threadId, turn);
+    assert.equal(card.desktopOnly, true);
+    assert.ok(!JSON.stringify(card).includes('PRIVATE_FIXTURE'));
+    assert.equal(card.detail, undefined);
+    await assert.rejects(state.answer(threadId, turn, { key: card.key, turnId: turn.id, accept: true, mcpAction: 'accept' }));
+    state.receive({ method: 'serverRequest/resolved', params: { threadId, requestId: mcp.id } });
+    assert.equal(state.pending, 0);
+  }
+});
+
 test('missing approvals bypass cached settings once per turn and reconnect', async () => {
   const events = createSharedEvents();
   let calls = 0;

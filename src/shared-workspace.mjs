@@ -24,10 +24,10 @@ function requireState(value, message, statusCode = 409) {
   if (!value) throw Object.assign(new Error(message), { statusCode, publicMessage: message });
 }
 
-function requestView({ key, questions, kind, title, detail, canAccept, desktopOnly, cancelOnly }) {
+function requestView({ key, questions, kind, title, detail, canAccept, desktopOnly, cancelOnly, elicitation }) {
   return {
     id: key, kind: kind ?? (questions ? 'question' : 'approval'), title, detail: detail ?? '',
-    canAccept: !desktopOnly && canAccept, desktopOnly, cancelOnly,
+    canAccept: !desktopOnly && canAccept, desktopOnly, cancelOnly, elicitation,
     questions: questions?.map(q => ({
       id: q.id, question: q.question, other: q.isOther, options: q.options
     }))
@@ -436,7 +436,8 @@ export function createSharedWorkspace({ gateway, records, platform = process.pla
     if (action === 'answer') {
       requireState(body.turnId === turnId && !body.forSession, '请在桌面核对请求。');
       await shared.action(id, {
-        action, turnId, key: body.requestId, accept: body.accept, answers: body.answers
+        action, turnId, key: body.requestId, accept: body.accept, answers: body.answers,
+        ...(body.mcpAction !== undefined && { mcpAction: body.mcpAction })
       }, verify);
       return { state: 'accepted' };
     }

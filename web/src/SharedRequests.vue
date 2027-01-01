@@ -5,7 +5,7 @@ import type { Notice } from './notificationLink'
 const list = ref<HTMLElement>()
 let located = false
 type Question = { id:string;question:string;isOther:boolean;options?:{label:string;description:string}[] }
-type Pending = { key:string;title:string;detail?:string;questions?:Question[];kind?:string;canAccept?:boolean;desktopOnly?:boolean }
+type Pending = { key:string;title:string;detail?:string;questions?:Question[];kind?:string;canAccept?:boolean;desktopOnly?:boolean;elicitation?:boolean;cancelOnly?:boolean }
 const props=defineProps<{waitingStatus?:string;notice?: Notice & {fallback:()=>void};thread:string;turn:string;keys:string[];request:<T>(url:string,options?:RequestInit)=>Promise<T>}>()
 const emit=defineEmits<{refresh:[]}>()
 const requests=ref<Pending[]>([]),answers=ref<Record<string,string>>(Object.create(null))
@@ -31,12 +31,13 @@ async function load(){
   }
 }
 watch(()=>props.keys.join(','),load,{immediate:true})
-async function answer(item:Pending,accept?:boolean){
+async function answer(item:Pending,accept?:boolean,cancel=false){
   if(busy.value || !props.keys.includes(item.key))return
   busy.value=true;problem.value=''
   try{
     const values=Object.fromEntries((item.questions??[]).map(q=>[q.id,answers.value[item.key+q.id]]))
-    await post({action:'answer',key:item.key,accept,answers:values})
+    const mcpAction=item.elicitation ? cancel ? 'cancel' : accept ? 'accept' : 'decline' : undefined
+    await post({action:'answer',key:item.key,accept,answers:values,mcpAction})
     requests.value=requests.value.filter(r=>r.key!==item.key)
   }catch(e){problem.value=e instanceof Error?e.message:'请在桌面核对审批状态。'}
   finally{busy.value=false;emit('refresh')}
@@ -59,7 +60,8 @@ async function answer(item:Pending,accept?:boolean){
         <button :disabled="busy" type="button" @click="answer(r)">提交回答</button>
       </template>
       <div v-else-if="!r.desktopOnly">
-        <button :disabled="busy" type="button" @click="answer(r,false)">拒绝</button>
+        <button v-if="r.elicitation" :disabled="busy" type="button" @click="answer(r,false,true)">取消</button>
+        <button v-if="!r.elicitation || !r.cancelOnly" :disabled="busy" type="button" @click="answer(r,false)">{{ r.cancelOnly ? '取消执行' : '拒绝' }}</button>
         <button v-if="r.canAccept" :disabled="busy" type="button" @click="answer(r,true)">允许本次</button>
       </div>
     </article>

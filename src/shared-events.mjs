@@ -4,11 +4,51 @@ import { settingView } from './shared-controls.mjs';
 import { randomUUID } from 'node:crypto';
 import { cuaToolInfo } from './shared-steps.mjs';
 
-const methods = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval',
+const elicitation = 'mcpServer/elicitation/request';
+const methods = new Set([elicitation, 'item/commandExecution/requestApproval', 'item/fileChange/requestApproval',
   'item/permissions/requestApproval', 'item/tool/requestUserInput']);
 const invalid = message => Object.assign(new Error(message), { statusCode: 409 });
 
+export function canReviewTurn(turn) {
+  return turn?.status === 'inProgress' && !turn.hidden && !turn.restricted;
+}
+
+function describeElicitation(p) {
+  const schema = p.requestedSchema, meta = p._meta ?? {};
+  const object = v => v && typeof v === 'object' && !Array.isArray(v);
+  const text = v => typeof v === 'string' && v.trim() && v.length <= 2048 &&
+    !/[\x00-\x08\x0b-\x1f\u202a-\u202e\u2066-\u2069]|password|secret|token|cookie|authorization|api[_ -]?key|bearer\s|密码|密钥|令牌|凭据|:\/\/\S+[?@]|[a-z0-9_-]{32,}/iu.test(v);
+  // An empty outer form can also wrap an OpenAI form or a verification flow.
+  if (p.mode !== 'form' || !text(p.message) || !text(p.serverName) ||
+      !object(schema) || schema.type !== 'object' || !object(schema.properties) ||
+      Object.keys(schema.properties).length || (schema.required !== undefined &&
+        (!Array.isArray(schema.required) || schema.required.length)) ||
+      Object.keys(schema).some(k => !['type', 'properties', 'required', '$schema'].includes(k)) ||
+      !object(meta) || Object.hasOwn(meta, 'openai/elicitation') || meta.codex_sensitive_action ||
+      meta.codex_requires_user_input || (meta.codex_approval_kind !== 'mcp_tool_call' && Object.keys(meta).length)) return;
+  const details = [p.message];
+  const tool = meta.codex_approval_kind === 'mcp_tool_call';
+  for (const [label, value] of [['连接器', meta.connector_name], ['工具', meta.tool_title ?? meta.tool_name]]) {
+    if (value == null) continue;
+    if (!text(value)) return;
+    details.push(label + '：' + value);
+  }
+  // Codex copies raw values into display rows. Never serialize either source to a client.
+  // Require both representations to describe only a known browser, or defer to desktop.
+  const raw = meta.tool_params ?? {}, rows = meta.tool_params_display ?? [];
+  if (!object(raw) || !Array.isArray(rows) || rows.length > 1 || Object.keys(raw).some(k => k !== 'app')) return;
+  if (rows.length || Object.hasOwn(raw, 'app')) {
+    const app = Object.hasOwn(raw, 'app') ? raw.app : rows[0]?.value;
+    if (!['Chrome', 'Firefox', 'Safari', 'Edge', 'Google Chrome', 'Microsoft Edge'].includes(app) ||
+        rows.some(row => row?.name !== 'app' || row.value !== app)) return;
+    details.push('应用：' + app);
+  }
+  return { title: 'MCP 授权 · ' + p.serverName, detail: details.join('\n\n'), canAccept: true,
+    elicitation: true, cancelOnly: tool };
+}
+
 function describe({ method, params: p }, turn) {
+  if (method === elicitation) return describeElicitation(p);
   const reason = typeof p.reason === 'string' ? p.reason : '';
   if (method === 'item/tool/requestUserInput') {
     if (!Array.isArray(p.questions) || !p.questions.length || !p.questions.every(q =>
@@ -94,7 +134,7 @@ export function createSharedEvents() {
     if (method === 'serverRequest/resolved' || method === 'thread/status/changed') live.refresh(threadId);
   }
   function list(threadId, turn) {
-    if (turn?.status !== 'inProgress') return [];
+    if (!canReviewTurn(turn)) return [];
     const result = [];
     for (let [key, entry] of [...requests]) {
       const { message } = entry;
@@ -118,7 +158,7 @@ export function createSharedEvents() {
   function liveToolSteps(threadId, turn, visible) {
     const result = [];
     if (!runningTools.size || typeof turn?.id !== 'string') return result;
-    if (turn.hidden || turn.restricted || turn.status !== 'inProgress') {
+    if (!canReviewTurn(turn)) {
       clearTools(threadId, turn.id);
       return result;
     }
@@ -140,7 +180,17 @@ export function createSharedEvents() {
     if (!entry || !view || view.desktopOnly || data.turnId !== turn.id) throw invalid('请求已变化，请刷新会话。');
     const { method, params } = entry.message;
     let result;
-    if (view.questions) {
+    if (method === elicitation) {
+      const action = data.mcpAction;
+      if (!['accept', 'decline', 'cancel'].includes(action) || data.accept !== (action === 'accept') ||
+          data.forSession || !view.elicitation) throw invalid('请重新核对 MCP 请求。');
+      const tool = params._meta?.codex_approval_kind === 'mcp_tool_call';
+      if (tool && action === 'decline') throw invalid('工具授权仅支持允许本次或取消。');
+      result = { action, content: action === 'accept' && !tool ? {} : null,
+        _meta: tool && action === 'cancel' ? { codex_approval_cancellation_reason: 'user' } : null };
+    } else if (data.mcpAction !== undefined) {
+      throw invalid('请求类型已变化。');
+    } else if (view.questions) {
       const answers = Object.create(null);
       for (const q of view.questions) {
         const value = data.answers?.[q.id];

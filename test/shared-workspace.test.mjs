@@ -35,6 +35,27 @@ async function fixture(t, platform) {
   return { gateway, shared, account, id, turnId, itemId, call, request, records, generation };
 }
 
+test('shared phone keeps MCP cancellation distinct from rejection through the workspace', async t => {
+  const { call, gateway, shared, id, turnId } = await fixture(t, 'win32');
+  const path = '/threads/' + id, turn = { id: turnId, status: 'inProgress', items: [] };
+  const events = createSharedEvents(), replies = [];
+  events.receive({ id: 1, method: 'mcpServer/elicitation/request', params: {
+    threadId: id, turnId, serverName: 'browser', mode: 'form', message: 'Open Chrome?',
+    requestedSchema: { type: 'object', properties: {} },
+    _meta: { codex_approval_kind: 'mcp_tool_call', tool_params: { app: 'Chrome' },
+      tool_params_display: [{ name: 'app', display_name: 'app', value: 'Chrome' }] }
+  } }, result => replies.push(result));
+  gateway.history = async () => ({ turns: [turn], shared: { turnId, active: true }, approvals: { turnId } });
+  shared.action = async (thread, data) => data.action === 'pending'
+    ? { requests: events.list(thread, turn) } : events.answer(thread, turn, data);
+  const [card] = (await call(path)).requests;
+  assert.ok(card.elicitation && card.cancelOnly && card.canAccept);
+  const answer = { action: 'answer', expectedTurnId: turnId, turnId, requestId: card.id, accept: false };
+  await assert.rejects(call(path, { ...answer, mcpAction: 'decline' }), { statusCode: 409 });
+  await call(path, { ...answer, mcpAction: 'cancel' });
+  assert.deepEqual(replies, [{ action: 'cancel', content: null, _meta: { codex_approval_cancellation_reason: 'user' } }]);
+});
+
 test('file preview only accepts direct requests from the current shared workspace', async t => {
   const { request, shared, id, generation, account } = await fixture(t, 'darwin');
   const body = { threadId: id, path: 'notes.md' };
