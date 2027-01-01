@@ -2401,8 +2401,7 @@ onBeforeUnmount(() => {
                   v-on="sendKeys" @input="rememberDraft(($event.target as HTMLTextAreaElement).value)"></textarea>
               </OwnerAttachments>
               <small v-if="shared && !limitedPin && detail && !detail.settings?.version && !activeId && !blocked" class="phone-note">暂未获取会话设置，可继续编辑草稿。请刷新会话后再调整设置。</small>
-              <small v-if="action==='settings'" class="phone-note" role="status">正在同步设置…</small>
-              <small v-else-if="nextSettings" class="phone-note" role="status">
+              <small v-if="nextSettings" class="phone-note" role="status">
                 <span v-if="nextSettings.changes.access">{{ accessLabel(nextSettings.changes.access) }} · </span>
                 <span v-if="nextSettings.changes.approval">{{ approvalLabel(nextSettings.changes.approval) }} · </span>
                 下轮生效，本轮追加沿用当前设置。
