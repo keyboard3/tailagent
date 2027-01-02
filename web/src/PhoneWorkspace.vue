@@ -428,8 +428,10 @@ const groups = computed(() => {
     const current = thread.id === selectedId.value ? currentActivity.value : undefined
     if (thread.pinned) pinned.push(thread)
     if (thread.sharedPin && (!shared || !thread.pinned)) continue
-    if (isThreadRunning(thread)) running.push(thread)
-    else if (current ? current.unreadReply : thread.unreadReply) unread.push(thread)
+    if (isThreadRunning(thread)) {
+      if (isNarrow.value) running.push(thread)
+      else if (!thread.pinned) recent.push(thread)
+    } else if (current ? current.unreadReply : thread.unreadReply) unread.push(thread)
     else if (!thread.pinned) recent.push(thread)
   }
   return [
@@ -2291,7 +2293,7 @@ onBeforeUnmount(() => {
           <SquarePen :size="17" />{{ busy ? '正在连接…' : action ? '正在提交…' : '新建会话' }}
         </button>
         <HermesSessionSearch v-if="!combinedList" v-model="search" />
-        <CurrentThread v-if="selectedId && !searching" :title="selected ? titleOf(selected) : '未命名会话'"
+        <CurrentThread v-if="isNarrow && selectedId && !searching" :title="selected ? titleOf(selected) : '未命名会话'"
           :disabled="busy || !!action || checking" @open="selectOpened(selectedId)">
           <PinButton v-if="selected" :thread="selected" :busy="busy || !!pinning || !!action || checking"
             :aria-label="(selected.pinned ? '取消置顶当前会话：' : '置顶当前会话：') + titleOf(selected)"
@@ -2299,7 +2301,7 @@ onBeforeUnmount(() => {
         </CurrentThread>
         <p v-if="pinFeedback" class="phone-list-note" role="status">{{ pinFeedback }}</p>
       </div>
-      <CombinedThreads v-if="combinedList" :selected="selectedId" :scope="scope" :disabled="busy || !!action || checking"
+      <CombinedThreads v-if="combinedList" :narrow="isNarrow" :selected="selectedId" :scope="scope" :disabled="busy || !!action || checking"
         :pin-order="pinOrder" @move-pin="movePin" :list-error="listError" :loading-more="loadingListPage"
         :local-rows="(listLoading || listError) && !loadedPages.length ? undefined : threads" :projects="(listLoading || listError) && !loadedPages.length ? undefined : desktopProjects" :pinning="pinning" :more="!!listCursor"
         :api="props.api" :can-remove-projects="canRemoveProjects" @project-removed="projectRemoved"
@@ -2337,11 +2339,14 @@ onBeforeUnmount(() => {
                   </button>
                   <p v-else class="phone-list-note">暂无聊天</p>
                 </template>
-                <button v-for="row in p.preview.visible" :key="row.id" class="phone-folder-thread" type="button"
-                  :aria-current="row.id === selectedId ? 'true' : undefined" :disabled="!!action || checking" @click="selectOpened(row.id)">
-                  <Pin v-if="row.pinned" :size="13" aria-label="已置顶" />
-                  <span>{{ titleOf(row) }}</span><time>{{ localDate(row.updatedAt) }}</time>
-                </button>
+                <div v-for="row in p.preview.visible" :key="row.id" class="folder-session">
+                  <button class="phone-folder-thread" type="button"
+                    :aria-current="row.id === selectedId ? 'true' : undefined" :disabled="!!action || checking" @click="selectOpened(row.id)">
+                    <Pin v-if="row.pinned" :size="13" aria-label="已置顶" />
+                    <span>{{ titleOf(row) }}</span><time>{{ localDate(row.updatedAt) }}</time>
+                  </button>
+                  <PinButton v-if="!isNarrow" :thread="row" :busy="busy || !!pinning || !!action || checking" :waiting="pinning === row.id" @toggle="togglePin" />
+                </div>
                 <button v-if="p.preview.hidden" class="phone-more" type="button"
                   :aria-expanded="p.preview.open" @click="projectPreview.toggle(p.key)">
                   {{ p.preview.open ? '收起会话' : '展开更多（' + p.preview.hidden + '）' }}
@@ -2362,6 +2367,7 @@ onBeforeUnmount(() => {
               @select="selectOpened(thread.id)" @toggle-pin="togglePin(thread)" />
           </template>
           <PinnedThreadRow v-else-if="group.name === '处理中' || searching" v-for="thread in group.rows" :key="thread.id"
+              :desktop-pin="!isNarrow"
               :thread="thread" :selected="thread.id === selectedId" :disabled="!!action || checking"
               :busy="busy || !!pinning || !!action || checking" :waiting="pinning === thread.id"
               :running="isThreadRunning(thread)"
@@ -2373,7 +2379,7 @@ onBeforeUnmount(() => {
           <div v-else v-for="thread in group.rows" :key="thread.id" class="phone-row" :data-thread-id="thread.id">
             <button class="phone-thread" type="button"
               :aria-current="thread.id === selectedId ? 'true' : undefined" :disabled="!!action || checking" @click="selectOpened(thread.id)">
-              <LoaderCircle v-if="group.name === '处理中'" class="phone-running phone-spin" :size="16" aria-hidden="true" />
+              <LoaderCircle v-if="isThreadRunning(thread)" class="phone-running phone-spin" :size="16" aria-label="处理中" />
               <span v-else-if="group.name === '未读回复'" class="phone-unread" aria-hidden="true"></span>
               <Pin v-else-if="thread.pinned" :size="16" aria-hidden="true" /><MessageSquare v-else :size="16" aria-hidden="true" />
               <span class="phone-thread-copy">

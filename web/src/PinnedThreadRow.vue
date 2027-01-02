@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { LoaderCircle, Pin, PinOff, Ellipsis, ArrowUp, ArrowDown } from 'lucide-vue-next'
 import { showPinAction, titleOf, type Thread } from './thread'
+import PinButton from './PinButton.vue'
 
 const props = defineProps<{
   thread: Thread
@@ -12,6 +13,7 @@ const props = defineProps<{
   running: boolean
   unread: boolean
   subtitle?: string
+  desktopPin?: boolean
   pinOrder?: string[]
 }>()
 const emit = defineEmits<{ select: []; togglePin: []; move: [step: -1 | 1] }>()
@@ -71,6 +73,7 @@ onBeforeUnmount(cancelHold)
       <LoaderCircle v-if="waiting" class="phone-spin" :size="15" />
       <Pin v-else :size="15" fill="currentColor" />
     </button>
+    <PinButton v-else-if="canTogglePin && desktopPin" :thread="thread" :busy="busy" :waiting="waiting" @toggle="togglePin" />
     <dialog v-if="canTogglePin || sortable" ref="menu" aria-label="置顶会话操作" @keydown.esc.stop @pointerdown.self.prevent="menu?.close()">
       <div>
         <strong>{{ title }}</strong>

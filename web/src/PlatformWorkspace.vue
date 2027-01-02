@@ -1216,7 +1216,7 @@ onBeforeUnmount(()=>{
         <button v-if="!small" class="phone-icon" aria-label="收起侧栏" @click="sidebarHidden=true"><PanelLeft :size="17"/></button>
         <button v-if="small && current" class="phone-icon" type="button" aria-label="返回会话" @click="back"><X :size="19"/></button>
       </div>
-      <CombinedThreads v-if="combined" :scope="scope" :selected="current?.id" :disabled="acting||connecting"
+      <CombinedThreads v-if="combined" :narrow="small" :scope="scope" :selected="current?.id" :disabled="acting||connecting"
         :pin-error="pinError" @open="r=>enterOpened(r.id)" />
       <template v-else>
       <div v-if="canCreate" class="ext-actions">
@@ -1244,7 +1244,7 @@ onBeforeUnmount(()=>{
             {{ group.key?'项目':'最近会话' }}
           </div>
           <PlatformThreadList :groups="[group]" :collapsed="collapsed" :selected="current?.id" :disabled="unavailable"
-          @unpin="setPin(scope,name,$event,false)"
+            :narrow="small" @pin="setPin(scope,name,$event,true)" @unpin="setPin(scope,name,$event,false)"
             @toggle="toggle(collapsed,$event)" @expand="expanded.add($event)" @select="enterOpened" />
         </template>
         <button class="phone-more" v-if="more && epoch" :disabled="unavailable" @click="connect(true)">更多会话</button>

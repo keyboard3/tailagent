@@ -107,6 +107,27 @@ async function exercise(touch) {
     await nativePin.waitFor({state:'detached'})
   }
   assert.deepEqual(writes, [['/api/shared/workspace/threads/' + row.id, { action: 'pin', pinned: false }]])
+  if (!touch) {
+    row.running = true
+    await page.reload()
+    const active = page.locator('[data-group="最近会话"] [data-thread-id="' + row.id + '"]')
+    await active.locator('.phone-running').waitFor()
+    assert.equal(await page.locator('[data-group="处理中"]').count(), 0)
+    const toggle = active.getByRole('button', { name: '置顶：' + row.title })
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({colorScheme})
+      await page.mouse.move(600, 600)
+      assert.equal(await toggle.evaluate(el => getComputedStyle(el).opacity), '0')
+      const title = active.locator('strong')
+      const before = await title.boundingBox()
+      await title.hover()
+      assert.equal(await toggle.evaluate(el => getComputedStyle(el).opacity), '1')
+      assert.deepEqual(await title.boundingBox(), before)
+    }
+    await toggle.click()
+    await pin.locator('.pin-state').waitFor()
+    assert.equal(writes.at(-1)[1].pinned, true)
+  }
   if (touch) {
     row.running = true
     await page.reload()

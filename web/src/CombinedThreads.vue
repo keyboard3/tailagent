@@ -9,10 +9,12 @@ import { useProjectPreview } from './projectPreview'
 import { projectLabel, showPinAction, titleOf, type Thread } from './thread'
 import AgentIcon from './AgentIcon.vue'
 import PinnedThreadRow from './PinnedThreadRow.vue'
+import PinButton from './PinButton.vue'
 import { usePlatformPins } from './platformPins'
 import ProjectRemove from './ProjectRemove.vue'
 
 const props=defineProps<{
+  narrow:boolean
   scope:string; selected?:string; disabled:boolean; localRows?:Thread[]; projects?:SidebarProject[]
   pinOrder?:string[]; pinning?:string; more?:boolean; loadingMore?:boolean; listError?:string; pinError?:string
   api?:(path:string,body?:Record<string,unknown>)=>Promise<any>; canRemoveProjects?:boolean
@@ -94,11 +96,11 @@ const visibleFolders=computed(()=>(showAll.value?folders.value:folders.value.sli
   ...p, preview:preview.preview(p.identity,p.rows,p.source.scope===props.scope?props.selected:undefined)
 })))
 const groups=computed(()=>[
-  {name:'处理中',rows:rows.value.filter(r=>r.running).sort((a,b)=>recent(b)-recent(a))},
+  {name:'处理中',rows:props.narrow?rows.value.filter(r=>r.running).sort((a,b)=>recent(b)-recent(a)):[]},
   {name:'未读回复',rows:rows.value.filter(r=>!r.running&&r.unreadReply).sort((a,b)=>recent(b)-recent(a))},
   {name:'已置顶',rows:rows.value.filter(r=>r.pinned)},
   {name:'项目',rows:[] as ActivityRow[]},
-  {name:'最近会话',rows:rows.value.filter(r=>!r.running&&!r.unreadReply&&!r.pinned).sort((a,b)=>recent(b)-recent(a))}
+  {name:'最近会话',rows:rows.value.filter(r=>!r.pinned&&(r.running?!props.narrow:!r.unreadReply)).sort((a,b)=>recent(b)-recent(a))}
 ].filter(g=>g.name==='项目'?folders.value.length:g.rows.length))
 const dates=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
 function date(t:number){return t?dates.format(t>1e12?t:t*1000):''}
@@ -106,6 +108,10 @@ function open(row:ActivityRow){
   if(props.disabled)return
   if(current(row))emit('open',row)
   else feed.select(row)
+}
+function pinTarget(row:ActivityRow){
+  if(row.platform!=='codex')return {...row,canPin:true,pinned:!!row.pinned}
+  return current(row)?row:{...row,canPin:undefined}
 }
 function togglePin(row:ActivityRow){
   if(props.disabled||props.pinning||(row.platform==='codex'&&!current(row)))return
@@ -160,9 +166,12 @@ function createExternal(name:External){
           </div>
           <div v-if="expanded.has(p.identity)" class="phone-folder-list">
             <p v-if="!p.rows.length" class="phone-list-note">{{p.source.more?'当前页暂无会话':'暂无聊天'}}</p>
-            <button v-for="r in p.preview.visible" :key="rowKey(r)" class="phone-folder-thread" :aria-current="selected(r)||undefined" :disabled="disabled" @click="open(r)">
-              <Pin v-if="r.pinned" :size="13"/><span>{{titleOf(r)}}</span><time>{{date(r.updatedAt)}}</time>
-            </button>
+            <div v-for="r in p.preview.visible" :key="rowKey(r)" class="folder-session">
+              <button class="phone-folder-thread" :aria-current="selected(r)||undefined" :disabled="disabled" @click="open(r)">
+                <Pin v-if="r.pinned" :size="13"/><span>{{titleOf(r)}}</span><time>{{date(r.updatedAt)}}</time>
+              </button>
+              <PinButton v-if="!narrow" :thread="pinTarget(r)" :busy="disabled||!!pinning" :waiting="current(r)&&pinning===r.id" @toggle="togglePin(r)" />
+            </div>
             <button v-if="p.preview.hidden" class="phone-more" @click="preview.toggle(p.identity)">{{p.preview.open?'收起会话':'展开更多（'+p.preview.hidden+'）'}}</button>
           </div>
         </div>
@@ -183,7 +192,7 @@ function createExternal(name:External){
       </template>
       <template v-else>
         <PinnedThreadRow v-if="g.name==='处理中'" v-for="r in g.rows" :key="rowKey(r)"
-          :thread="r.platform!=='codex'?{...r,canPin:true,pinned:!!r.pinned}:current(r)?r:{...r,canPin:undefined}" :selected="selected(r)" :disabled="disabled" :busy="disabled||!!pinning"
+          :thread="pinTarget(r)" :selected="selected(r)" :disabled="disabled" :busy="disabled||!!pinning"
           :waiting="current(r)&&pinning===r.id" :running="!!r.running" :unread="!!r.unreadReply"
           @select="open(r)" @toggle-pin="togglePin(r)">
           <template #icon><AgentIcon v-if="mixed" :name="r.platform" :title="agentLabels[r.platform]"/></template>
@@ -191,16 +200,16 @@ function createExternal(name:External){
         </PinnedThreadRow>
         <div v-else v-for="r in g.rows" :key="rowKey(r)" class="phone-row">
           <button class="phone-thread" :aria-current="selected(r)||undefined" :disabled="disabled" @click="open(r)">
-            <AgentIcon v-if="mixed" :name="r.platform" :title="agentLabels[r.platform]"/>
-            <LoaderCircle v-else-if="r.running" class="phone-spin" :size="16"/>
+            <LoaderCircle v-if="r.running" class="phone-spin" :size="16" aria-label="处理中"/>
+            <AgentIcon v-else-if="mixed" :name="r.platform" :title="agentLabels[r.platform]"/>
             <span v-else-if="r.unreadReply" class="phone-unread"></span>
             <MessageSquare v-else :size="16"/>
             <span class="phone-thread-copy"><strong>{{titleOf(r)}}</strong>
-              <small v-if="!r.running">{{[mixed?agentLabels[r.platform]:r.project&&projectLabel(r.project),devices.all.value&&host(r.device)].filter(Boolean).join(' · ')}}</small>
+              <small>{{[mixed?agentLabels[r.platform]:r.project&&projectLabel(r.project),devices.all.value&&host(r.device)].filter(Boolean).join(' · ')}}</small>
             </span>
-            <time v-if="r.running&&devices.all.value" class="host">{{host(r.device)}}</time>
-            <time v-else>{{date(r.updatedAt)}}</time>
+            <time>{{date(r.updatedAt)}}</time>
           </button>
+          <PinButton v-if="!narrow" :thread="pinTarget(r)" :busy="disabled||!!pinning" :waiting="current(r)&&pinning===r.id" @toggle="togglePin(r)" />
         </div>
       </template>
     </section>

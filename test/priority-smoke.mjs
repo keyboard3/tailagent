@@ -71,23 +71,24 @@ async function open(mobile) {
     } catch (err) { errors.push(err); await route.abort() }
   })
   await page.goto(origin)
-  await page.locator('.phone-running.phone-spin').waitFor()
+  await page.locator(mobile ? '[data-group="处理中"] .pin-state.phone-spin' : '[data-group="最近会话"] .phone-running.phone-spin').waitFor()
   assert.deepEqual(await page.locator('.phone-group').evaluateAll(nodes => nodes.map(n => n.dataset.group).slice(0, 3)),
-    ['处理中', '未读回复', '已置顶'])
+    mobile ? ['处理中', '未读回复', '已置顶'] : ['未读回复', '已置顶', '最近会话'])
   assert.equal(await page.locator('.phone-unread').count(), 2)
-  assert.equal(await page.locator('.phone-row').count(), threads.length)
+  assert.equal(await page.locator('.phone-row').count(), threads.length + 1) // Unread pin appears in both groups.
   return page
 }
 const rowIn = (page, group, row) => page.locator(`[data-group="${group}"] [data-thread-id="${row.id}"] .phone-thread`)
 try {
   const desktop = await open(false)
   const mobile = await open(true)
-  assert.equal(await mobile.locator('.phone-row .pin-button').count(), 1)
-  await mobile.getByRole('button', { name: '置顶：运行中', exact: true }).click()
+  await rowIn(mobile, '处理中', running).dispatchEvent('pointerdown', {pointerType:'touch', isPrimary:true})
+  await mobile.getByRole('button', { name: '置顶会话', exact: true }).click()
   await mobile.getByText('会话仍在执行，请等待本轮结束。').waitFor()
   assert.deepEqual(reads, [])
   await rowIn(mobile, '未读回复', unread).click()
   await mobile.getByText('这条回复会恢复到原来的置顶位置').waitFor()
+  await rowIn(desktop, '未读回复', unread).waitFor({state:'detached'})
   await rowIn(desktop, '已置顶', unread).waitFor()
   assert.deepEqual(reads, [unread.id])
   assert.deepEqual(await desktop.locator('[data-group="已置顶"] .phone-row').evaluateAll(ns => ns.map(n => n.dataset.threadId)), [pin.id, unread.id])

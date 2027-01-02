@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { ChevronRight, Folder, LoaderCircle, MessageSquare, Pin } from 'lucide-vue-next'
 import PinnedThreadRow from './PinnedThreadRow.vue'
+import PinButton from './PinButton.vue'
 
 type Row = {
   id: string; title: string; project: string; updatedAt?: number
   running: boolean; pinned?: boolean; unreadReply?: string
 }
 type Group = { key: string; label: string; suffix: string; rows: Row[]; hidden: number }
-defineProps<{ groups: Group[]; collapsed: Set<string>; selected?: string; disabled: boolean }>()
-defineEmits<{ select: [id: string]; toggle: [key: string]; expand: [key: string]; unpin: [id: string] }>()
+defineProps<{ groups: Group[]; collapsed: Set<string>; selected?: string; disabled: boolean; narrow: boolean }>()
+defineEmits<{ select: [id: string]; toggle: [key: string]; expand: [key: string]; unpin: [id: string]; pin: [id: string] }>()
 
 const dates = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 function localDate(seconds: number) {
@@ -39,7 +40,7 @@ function localDate(seconds: number) {
             <time v-if="row.updatedAt">{{ localDate(row.updatedAt) }}</time>
           </template>
         </PinnedThreadRow>
-        <div v-else :class="{ 'phone-row': !group.key }">
+        <div v-else :class="group.key ? 'folder-session' : 'phone-row'">
           <button type="button" class="ext-row" :class="group.key ? 'phone-folder-thread' : 'phone-thread'"
             :aria-current="selected === row.id ? 'true' : undefined" :disabled="disabled" @click="$emit('select', row.id)">
             <LoaderCircle v-if="row.running" class="phone-running spinning" :size="16" aria-hidden="true" />
@@ -53,6 +54,8 @@ function localDate(seconds: number) {
             </span>
             <time v-if="row.updatedAt">{{ localDate(row.updatedAt) }}</time>
           </button>
+          <PinButton v-if="!narrow" :thread="{id:row.id,title:row.title,project:row.project,updatedAt:row.updatedAt??0,pinned:false,canPin:true}"
+            :busy="disabled" :waiting="false" @toggle="$emit('pin',row.id)" />
         </div>
       </template>
       <button v-if="group.hidden && !collapsed.has(group.key)" type="button" class="ext-more phone-more"

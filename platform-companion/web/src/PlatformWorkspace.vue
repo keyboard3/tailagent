@@ -1032,7 +1032,7 @@ onBeforeUnmount(()=>{
             {{ group.key?'项目':'最近会话' }}
           </div>
           <PlatformThreadList :groups="[group]" :collapsed="collapsed" :selected="current?.id" :disabled="unavailable"
-          @unpin="setPin(scope,name,$event,false)"
+            :narrow="small" @pin="setPin(scope,name,$event,true)" @unpin="setPin(scope,name,$event,false)"
             @toggle="toggle(collapsed,$event)" @expand="expanded.add($event)" @select="enter" />
         </template>
         <button class="phone-more" v-if="more && epoch" :disabled="unavailable" @click="connect(true)">更多会话</button>

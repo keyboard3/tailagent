@@ -24,6 +24,7 @@ async function scene(mode) {
     turns: [{ id: 'before', status: 'completed', items: [{ id: 'answer', kind: 'answer', text: '上一轮回复' }] }]
   }
   const path = '/api/owner/threads/' + thread.id
+  if (mode === 'permissions' || mode === 'steer') detail.contextUsage = { used: 25, size: 100 }
   if(mode==='permissions') Object.assign(detail.settings,{
     canChangeAccess:true,access:'workspace-write',approval:'on-request',version:'owner-1'
   })
@@ -84,6 +85,11 @@ async function scene(mode) {
       if (request.method() === 'POST') {
         assert.equal(key, path)
         const body = request.postDataJSON()
+        if (mode === 'actions' && body.action === 'pin') {
+          assert.deepEqual(body, {action:'pin', pinned:true})
+          thread.pinned = true
+          return await reply({state:'confirmed', pinned:true})
+        }
         if (body.action === 'rename') {
           assert.equal(body.name, '改名后的会话')
           thread.title = body.name
@@ -177,9 +183,29 @@ async function scene(mode) {
     await page.locator('.phone-thread').filter({ hasText: thread.title }).click()
     const send = page.locator('.phone-send')
     const model = page.locator('.model-trigger')
-    const handoff = page.locator('.phone-handoff')
+    const handoff = page.getByRole('button', {name:/将此会话交给桌面/})
     const draft = page.getByLabel('会话草稿')
     const sync = () => page.getByLabel('重新同步会话').click()
+    if (detail.contextUsage) {
+      const original = page.viewportSize()
+      await page.setViewportSize({width:1100,height:820})
+      const usage = page.locator('.phone-tools .context-usage')
+      await usage.waitFor()
+      const items = [model, usage]
+      if (mode === 'steer') items.push(page.locator('.phone-stop'))
+      items.push(send)
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({colorScheme})
+        const boxes = await Promise.all(items.map(item => item.boundingBox()))
+        for (const [i, box] of boxes.slice(1).entries()) {
+          const prev = boxes[i]
+          assert.ok(prev.x + prev.width <= box.x && Math.abs(prev.y + prev.height/2 - box.y - box.height/2) < 2)
+        }
+        const bar = await page.locator('.phone-tools').boundingBox()
+        assert.ok(Math.abs(bar.x + bar.width - boxes.at(-1).x - boxes.at(-1).width) < 1)
+      }
+      await page.setViewportSize(original)
+    }
     if(mode==='permissions'){
       await draft.fill('保留草稿')
       await page.getByRole('button',{name:'工作区写入'}).click()
@@ -254,8 +280,8 @@ async function scene(mode) {
       assert.match(await preview.inputValue(),/早期问题[\s\S]*上一轮回复/)
       await page.getByRole('dialog').getByText('关闭').click()
       await page.getByRole('button',{name:'最近会话',exact:true}).click()
-      await page.getByRole('button',{name:'置顶：'+thread.title,exact:true}).click()
-      await page.getByRole('button',{name:'取消置顶：'+thread.title,exact:true}).first().waitFor()
+      await page.getByRole('button',{name:'置顶当前会话：'+thread.title,exact:true}).click()
+      await page.getByRole('button',{name:'取消置顶当前会话：'+thread.title,exact:true}).waitFor()
       await page.locator('.phone-new-action').tap()
       await page.getByLabel('新会话草稿').fill('测试草稿')
       await page.getByText('临时会话',{exact:true}).first().waitFor()

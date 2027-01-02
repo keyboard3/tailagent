@@ -461,7 +461,7 @@
   .phone-composer .owner-input { grid-column: 1; min-width: 0; align-items: center; }
   .phone-composer .owner-input .attachment-toggle { margin-top: 0; }
   .phone-composer .owner-input textarea { min-height: 44px; line-height: 22px; padding-block: 11px; }
-  .phone-model-options { display: flex; align-items: center; gap: 4px; min-width: 0; grid-column: 1 / -1; order: 1; }
+  .phone-model-options { display: flex; align-items: center; gap: 4px; min-width: 0; grid-column: 1 / -1; }
 }
 
 .phone-group h3.unread-heading { display: flex; align-items: center; justify-content: space-between; margin-block: 0; }
