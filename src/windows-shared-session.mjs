@@ -36,7 +36,7 @@ async function testPort() {
   await new Promise(resolve=>server.close(resolve));
   return port;
 }
-export async function startWindowsSession({records, authorizeRelay, report, signal}) {
+export async function startWindowsSession({records, authorizeRelay, report, signal, priorAccount, priorDesktop, enabled=async()=>true}) {
   if (process.platform !== 'win32' || !records || !signal ||
       typeof authorizeRelay !== 'function' || typeof report !== 'function' ||
       process.env.CODEX_APP_SERVER_FORCE_CLI === '1' || process.env.CODEX_APP_SERVER_WS_URL) {
@@ -44,7 +44,7 @@ export async function startWindowsSession({records, authorizeRelay, report, sign
   }
   const host = createOwnerHost();
   const home = homedir();
-  let service, bridge, client, desktop, launched = false, ready = false;
+  let service, bridge, client, desktop, recovery, launched = false, ready = false;
   try {
     report('inspect', '正在核对桌面安装和进程。');
     const me=await inspectLocalProcess(process.pid);
@@ -53,7 +53,13 @@ export async function startWindowsSession({records, authorizeRelay, report, sign
       throw Error('desktop');
     }
     const executable = initial.executable;
-    const source = initial.running ? await discoverWindowsDesktop() : null;
+    // A surviving managed window has no private app-server child to discover.
+    const managed=initial.running && priorDesktop && priorDesktop.session===me.session &&
+      initial.instance?.endsWith(':'+me.session+':'+priorDesktop.pid+':'+priorDesktop.started) &&
+      sameInstance(priorDesktop,await inspectLocalProcess(priorDesktop.pid));
+    const source = initial.running && !managed ? await discoverWindowsDesktop() : null;
+    const original=async()=>managed ? (await host.inspect()).instance===initial.instance && await host.writersReleased()
+      : source && await sameWindowsDesktop(source);
     const [mainPid, writerPid] = source?.generation.split('/').map(Number) ?? [];
     if (source && (source.session !== 'interactive' || source.executable !== executable ||
         mainPid !== Number(initial.instance.split(':')[2]))) throw Error('desktop identity');
@@ -101,6 +107,7 @@ export async function startWindowsSession({records, authorizeRelay, report, sign
     client=createTransport(bridge,{sharedOnly:true,timeoutMs:15000});
     report('checking-account', '正在核对账号和提交记录。');
     const expected=accountKey(await identity(client));
+    if(priorAccount && expected!==priorAccount)throw Error('account changed');
     async function receiptsConfirmed() {
       const reader = createTransport(bridge, {historyOnly:true, timeoutMs:15000});
       try {
@@ -108,20 +115,56 @@ export async function startWindowsSession({records, authorizeRelay, report, sign
       }
       finally { reader.close(); }
     }
+    async function launchDesktop() {
+      if(!await enabled())throw Error('paused');
+      const current=await host.inspect();
+      if(current.running || current.executable!==executable || !live() || !bridge.connected(me))throw Error('desktop changed');
+      signal.throwIfAborted();
+      report('launching', '正在启动共享桌面。');
+      desktop=undefined;
+      const child=spawn(app,[],{env:windowsSharedDesktopEnv(process.env,bridge.url),cwd:home,stdio:'ignore'});
+      child.on('error', () => {});
+      await once(child,'spawn');
+      launched=true;
+      child.unref();
+      for(let i=0;i<90&&live()&&!connected();i++)await sleep(500);
+      if(!connected())throw Error('no connection');
+    }
+    async function reconnect() {
+      if(!live())throw Error('service exited');
+      ready=false;
+      const probe=createTransport(bridge,{sharedOnly:true,timeoutMs:15000});
+      try {
+        if(accountKey(await identity(probe))!==expected || !await receiptsConfirmed())throw Error('unconfirmed');
+        if(!connected()) {
+          // A transient socket loss must not start a second Desktop. Only the
+          // original peer can reconnect until its process is confirmed gone.
+          const info=await host.inspect();
+          if(info.running)throw Error('desktop still running');
+          if(accountKey(await identity(probe))!==expected)throw Error('account changed');
+          await launchDesktop();
+          await sleep(3500);
+        }
+        if(!connected() || accountKey(await identity(probe))!==expected || !connected())throw Error('not connected');
+        ready=true;
+      } finally { probe.close(); }
+    }
+    recovery={bridge, upstream, connected:()=>ready&&connected(), get desktop(){return desktop},
+      service,live,reconnect,expected};
     const observedHost = {
       ...host,
       async reopen() {
-        if (launched) throw Error('desktop launch pending');
+        if (launched || !await enabled()) throw Error('desktop launch pending or paused');
         return host.reopen();
       },
       async requestQuit(info) {
-        if (!source || !await sameWindowsDesktop(source) || !live() || !bridge.connected(me)) {
+        if (!await enabled() || !await original() || !live() || !bridge.connected(me)) {
           throw Error('desktop changed');
         }
         const account=await identity(client);
         if(accountKey(account)!==expected||!await receiptsConfirmed())throw Error('account changed');
         const final=await checkDesktopIdle({client,account,host,instance:info.instance,requiredWriterPid:writerPid});
-        if(!final.idle||!live()||!bridge.connected(me))throw Error('activity changed');
+        if(!final.idle||!live()||!bridge.connected(me)||!await enabled()||!await original())throw Error('activity changed');
         signal.throwIfAborted();
         const result = await host.requestQuit({...info,witnesses:final.witnesses});
         if (result.requested) {
@@ -134,7 +177,8 @@ export async function startWindowsSession({records, authorizeRelay, report, sign
     handoff=startHandoff({host:observedHost,local:true,bound:expected,limit:Infinity,
       idle:options=>checkDesktopIdle({...options,requiredWriterPid:writerPid}),
       async probe(info,inspect){
-        if (!source || info.instance !== initial.instance || info.executable !== executable ||
+        if(!await enabled())throw Error('paused');
+        if ((!source&&!managed) || info.instance !== initial.instance || info.executable !== executable ||
             !live() || !bridge.connected(me)) throw Error('changed');
         if (!await receiptsConfirmed()) return {idle:false, reason:'有待确认的提交。'};
         return inspect(client,await identity(client));
@@ -144,17 +188,7 @@ export async function startWindowsSession({records, authorizeRelay, report, sign
         signal.throwIfAborted();
         if (!await receiptsConfirmed()) throw Error('unconfirmed');
         if(info.executable!==executable||accountKey(await identity(client))!==expected)throw Error('account changed');
-        const current = await host.inspect();
-        if (current.running || current.executable !== executable || !live() || !bridge.connected(me))throw Error('already running');
-        signal.throwIfAborted();
-        report('launching', '正在启动共享桌面。');
-        const child=spawn(app,[],{env:windowsSharedDesktopEnv(process.env,bridge.url),cwd:home,stdio:'ignore'});
-        child.on('error', () => {});
-        await once(child,'spawn');
-        launched=true;
-        child.unref();
-        for(let i=0;i<90&&live()&&!connected();i++)await sleep(500);
-        if(!connected())throw Error('no connection');
+        await launchDesktop();
         return true;
       }});
     const cancel=()=>{if(handoff.cancellable)handoff.cancel()};
@@ -176,7 +210,7 @@ export async function startWindowsSession({records, authorizeRelay, report, sign
     }
     ready = true;
     report('shared', '桌面已连接共享服务。');
-    return {bridge, upstream, connected, desktop, service};
+    return recovery;
   } catch {
     ready = false;
     if (!launched) {
@@ -187,6 +221,7 @@ export async function startWindowsSession({records, authorizeRelay, report, sign
     }
     const message = launched ? '共享确认失败，请检查桌面连接。' : '共享切换已停止，请检查桌面状态。';
     report('failed', message);
+    if(launched)return recovery;
     throw Error(message);
   } finally {
     client?.close();

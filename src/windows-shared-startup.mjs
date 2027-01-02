@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { keepaliveSettings } from './windows-keepalive.mjs';
 import { readFile } from 'node:fs/promises';
 import { basename,join } from 'node:path';
 import { buildRoot, installRoot, localPath } from './install-root.mjs';
@@ -15,7 +17,8 @@ export function matchesEndpoint(status,endpoint,me,now=Date.now()){
 
 export function createWindowsSharedStartup({launch}) {
   const readStatus=registryReader('status'), readHost=registryReader('host'), endpoint=registryReader('endpoint');
-  let me, error, child, closed=false;
+  const settings=keepaliveSettings();
+  let me, error, child, closed=false, legacy=false, timer, restarts=0;
   let status={phase:'starting',message:'正在检查 Windows 共享连接。'};
   async function current(){
     if(!me||closed||error)return null;
@@ -39,7 +42,9 @@ export function createWindowsSharedStartup({launch}) {
       try{process.kill(host.me.pid,0)}catch(e){if(e.code!=='ESRCH')throw e;alive=false}
       if(alive && sameInstance(host.me,await inspectLocalProcess(host.me.pid))){
         if(host.protocol!==1||host.me.session!==me.session||host.me.executable!==me.executable)throw Error('Host changed');
-        await publish('relay',me);
+        await publish('relay',{...me,launch:!!launch});
+        legacy=host.keepalive!==true;
+        if(launch && legacy)watchLegacy(host);
         return;
       }
     }
@@ -49,12 +54,28 @@ export function createWindowsSharedStartup({launch}) {
       const release=JSON.parse(await readFile(localPath('supervisor/release.json'),'utf8'));
       if(release.version!==basename(buildRoot))throw Error('Release not active');
     }
-    await publish('relay',me);
+    await publish('relay',{...me,launch:true});
     if(closed)return;
+    legacy=false;
     child=spawn(process.execPath,[join(buildRoot,'src','windows-shared-host.mjs')],
       {cwd:buildRoot,stdio:['ignore','ignore','ignore','ipc'],detached:true,windowsHide:true});
     child.once('error',failed);
     child.unref();
+  }
+  // A pre-keepalive host exits after its server dies. Wait for the actual
+  // process to leave, never evict a live bridge or start a competing writer.
+  function watchLegacy(host){
+    if(closed)return;
+    timer=setTimeout(async()=>{
+      try {
+        process.kill(host.me.pid,0);
+        if(sameInstance(host.me,await inspectLocalProcess(host.me.pid)))return watchLegacy(host);
+      } catch(e){
+        if(e.code!=='ESRCH')return watchLegacy(host);
+      }
+      if(!closed && restarts++<3)void start().catch(failed);
+    },5000);
+    timer.unref();
   }
   function failed(){
     error={phase:'failed',message:'无法确认 Windows 共享服务，请从当前用户的交互式登录任务启动 Relay。'};
@@ -63,11 +84,19 @@ export function createWindowsSharedStartup({launch}) {
     socket:remoteBridge(current),
     start(){void start().catch(failed)},
     status:()=>error??status,
+    async keepalive(){
+      const {paused}=await settings();
+      return {paused,legacy,failed:status.phase==='failed'};
+    },
+    async setKeepalive(paused){
+      await publish('keepalive',{paused,revision:randomUUID()});
+      return {paused,legacy,failed:false};
+    },
     available:async()=>!!await current(),
     async snapshot(){
       const record=await current();
       return record?{serverPid:record.upstream.pid,generation:record.generation}:null;
     },
-    close(){closed=true;if(child?.connected)child.disconnect()}
+    close(){closed=true;clearTimeout(timer);if(child?.connected)child.disconnect()}
   };
 }

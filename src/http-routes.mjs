@@ -332,6 +332,17 @@ export function createRoutes({gateway,owner,workspace,startup,maintenance,record
           return fail(403,'请使用同账号的直连设备。');
         if (req.method==='GET' && target==='status')
           return json(res,200,{available:await gateway.shared.available(),startup:startup?.status()});
+        if(windows && startup?.keepalive && target==='keepalive'){
+          if(!local)return fail(403,'请在本机管理 Codex 保活。');
+          if(req.method==='GET')return json(res,200,await startup.keepalive());
+          if(req.method!=='POST'||h.origin!==origin||h['content-type']!=='application/json')
+            return fail(403,'请使用本机菜单。');
+          const body=await readBody(req,128);
+          let value;
+          try{value=JSON.parse(body.toString())}catch{}
+          if(typeof value?.paused!=='boolean'||Object.keys(value).length!==1)return fail(400,'无效的保活设置。');
+          return json(res,200,await startup.setKeepalive(value.paused));
+        }
         if (workspace && target.startsWith('workspace/')) {
           const route=path.slice('/api/shared/workspace'.length);
           const post=req.method==='POST';

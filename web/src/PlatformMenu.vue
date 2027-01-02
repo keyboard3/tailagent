@@ -26,6 +26,28 @@ const groups = computed(() => {
   })).filter(group=>group.agents.length)
 })
 const open = ref(false)
+const keepalive=ref<{paused:boolean;legacy:boolean;failed:boolean}>()
+const saving=ref(false)
+const keepaliveError=ref('')
+async function updateKeepalive(paused?:boolean){
+  if(saving.value)return
+  saving.value=true
+  keepaliveError.value=''
+  try{
+    const response=await fetch('/api/shared/keepalive',{
+      method:paused===undefined?'GET':'POST',redirect:'error',cache:'no-store',
+      headers:{'X-Mobile-Request':'1','Content-Type':'application/json'},
+      body:paused===undefined?undefined:JSON.stringify({paused}),signal:AbortSignal.timeout(10000)
+    })
+    if(response.status===404){keepalive.value=undefined;return}
+    if(!response.ok)throw Error()
+    keepalive.value=await response.json()
+  }catch{keepaliveError.value='无法确认 Codex 保活设置，请重新打开菜单。'}
+  finally{saving.value=false}
+}
+watch(open,show=>{
+  if(show&&windows&&localEntry&&!devices?.current.value)void updateKeepalive()
+})
 const manageHere = computed(() => !!hub?.manage)
 function manage() {
   open.value = false
@@ -100,6 +122,14 @@ onBeforeUnmount(() => {
       </button>
       <button v-if="!compact&&devices?.autoShared.value&&devices.current.value" type="button" @click="open=false;devices.select()">返回本机</button>
       <button v-if="localEntry" type="button" @click="openConnection"><QrCode :size="17" /><span>连接手机</span><ChevronRight :size="15"/></button>
+      <template v-if="windows&&localEntry&&!devices?.current.value">
+        <button v-if="keepalive" type="button" :disabled="saving" @click="updateKeepalive(!keepalive.paused)">
+          <RefreshCw :size="17"/><span>{{keepalive.paused?'恢复 Codex 保活':'暂停 Codex 保活'}}</span>
+        </button>
+        <button v-if="keepalive?.failed&&!keepalive.paused" type="button" :disabled="saving" @click="updateKeepalive(false)">重试 Codex 保活</button>
+        <p v-if="keepalive?.legacy">共享服务仍在运行旧版本。保活设置将在下次登录 Windows 后生效。</p>
+        <p v-if="keepaliveError" role="alert">{{keepaliveError}}</p>
+      </template>
       <button v-if="!devices?.current.value" type="button" @click="openUpdates">
         <PackageCheck :size="17" aria-hidden="true" /><span>系统更新</span><ChevronRight :size="15"/>
       </button>

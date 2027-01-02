@@ -56,6 +56,7 @@ watch(workspace,(next,previous)=>{
 },{flush:'sync'})
 const startup=ref('')
 const startupFailed=ref(false)
+const paused=ref(false)
 function retryStartup(){
   startupFailed.value=false
   disconnected.value=false
@@ -530,6 +531,7 @@ async function refreshShared(id:number){
     if(destroyed||id!==read)return
     startupBlockers.value=!status.available&&Array.isArray(status.startup?.blockers)?status.startup.blockers:[]
     startupFailed.value=!status.available && status.startup?.phase==='failed'
+    paused.value=!status.available && status.startup?.phase==='paused'
     if(!status.available){
       startup.value=status.startup?.phase==='ready'?'桌面连接已断开，正在重新检查。':
         status.startup?.message||'正在等待 Codex 连接。'
@@ -707,7 +709,8 @@ async function openSettings(){
     :api="workspaceApi" :start-project="arrival?.project" :resume="resume" :busy="!sharedReady||disconnected" :initial-id="initialId"
     @refresh="refresh()" @selected="id=>phoneSelected=id||undefined" />
   <ConnectionView v-else-if="shared || (!device&&!state)"
-    :failed="startupFailed || disconnected" :title="startupFailed || disconnected ? '无法连接 Codex' : '正在连接 Codex'"
+    :paused="paused"
+    :failed="startupFailed || disconnected" :title="startupFailed || disconnected ? '无法连接 Codex' : paused ? 'Codex 保活已暂停' : '正在连接 Codex'"
     :message="disconnected ? '暂时无法获取电脑状态。' : startup" @retry="retryStartup">
     <template #navigation>
       <button v-if="device?.shared" class="text-button" @click="emit('home')">返回本机</button>
@@ -769,7 +772,7 @@ async function openSettings(){
   <WindowsSession v-else-if="windows" :handoff="desktopReturn" @handoff-complete="finishDesktopReturn" />
   <App v-else :desktop-generation="state?.generation" :handoff-returning="!!desktopReturn" :handoff-thread-id="desktopReturn?.threadId" @handoff-complete="finishDesktopReturn" />
   <div v-if="shared&&workspace&&platform==='codex'&&(!sharedReady||disconnected)" class="owner-toast" role="status">
-    正在重新连接。{{ startup }}
+    {{ paused||startupFailed ? '' : '正在重新连接。' }}{{ startup }}
     <button @click="refresh(true)">重试</button>
   </div>
   <div v-else-if="!shared&&(device||state)&&(notice&&!waiting||disconnected||error&&!automaticWaiting)&&!dialogOpen" class="owner-toast" role="status">

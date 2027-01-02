@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { CircleAlert, LoaderCircle } from 'lucide-vue-next'
-defineProps<{title:string; message?:string; failed?:boolean}>()
+import { CircleAlert, LoaderCircle, Pause } from 'lucide-vue-next'
+defineProps<{title:string; message?:string; failed?:boolean; paused?:boolean}>()
 defineEmits<{retry:[]}>()
 </script>
 
@@ -10,6 +10,7 @@ defineEmits<{retry:[]}>()
     <section>
       <div role="status">
         <CircleAlert v-if="failed" :size="24" aria-hidden="true"/>
+        <Pause v-else-if="paused" :size="24" aria-hidden="true"/>
         <LoaderCircle v-else class="spinner" :size="22" aria-hidden="true"/>
         <h1>{{ title }}</h1>
         <p v-if="message">{{ message }}</p>
