@@ -22,7 +22,7 @@ type Bridge={
   prepare:()=>Promise<HandoffOffer>
   send:(offer:HandoffOffer,text:string)=>Promise<HandoffResult>
   open:(row:HandoffRecord,stillOpen?:()=>boolean)=>Promise<void>
-  takeOrigin:(scope:string,generation:string,id:string)=>HandoffSource|undefined
+  takeOrigin:(scope:string,generation:string,id:string)=>{source?:HandoffSource;result?:string}|undefined
 }
 export const hermesHandoffKey:InjectionKey<Bridge>=Symbol('hermesHandoff')
 const opaque=(s:unknown):s is string=>typeof s==='string'&&/^[\w-]{43}$/.test(s)

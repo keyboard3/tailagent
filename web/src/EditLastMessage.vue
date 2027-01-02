@@ -62,7 +62,9 @@ button {
   background: var(--control);
   font-size: 14px;
 }
-.edit { display: grid; place-items: center; width: 44px; padding: 0; color: var(--muted); background: transparent; }
+.edit { display: grid; place-items: center; width: 30px; min-height: 30px; padding: 0; color: inherit; background: transparent; }
+.edit:enabled:is(:hover, :focus-visible) { color: var(--ink); }
+@media (pointer: coarse) { .edit { width: 44px; min-height: 44px; } }
 button:enabled:hover { background: var(--control-hover); }
 .send, .send:enabled:hover { background: var(--green); color: var(--base); }
 .send:enabled:hover { opacity: .9; }

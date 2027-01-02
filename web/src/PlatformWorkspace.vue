@@ -67,7 +67,7 @@ type Detail = {steerId?:string} & HermesSettings & PlatformSettings & HermesStat
   tools:number; phase:string; notice:string; stop?:string; runId?:string; desktop?:boolean; attachments?:boolean
   live?:boolean; activity?: {name:string;state:string}[] }
 const props = defineProps<{
-  handoffReturn?:{id:string;epoch:string;message:boolean;go:()=>void}
+  handoffReturn?:{id:string;epoch:string;message:boolean;go:(result?:string)=>void}
   startNew?:boolean;name:External;scope:string;remote?:boolean;generation?:string;resume?:WorkspaceResume
   api:(path:string,body?:Record<string,unknown>)=>Promise<any>
 }>()
@@ -487,8 +487,8 @@ const returnHint=computed(()=>{
   void draftWrite.value
   return returnTarget.value&&returnBlocked()
 })
-function returnToCodex(){
-  if(!gone&&returnTarget.value&&!returnBlocked())returnTarget.value.go()
+function returnToCodex(result?:string){
+  if(!gone&&returnTarget.value&&!returnBlocked())returnTarget.value.go(result)
 }
 beforeWebUpdate(()=>{
   const id=current.value?.id
@@ -1338,7 +1338,12 @@ onBeforeUnmount(()=>{
                 <ArtifactCard v-for="file in m.artifacts" :key="epoch+file.id" :file="file"
                   :generation="generation" :session="current.id" :epoch="epoch" />
               </template>
-              <AnswerActions v-if="m.role==='answer' && m.text" :text="m.text" />
+              <AnswerActions v-if="m.role==='answer' && m.text" :text="m.text">
+                <button v-if="returnTarget && writable && !current.channel && !current.running && m.text.trim()"
+                  type="button" class="handoff-return" :disabled="!!returnHint"
+                  :aria-describedby="returnHint ? 'handoff-return-hint' : undefined"
+                  title="带回 Codex 原会话，编辑后手动发送" @click="returnToCodex(m.text)">回传结果</button>
+              </AnswerActions>
               <p v-if="name==='dshphone' && m.role==='answer' && /https?:\/\/(127\.0\.0\.1|localhost)[:/]/i.test(m.text)" class="ext-help">这个本地预览地址需要在运行 DSH 的手机上打开。</p>
             </article>
             <HermesReceipt v-if="lastReceipt" :key="lastReceipt.receipt.key" :entry="lastReceipt" standalone>
@@ -1358,7 +1363,7 @@ onBeforeUnmount(()=>{
             </div>
             <div v-if="returnTarget" class="handoff-actions">
               <button type="button" class="handoff-return" :disabled="!!returnHint"
-                :aria-describedby="returnHint ? 'handoff-return-hint' : undefined" @click="returnToCodex">
+                :aria-describedby="returnHint ? 'handoff-return-hint' : undefined" @click="returnToCodex()">
                 <ArrowLeft :size="15" aria-hidden="true"/>
                 {{ returnTarget.message ? '返回 Codex 原消息' : '返回 Codex 原会话' }}
               </button>

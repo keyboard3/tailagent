@@ -188,8 +188,10 @@ const incoming=incomingRequest()
 let notice = takeNotice(props.scope)
 const requestedThread = notice?.id || activate('codex', props.scope)
 const hermesBridge = inject(hermesHandoffKey, undefined)
-let origin = !notice && requestedThread
+const arrival = !notice && requestedThread
   ? hermesBridge?.takeOrigin(props.scope, props.generation, requestedThread) : undefined
+let origin = arrival?.source
+const returnedResult = ref(arrival?.result)
 const highlightedOrigin = shallowRef<HandoffSource>()
 const earlierOrigin = shallowRef<HandoffSource>()
 let originTimer: number | undefined
@@ -200,9 +202,10 @@ const creating = ref(!quickTarget && (!!props.initialNew || (!props.initialId &&
 const newPage=ref<InstanceType<typeof PhoneNew>>()
 const selectedId = ref(creating.value ? '' : quickTarget || props.initialId || restore('selected'))
 const previousId = ref(restore('previous'))
-const drawerOpen = ref(!notice && !origin && !jump.value && (resumed?.drawer??(!selectedId.value && !creating.value)))
+const drawerOpen = ref(!notice && !arrival && !jump.value && (resumed?.drawer??(!selectedId.value && !creating.value)))
 watch(() => [selectedId.value, props.scope, props.generation], () => {
   origin = undefined
+  returnedResult.value = undefined
   earlierOrigin.value = undefined
   highlightedOrigin.value = undefined
   window.clearTimeout(originTimer)
@@ -488,26 +491,42 @@ const { records: handoffs, capture: captureHandoff } = useHandoffHistory(
 )
 const hermesAllowed = computed(() => localThread.value && !!hermesBridge?.available.value && writeAllowed.value &&
   !liveRequests.value.length && !detail.value?.pendingControl)
+function showMessageEdit(turn: Turn, item: Turn['items'][number]) {
+  return shared && !limitedPin.value && turn.id === latestTurn.value?.id &&
+    turn.editItemId === item.id && item.kind === 'user' && !activeId.value
+}
 function handoffText(item: Turn['items'][number]) {
   return (item.kind === 'user' || item.kind === 'answer') && item.id !== activeMessage.value?.id &&
     !item.automation && !item.questions?.length && !item.replies?.length && !!item.text.trim()
 }
+const actionSelections = new WeakMap<HTMLDetailsElement, string>()
+function captureActionSelection(event: MouseEvent) {
+  const menu = (event.currentTarget as HTMLElement).closest('details')!
+  if (menu.open) return
+  actionSelections.delete(menu)
+  const selection = window.getSelection()
+  if (!selection || selection.isCollapsed) return
+  const body = menu.closest('.phone-message')?.querySelector(':scope > .markdown')
+  const inMessage = selection.rangeCount === 1 && body?.contains(selection.getRangeAt(0).commonAncestorContainer)
+  actionSelections.set(menu, inMessage ? selection.toString() : '')
+}
+function focusActionSummary(event: MouseEvent) {
+  if (!event.detail) captureActionSelection(event)
+  const summary = event.currentTarget as HTMLElement
+  summary.focus({ preventScroll: true })
+}
 function previewHandoff(event: MouseEvent, turn: Turn, item: Turn['items'][number]) {
   if (!hermesAllowed.value || !handoffText(item)) return
+  const menu = (event.currentTarget as HTMLElement).closest('details')!
+  const selection = actionSelections.get(menu)
+  dismissActions(menu)
   const thread = selectedId.value
   const generation = props.generation
   const original = item.text
-  const body = (event.currentTarget as HTMLElement).closest('.phone-message')?.querySelector(':scope > .markdown')
-  const selection = window.getSelection()
-  let text = original
-  let label = item.kind === 'user' ? '你的消息' : 'Codex 回复'
-  if (selection && !selection.isCollapsed) {
-    label = '选中文字'
-    text = selection.rangeCount === 1 && body?.contains(selection.getRangeAt(0).commonAncestorContainer) ? selection.toString() : ''
-  }
+  const label = selection !== undefined ? '选中文字' : item.kind === 'user' ? '你的消息' : 'Codex 回复'
   if (item.kind !== 'user' && item.kind !== 'answer') return
-  handoffPanel.value?.preview(text, label, {
-    turn: turn.id, item: item.id, kind: item.kind, mode: selection && !selection.isCollapsed ? 'selection' : 'whole'
+  handoffPanel.value?.preview(selection ?? original, label, {
+    turn: turn.id, item: item.id, kind: item.kind, mode: selection !== undefined ? 'selection' : 'whole'
   }, () => {
     const source = detail.value?.turns.find(row => row.id === turn.id)?.items.find(row => row.id === item.id)
     return thread === selectedId.value && generation === props.generation && hermesAllowed.value &&
@@ -595,6 +614,10 @@ const renderedTurns = computed(() => mergeLive(detail.value?.turns ?? cachedTurn
 function closeActions(event: FocusEvent) {
   const details = event.currentTarget as HTMLDetailsElement
   if (!details.contains(event.relatedTarget as Node | null)) details.open = false
+}
+function dismissActions(details: HTMLDetailsElement) {
+  details.querySelector('summary')?.focus({ preventScroll: true })
+  details.open = false
 }
 function toggleProcess(id: string, event: MouseEvent) {
   const details = (event.currentTarget as HTMLElement).closest('details')!
@@ -687,6 +710,21 @@ function threadPath(id: string) { return '/threads/' + encodeURIComponent(id) }
 function rememberDraft(value: string) {
   draft.value = value
   store('draft', value, selectedId.value)
+}
+const canInsertResult = computed(() => hermesAllowed.value && !activeId.value && !draft.value &&
+  !attachments.value.state.items.length && !attachments.value.state.preparing)
+if (returnedResult.value) {
+  // Only prefill on initial load. Clearing an existing draft must not insert text later.
+  const stop = watch(ready, available => {
+    if (!available) return
+    stop()
+    if (!jump.value) insertResult()
+  })
+}
+function insertResult() {
+  if (!returnedResult.value || !canInsertResult.value) return
+  rememberDraft('来自 Hermes 的结果：\n' + returnedResult.value)
+  returnedResult.value = undefined
 }
 function appendMacVerificationTemplate() {
   if (!showMacVerificationTemplate.value || hasMacVerificationTemplate.value) return
@@ -2429,27 +2467,30 @@ onBeforeUnmount(() => {
                   :disabled="!writeAllowed" @submit="submitChoices(turn.id, item.id, $event)" />
                 <p v-if="shared && item.missingImages" class="phone-byline">有 {{ item.missingImages }} 张粘贴图片已失效或无法读取</p>
                 <ChatImages v-if="direct && !limitedPin && item.images?.length" :thread-id="selectedId" :scope="scope" :shared-generation="shared ? generation : undefined" :images="item.images" />
-                <EditLastMessage v-if="shared && !limitedPin && turn.id === latestTurn?.id && turn.editItemId === item.id && item.kind === 'user' && !activeId"
-                  :text="item.text" :disabled="!settingsAllowed || !!draft || !!attachments.state.items.length"
-                  @resend="resend(turn, item.id, $event)" />
-                <AnswerActions v-if="shared && item.kind === 'answer' && item.text && !item.questions?.length" :text="item.text">
-                  <button v-if="hermesAllowed && handoffText(item)" type="button" class="hermes-handoff-trigger"
-                    :title="handoffLabel" :aria-label="handoffLabel" @mousedown.prevent @click.stop="previewHandoff($event, turn, item)">
-                    <Forward :size="15" aria-hidden="true" />{{ handoffLabel }}
-                  </button>
-                  <details v-if="item === result && hasProcess" @keydown.esc="($event.currentTarget as HTMLDetailsElement).open = false"
-                    @focusout="closeActions">
-                    <summary aria-label="更多操作" title="更多操作"><Ellipsis :size="16" aria-hidden="true" /></summary>
-                    <button type="button" @click="toggleProcess(turn.id, $event)">{{ collapsed ? '查看执行过程' : '收起执行过程' }}</button>
+                <component v-if="showMessageEdit(turn, item) || (shared && item.kind === 'answer' && item.text && !item.questions?.length) || (hermesAllowed && handoffText(item))"
+                  :is="shared && item.kind === 'answer' ? AnswerActions : 'div'"
+                  :text="shared && item.kind === 'answer' ? item.text : undefined"
+                  :class="{ 'message-actions': !shared || item.kind !== 'answer' }">
+                  <EditLastMessage v-if="showMessageEdit(turn, item)"
+                    :text="item.text" :disabled="!settingsAllowed || !!draft || !!attachments.state.items.length"
+                    @resend="resend(turn, item.id, $event)" />
+                  <CopyAnswer v-if="!shared && item.kind === 'answer' && item !== footerAnswer" :text="item.text" />
+                  <details v-if="(item === result && hasProcess) || (hermesAllowed && handoffText(item))" class="message-action-menu"
+                    @keydown.esc.stop="dismissActions($event.currentTarget as HTMLDetailsElement)" @focusout="closeActions">
+                    <summary aria-label="更多操作" title="更多操作" @pointerdown="captureActionSelection" @mousedown.prevent @click="focusActionSummary">
+                      <Ellipsis :size="16" aria-hidden="true" />
+                    </summary>
+                    <div class="message-action-options">
+                      <button v-if="item === result && hasProcess" type="button" @click="toggleProcess(turn.id, $event)">
+                        {{ collapsed ? '查看执行过程' : '收起执行过程' }}
+                      </button>
+                      <button v-if="hermesAllowed && handoffText(item)" type="button" class="hermes-handoff-trigger"
+                        :aria-label="handoffLabel" @mousedown.prevent @click.stop="previewHandoff($event, turn, item)">
+                        <Forward :size="15" aria-hidden="true" />{{ handoffLabel }}
+                      </button>
+                    </div>
                   </details>
-                </AnswerActions>
-                <div v-else-if="hermesAllowed && handoffText(item)" class="hermes-message-actions">
-                  <CopyAnswer v-if="item.kind === 'answer' && item !== footerAnswer" :text="item.text" />
-                  <button type="button" class="hermes-handoff-trigger" :aria-label="handoffLabel" :title="handoffLabel"
-                    @mousedown.prevent @click.stop="previewHandoff($event, turn, item)">
-                    <Forward :size="15" aria-hidden="true" />{{ handoffLabel }}
-                  </button>
-                </div>
+                </component>
                 <CopyAnswer v-else-if="!shared && item.kind === 'answer' && item.text && item !== footerAnswer" :text="item.text" />
                 <ul v-if="item.files?.length" class="sent-files" aria-label="已发文件"
                   :class="{ 'sent-files--pictures': direct && item.files.some((_, index) => item.uploadPreviews?.[index]) }">
@@ -2603,6 +2644,11 @@ onBeforeUnmount(() => {
               <button v-if="!uncertain" class="phone-secondary" type="button"
                 :disabled="checking" @click="clearPendingAfterCheck">已核对会话，恢复操作</button>
             </div>
+            <div v-if="returnedResult" class="phone-note" role="status">
+              Hermes 结果尚未发送。请先处理原会话中的草稿、附件或待办，待会话可用后填入。
+              <button type="button" class="phone-secondary" :disabled="!canInsertResult" @click="insertResult">填入结果</button>
+              <button type="button" class="phone-secondary" @click="returnedResult = undefined">取消回传</button>
+            </div>
             <div v-if="showMacVerificationTemplate" class="mac-template">
               <button type="button" aria-describedby="mac-verification-template-help"
                 :disabled="hasMacVerificationTemplate" @click="appendMacVerificationTemplate">Mac 验证模板</button>
@@ -2673,23 +2719,5 @@ onBeforeUnmount(() => {
   outline-offset: 4px;
   border-radius: 8px;
   background: color-mix(in srgb, var(--ink) 7%, transparent);
-}
-.hermes-message-actions, .hermes-handoff-trigger { display: flex; align-items: center; gap: 6px; }
-.hermes-message-actions, .shared-actions:has(.hermes-handoff-trigger) {
-  flex-wrap: wrap; max-width: 100%;
-}
-.shared-actions:has(.hermes-handoff-trigger) { position: relative; }
-.shared-actions:has(.hermes-handoff-trigger) details { position: static; }
-.shared-actions:has(.hermes-handoff-trigger) details button { left: auto; right: 0; }
-.hermes-handoff-trigger {
-  justify-content: center; min-width: 32px; min-height: 32px; padding: 0 7px;
-  max-width: 100%; overflow-wrap: anywhere;
-  background: transparent; color: var(--muted); font: inherit; font-size: 12px;
-  border: 0; border-radius: 8px; cursor: pointer;
-}
-.hermes-handoff-trigger svg { flex-shrink: 0; }
-.hermes-handoff-trigger:hover, .hermes-handoff-trigger:focus-visible { background: var(--control-hover); color: var(--ink); }
-@media (pointer: coarse) {
-  .hermes-handoff-trigger { min-width: 44px; min-height: 44px; }
 }
 </style>

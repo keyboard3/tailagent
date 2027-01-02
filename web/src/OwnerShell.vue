@@ -310,9 +310,9 @@ const collaboration=useCollaborationBase(platformScope,
   valid=>inspectHermes(api,valid))
 // Return navigation belongs to this verified visit only. Never index messages
 // across workspaces or carry the origin in a URL or a request to Hermes.
-type Origin={scope:string;generation:string;thread:string;source?:HandoffSource}
+type Origin={scope:string;generation:string;thread:string;source?:HandoffSource;result?:string}
 let pendingOrigin:Origin|undefined
-const handoffReturn=ref<{id:string;epoch:string;message:boolean;go:()=>void}>()
+const handoffReturn=ref<{id:string;epoch:string;message:boolean;go:(result?:string)=>void}>()
 watch([platform,platformScope,shared,split,canManage,()=>state.value?.scope,()=>state.value?.generation,
   ()=>workspace.value?.scope,()=>workspace.value?.generation],()=>{
   handoffReturn.value=undefined
@@ -329,7 +329,7 @@ provide(hermesHandoffKey,createHermesHandoff({
   takeOrigin(scope,generation,id){
     const origin=pendingOrigin
     pendingOrigin=undefined
-    if(origin?.scope===scope&&origin.generation===generation&&origin.thread===id)return origin.source
+    if(origin?.scope===scope&&origin.generation===generation&&origin.thread===id)return origin
   },
   activate(id,listing,source){
     const workspaceState=shared.value?workspace.value:state.value
@@ -344,7 +344,7 @@ provide(hermesHandoffKey,createHermesHandoff({
     choose('hermes')
     // choose clears any previous jump. Set the exact target before Vue mounts.
     aimThread('hermes',platformScope.value,id)
-    const go=()=>{
+    const go=(result?:string)=>{
       if(destroyed||platform.value!=='hermes'||handoffReturn.value?.go!==go||!canManage.value||busy.value)return
       if(devices?.autoShared.value){
         devices.all.value=false
@@ -352,7 +352,7 @@ provide(hermesHandoffKey,createHermesHandoff({
       }
       choose('codex')
       aimThread('codex',origin.scope,origin.thread)
-      pendingOrigin=origin
+      pendingOrigin={...origin,result}
     }
     handoffReturn.value={id,epoch:listing.epoch,message:!!source,go}
   }

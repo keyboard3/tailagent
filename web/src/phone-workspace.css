@@ -467,8 +467,16 @@
 .phone-group h3.unread-heading { display: flex; align-items: center; justify-content: space-between; margin-block: 0; }
 .unread-heading .phone-more { margin-inline-end: -9px; }
 
-.shared-actions details { position: relative; }
-.shared-actions summary {
+.message-actions { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.phone-message--user .message-actions {
+  justify-content: flex-end;
+  gap: 0;
+  color: color-mix(in srgb, var(--ink) 48%, var(--base));
+}
+.phone-message--user .message-actions:has(> .editor) { width: 100%; color: var(--ink); }
+.phone-message--user .editor + .message-action-menu { display: none; }
+.message-action-menu { position: relative; }
+.message-action-menu > summary {
   display: grid;
   place-items: center;
   width: 30px;
@@ -477,25 +485,43 @@
   cursor: pointer;
   border-radius: 8px;
 }
-.shared-actions summary::-webkit-details-marker { display: none; }
-.shared-actions summary:hover, .shared-actions .copy-answer:hover { color: var(--ink); background: var(--control-hover); }
-.shared-actions details button {
+.message-action-menu > summary::-webkit-details-marker { display: none; }
+.message-action-menu > summary:is(:hover, :focus-visible), .shared-actions .copy-answer:hover { color: var(--ink); background: var(--control-hover); }
+.message-action-options {
   position: absolute;
-  bottom: 100%;
-  left: 0;
+  inset-block-end: 100%;
+  inset-inline-start: 0;
   z-index: 2;
-  padding: 11px 14px;
+  width: max-content;
+  max-width: 70vw;
+  padding: 4px;
   border: 1px solid var(--line);
   border-radius: 12px;
   color: var(--ink);
   background: var(--base);
   box-shadow: var(--lift);
-  white-space: nowrap;
+}
+.phone-message--user .message-action-options { inset-inline: auto 0; }
+.message-action-options > button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 8px;
+  color: inherit;
+  background: transparent;
+  text-align: start;
   cursor: pointer;
   font-size: 14px;
 }
+.message-action-options > button > svg { flex: none; }
+.message-action-options > button:is(:hover, :focus-visible) { background: var(--control-hover); }
 @media (pointer: coarse) {
-  .shared-actions summary { width: 44px; height: 44px; }
+  .message-action-menu > summary { width: 44px; height: 44px; }
+  .message-action-options > button { min-height: 44px; }
 }
 
 .phone-switches { container-type: inline-size; position: relative; display: flex; gap: 8px; margin: 4px 0 5px; }

@@ -23,12 +23,14 @@ async function scene(mobile){
   const answer='第一部分 仅交接这一句 最后一段'
   const text='编辑后唯一交接正文'
   const originalTurn={
+    editItemId:'user',
     id:run,status:'completed',finalId:'answer',steps:[],items:[{id:'user',kind:'user',text:'原始问题'},{id:'answer',kind:'answer',text:answer}]
   }
   const latestTurn={
     ...originalTurn,id:randomUUID(),items:[{id:'answer',kind:'answer',text:'新一轮回复 '.repeat(220)}]
   }
   const historyRequests=[]
+  const codexSends=[]
   let paged=false
   const checks=[], locations=[]
   let current={destination,profile:'default'}
@@ -85,6 +87,10 @@ async function scene(mobile){
       if(target.endsWith('/live'))return await route.fulfill({status:204})
       if(target.endsWith('/summary'))return await reply({thread})
       if(target==='/threads/'+id){
+        if(body.action==='send'){
+          codexSends.push(body.text)
+          return await reply({state:'accepted'})
+        }
         if(url.searchParams.has('cursor')){
           historyRequests.push(url.searchParams.get('historyOnly'))
           const pageNo=historyRequests.length
@@ -104,6 +110,15 @@ async function scene(mobile){
   })
   const original=page.locator('[data-turn-id="'+run+'"] article[data-message="answer"]')
   const trigger=original.locator('.hermes-handoff-trigger')
+  const more=original.locator('summary[aria-label="更多操作"]')
+  async function openMenu(){
+    if(!await trigger.isVisible())await more.click()
+    await trigger.waitFor()
+  }
+  async function handoff(){
+    await openMenu()
+    await trigger.click()
+  }
   const input=page.locator('.hermes-handoff-dialog textarea')
   const confirm=page.locator('.hermes-handoff-confirm')
   const summary=page.locator('.phone-message',{hasText:answer}).locator('button.handoff-summary')
@@ -142,9 +157,10 @@ async function scene(mobile){
   async function source(){
     await page.goto(origin)
     const button=page.locator('[data-thread-id="'+id+'"] .phone-thread').first()
-    await button.filter({visible:true}).or(trigger).first().waitFor()
-    if(!await trigger.isVisible())await button.click()
-    await trigger.waitFor()
+    await button.filter({visible:true}).or(more).first().waitFor()
+    if(!await more.isVisible())await button.click()
+    await more.waitFor()
+    assert.ok(!await trigger.isVisible())
   }
   async function showHistory(entry,count){
     await entry.click()
@@ -162,6 +178,7 @@ async function scene(mobile){
     if(process.env.HANDOFF_SCREENSHOTS)await page.screenshot({path:'.tmp/b4-'+name+'-'+(mobile?'mobile':'desktop')+'.png',scale:'css'})
   }
   async function checkTrigger(){
+    await openMenu()
     assert.match(await trigger.innerText(),/Hermes/)
     assert.ok(await trigger.evaluate(el=>{
       const box=el.getBoundingClientRect()
@@ -171,6 +188,19 @@ async function scene(mobile){
   }
   try{
     await source()
+    const userMessage=page.locator('article[data-message="user"]',{hasText:'原始问题'})
+    const pencil=userMessage.getByLabel('编辑消息',{exact:true})
+    const userMenu=userMessage.locator('summary[aria-label="更多操作"]')
+    const editBox=await pencil.boundingBox(), menuBox=await userMenu.boundingBox()
+    assert.equal(editBox.y,menuBox.y)
+    assert.equal(editBox.x+editBox.width,menuBox.x)
+    assert.equal(editBox.height,menuBox.height)
+    if(mobile)assert.ok(editBox.height>=44)
+    await pencil.click()
+    await userMessage.getByLabel('编辑消息正文').waitFor()
+    assert.ok(!await userMenu.isVisible())
+    await userMessage.getByText('取消',{exact:true}).click()
+    await userMenu.waitFor()
     assert.equal(await trigger.getAttribute('aria-label'),directLabel)
     await checkTrigger()
     await b4Screenshot('trigger')
@@ -193,13 +223,14 @@ async function scene(mobile){
           await page.setViewportSize(viewport)
         }
       }
+      if(await trigger.isVisible())await more.click()
       await trigger.evaluate(el=>{
         const body=el.closest('.phone-message').querySelector('.markdown')
         const node=document.createTreeWalker(body,NodeFilter.SHOW_TEXT).nextNode()
         const start=node.data.indexOf('仅交接这一句')
         window.getSelection().setBaseAndExtent(node,start,node,start+'仅交接这一句'.length)
       })
-      await trigger.click()
+      await handoff()
       assert.equal(await input.inputValue(),'仅交接这一句')
       await input.fill(text)
       await page.locator('.hermes-handoff-confirm:enabled').waitFor()
@@ -229,7 +260,7 @@ async function scene(mobile){
       assert.deepEqual(link.source,{turn:run,item:'answer',kind:'answer',mode:'edited'})
     }
     // Changing the default in another tab must invalidate a pending confirmation.
-    await trigger.click()
+    await handoff()
     await page.locator('.hermes-handoff-confirm:enabled').waitFor()
     const other=await page.context().newPage()
     await other.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<body></body>'}))
@@ -246,15 +277,16 @@ async function scene(mobile){
     await other.evaluate(({key,value})=>localStorage.setItem(key,value),saved)
     await other.close()
     await page.locator('.hermes-handoff-cancel').click()
-    await page.locator('[aria-label="'+defaultLabel+'"]').first().waitFor()
+    await openMenu()
+    await trigger.and(page.locator('[aria-label="'+defaultLabel+'"]')).waitFor()
     current={destination:'e'.repeat(43),profile:'second'}
-    await trigger.click()
+    await handoff()
     await page.locator('.hermes-handoff-dialog [role=alert]').waitFor()
     assert.ok(await confirm.isDisabled())
     await page.locator('.hermes-handoff-cancel').click()
     assert.equal(sent.length,2)
     await saveBase()
-    await trigger.click()
+    await handoff()
     await page.locator('.hermes-handoff-confirm:enabled').waitFor()
     await page.locator('.hermes-handoff-cancel').click()
     // Exercise a scrollable history and both kinds of detached records.
@@ -303,7 +335,7 @@ async function scene(mobile){
       }
     },storageKey)
     for(const proceed of [false,true]){
-      await trigger.click()
+      await handoff()
       await page.locator('.hermes-handoff-confirm:enabled').waitFor()
       await confirm.evaluate(el=>{el.click();el.click()})
       await confirm.filter({hasText:'仍然发送'}).waitFor()
@@ -344,7 +376,7 @@ async function scene(mobile){
         return set.call(this,name,value)
       }
     },storageKey)
-    await trigger.click()
+    await handoff()
     await confirm.click()
     await page.locator('.hermes-handoff-dialog').waitFor({state:'hidden'})
     await showHistory(summary,40)
@@ -387,12 +419,14 @@ async function scene(mobile){
     await b4Screenshot('target')
     // The latest reply has the same item ID. Only the older turn is the source.
     paged=true
-    await backToMessage.click()
+    await button('回传结果').click()
     if(mobile){
       await button('继续查找原消息').click()
       await button('重试查找原消息').click()
     }
     await highlighted.waitFor()
+    const composer=page.getByLabel('会话草稿',{exact:true})
+    assert.equal(await composer.inputValue(),'来自 Hermes 的结果：\nHermes 合成结果')
     assert.deepEqual(historyRequests,Array(mobile?5:1).fill('1'))
     assert.equal(await page.locator('article[data-message="answer"]').count(),2)
     assert.equal(await page.locator('[data-handoff-origin]').count(),1)
@@ -403,6 +437,7 @@ async function scene(mobile){
     paged=false
     assert.equal(await page.locator('[data-thread-id="'+id+'"] .phone-thread').first().getAttribute('aria-current'),'true')
     await b4Screenshot('origin')
+    await composer.fill('保留原草稿')
     assert.equal(sent.length,4)
 
     // Keep one detached record at a time so both use the same Hermes destination.
@@ -416,8 +451,13 @@ async function scene(mobile){
     await openDetached(legacy)
     await backToThread.waitFor()
     assert.equal(await backToMessage.count(),0)
-    await backToThread.click()
+    await button('回传结果').click()
     await original.waitFor()
+    assert.equal(await composer.inputValue(),'保留原草稿')
+    await composer.fill('')
+    await button('填入结果').click()
+    assert.equal(await composer.inputValue(),'来自 Hermes 的结果：\nHermes 合成结果')
+    await composer.fill('')
     assert.equal(await page.locator('[data-handoff-origin]').count(),0)
     await openDetached(missing)
     await backToMessage.click()
@@ -431,6 +471,17 @@ async function scene(mobile){
     await page.locator('.ext-row').filter({hasText:old.title}).click()
     await page.getByText('旧任务结果').first().waitFor()
     assert.equal(await backToThread.or(backToMessage).count(),0)
+    assert.equal(await button('回传结果').count(),0)
+    await page.evaluate(scope=>localStorage.setItem('tailagent:active:'+scope,'codex'),scope)
+    await openDetached(legacy)
+    await button('回传结果').click()
+    await page.waitForFunction(()=>document.querySelector('[aria-label="会话草稿"]')?.value.includes('Hermes 合成结果'))
+    await composer.fill('已核对的 Hermes 结果')
+    assert.deepEqual(codexSends,[])
+    const posted=page.waitForResponse(r=>r.url().endsWith('/threads/'+id)&&r.request().method()==='POST')
+    await button('发送消息').click()
+    await posted
+    assert.deepEqual(codexSends,['已核对的 Hermes 结果'])
     assert.equal(sent.length,4)
     assert.deepEqual(errors,[])
     console.log(mobile?'mobile dark':'desktop light','handoff ok')
