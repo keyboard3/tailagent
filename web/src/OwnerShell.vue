@@ -59,6 +59,7 @@ function retryStartup(){
 const startupBlockers=ref<Blocker[]>([])
 const sharedReady=ref(!!props.arrival)
 type Status = {
+  remoteWorkspace?:boolean
   sharedWorkspace?:boolean
   delegated?:boolean; role?:'read'|'control';platformOverview?:boolean
   platforms?:boolean; canChooseAccess?:boolean; threadDesktop?:boolean; host:string; mode:'desktop'|'waiting'|'phone'|'blocked'; generation:string
@@ -201,6 +202,7 @@ const automaticWaiting=computed(()=>waiting.value&&!!state.value?.automatic)
 const failed=computed(()=>state.value?.phase==='failed')
 const isPhone=computed(()=>state.value?.mode==='phone')
 const direct=computed(()=>!device&&!state.value?.delegated&&!!(state.value?.local||state.value?.trusted))
+provide('remoteWorkspaceAvailable', computed(() => direct.value && state.value?.remoteWorkspace === true))
 const pendingControl=computed(()=>busy.value||disconnected.value||!!state.value?.changing)
 const held=computed(()=>isPhone.value||state.value?.mode==='blocked')
 const label=computed(()=>device?.name ?? state.value?.host ?? (windows?'Windows':'Mac'))

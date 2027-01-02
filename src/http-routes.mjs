@@ -1,5 +1,6 @@
 import {threadName} from './thread-name.mjs';
 import {mkdir, writeFile} from 'node:fs/promises';
+import {remoteInstalled} from './remote-mac.mjs';
 import {join} from 'node:path';
 import {imageKeyPattern} from './images.mjs';
 import {validateFiles} from './uploads.mjs';
@@ -34,7 +35,7 @@ function json(res, status, body) {
 }
 
 export function createRoutes({gateway,owner,workspace,startup,maintenance,records,tailnetHost,push,ios,diagnostics,windows,web,firstConnection,
-  backendId,windowsEvents,identify,devices,subscribe,subscribeList,serveAsset,uploads}) {
+  backendId,windowsEvents,identify,devices,subscribe,subscribeList,serveAsset,uploads,remoteWorkspace}) {
   return async (req,res) => {
     res.setHeader('Cache-Control','no-store');
     res.setHeader('Referrer-Policy','no-referrer');
@@ -66,6 +67,33 @@ export function createRoutes({gateway,owner,workspace,startup,maintenance,record
       const local=!remote && ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress) &&
         !Object.keys(h).some(key=>key==='forwarded'||key.startsWith('x-forwarded-')||key.startsWith('tailscale-'));
       if (!remote&&!local) return fail(403,'仅限本机直接访问。');
+      if (path==='/api/remote-workspace') {
+        const post=req.method==='POST';
+        if (!remoteWorkspace) return fail(404,'当前执行端不支持远程工作区。');
+        if ((!post && req.method!=='GET') || h['x-mobile-request']!=='1' || linkHeader!==undefined ||
+            (post && (h.origin!==origin || h['content-type']!=='application/json')))
+          return fail(403,'请从本站直接打开远程工作区。');
+        const principal=remote ? await identify(req,post) : undefined;
+        if (!local && !principal?.key) return fail(403,'请使用同账号的直连设备。');
+        let body;
+        if (post) {
+          const bytes=await readBody(req,2048);
+          if (!bytes) return fail(413,'请求过大。');
+          try { body=JSON.parse(bytes.toString()); } catch {}
+          if (!body || typeof body!=='object' || Array.isArray(body)) return fail(400,'无效操作。');
+        }
+        // Serve replaces this header with the connecting node's Tailscale address.
+        const forwarded=req.headersDistinct['x-forwarded-for'];
+        const ip=forwarded?.length===1 ? forwarded[0] : undefined;
+        try {
+          const result=await remoteWorkspace(body,{local,principal,ip,cancelled:()=>res.destroyed});
+          return json(res,200,result);
+        } catch (error) {
+          const code=error.statusCode ?? error.status;
+          if (Number.isInteger(code) && code>=400 && code<600) return fail(code,error.message);
+          return fail(503,'无法操作远程工作区，请检查 Mac 上的 TailRemote。');
+        }
+      }
       if (ios && path==='/api/native/ios') {
         const post=req.method==='POST';
         if ((!post && req.method!=='GET') || h['x-mobile-request']!=='1' || !h['x-tailagent-ios'] ||
@@ -186,6 +214,9 @@ export function createRoutes({gateway,owner,workspace,startup,maintenance,record
             }
             result=await devices.route(viaShared?route+new URL(req.url,origin).search:route,body,ctx)
           }else result=await owner.request(route,body,ctx)
+          if (route==='/status' && remoteWorkspace && (local || principal?.key) && linkHeader===undefined &&
+              (local || remoteInstalled()))
+            result={...result,remoteWorkspace:true}
           if(res.headersSent||res.destroyed)return
           if(viaPicture && Buffer.isBuffer(result?.bytes)){
             res.writeHead(200,{'Content-Type':result.mime,'Content-Length':result.bytes.length});
