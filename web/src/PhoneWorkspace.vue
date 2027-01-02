@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import JumpToLatest from './JumpToLatest.vue'
+import RemoteWorkspace from './RemoteWorkspace.vue'
 import WaitingNotice from './WaitingNotice.vue'
 import ConversationLinkDialog from './ConversationLinkDialog.vue'
 import WorktreeChanges from './WorktreeChanges.vue'
@@ -1086,6 +1087,8 @@ function topEdge(el: HTMLElement) {
   return el.getBoundingClientRect().top + (mobileThread.value && !immersive.value ? phoneTop.value?.offsetHeight ?? 0 : 0)
 }
 function saveReading() {
+  // The page can pan during unload. Preserve the bookmark captured before navigation.
+  if (window.history.state?.returnToWorkspace) return true
   window.clearTimeout(bookmarkTimer)
   const el = timeline.value
   if (!el || !detail.value || !selectedId.value || !el.clientHeight || (isNarrow.value && drawerOpen.value)) return true
@@ -2021,6 +2024,7 @@ onBeforeUnmount(() => {
         </button>
         <WorkspaceHeading web :shared="shared" :full-access="detail?.fullAccess" :context="shared && devices?.autoShared.value && selectedId ? undefined : hostAlias || host"
           :title="selected ? titleOf(selected) : !selectedId ? (creating ? '新建会话' : '会话工作区') : undefined" />
+        <RemoteWorkspace v-if="direct && !remoteShared" @before-desktop="saveReading" />
         <template v-if="selectedId && (!isNarrow || !drawerOpen)">
           <button v-if="liveRequests.length" class="phone-request-link" type="button" @click="showRequests">
             {{ liveRequests.length }} 项待处理

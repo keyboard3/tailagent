@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import JumpToLatest from './JumpToLatest.vue'
+import RemoteWorkspace from './RemoteWorkspace.vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Menu, SquarePen, RefreshCw, ChevronLeft, X, LoaderCircle, Unplug, Folder, CircleUserRound } from 'lucide-vue-next'
 import WorkspaceHeading from './WorkspaceHeading.vue'
@@ -317,6 +318,8 @@ function readingPosition(){
   if(first)return [Number(first.dataset.index),first.getBoundingClientRect().top-top] as const
 }
 function remember(){
+  // Keep the bookmark captured just before leaving for the remote desktop.
+  if(window.history.state?.returnToWorkspace)return
   const position=readingPosition()
   if(position && current.value)localSet(prefix+'pos:'+current.value.id,latest.value?'':JSON.stringify(position))
 }
@@ -934,6 +937,7 @@ onBeforeUnmount(()=>{
             {{ history.loading ? '正在加载…' : '重新加载早期消息' }}
           </button>
         </div>
+        <RemoteWorkspace v-if="!remote" @before-desktop="remember" />
         <button class="phone-icon" aria-label="刷新正文" :disabled="unavailable" @click="refresh(true)"><RefreshCw :size="16"/></button>
       </header>
       <div ref="timeline" class="ext-timeline" @scroll.passive="onScroll"
