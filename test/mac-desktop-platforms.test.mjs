@@ -55,6 +55,7 @@ test('gateway outage yields a labelled ACP fallback',async t=>{
   const {calls,call}=await fixture(t,true)
   const page=await call('',{action:'connect'})
   assert.equal(page.fallback,true)
+  assert.equal(page.fallbackReason,'gateway')
   assert.deepEqual(page.rows,[])
   assert.deepEqual(calls,['session/list'])
 })
@@ -64,7 +65,9 @@ test('unavailable initial catalog falls back before any session opens',async t=>
     makeClient:()=>({start:async()=>({protocolVersion:1}),close:async()=>{},
       request:async()=>{throw Error('catalog unavailable')}})})
   t.after(async()=>{await api.close();await rm(workspace,{recursive:true,force:true})})
-  assert.equal((await api.request('/platforms/hermes',{action:'connect'},'local')).fallback,true)
+  const page=await api.request('/platforms/hermes',{action:'connect'},'local')
+  assert.equal(page.fallback,true)
+  assert.equal(page.fallbackReason,'catalog')
 })
 test('catalog pagination retains open views, and admission changes invalidate old stop buttons',async t=>{
   const workspace=await mkdtemp(join(tmpdir(),'relay-admission-'))

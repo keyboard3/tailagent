@@ -26,7 +26,9 @@ type Status = {
 }
 const apps = { chrome: 'Chrome', finder: '访达', terminal: '终端' }
 type AppWindow = { app: keyof typeof apps; id: string; title: string; onDisplay: boolean }
-const emit = defineEmits<{ 'before-desktop': [] }>()
+type HermesTask = { id: string; epoch: string; ticket?: string; target?: 'session' | 'app' }
+const props = defineProps<{ hermesTask?: HermesTask }>()
+const emit = defineEmits<{ 'return-from-hermes': []; 'before-desktop': [] }>()
 
 const panel = ref<HTMLDialogElement>()
 const enabled = inject('remoteWorkspaceAvailable', ref(false))
@@ -53,7 +55,7 @@ async function request(body?: Record<string, unknown>) {
 
 class WorkspaceError extends Error {}
 
-async function send(body?: Record<string, unknown>) {
+async function send(body?: Record<string, unknown>, task?: HermesTask) {
   if (busy.value) return
   busy.value = true
   error.value = ''
@@ -61,6 +63,20 @@ async function send(body?: Record<string, unknown>) {
   windows.value = undefined
   try {
     const data = await request(body)
+    if (task) {
+      status.value = data
+      if (!isCurrent(task)) return
+      if (!data.display || !data.running || !data.url) {
+        notice.value = data.message || '请先准备竖屏，再手动打开 Hermes。'
+        return
+      }
+      const result = await request({ action: 'hermes', id: task.id, epoch: task.epoch, ticket: task.ticket })
+      if (!isCurrent(task)) return
+      status.value = result
+      if (result.url) openDesktop(result.url, task)
+      else notice.value = result.message || '暂无 TailRemote 地址，请刷新工作区。'
+      return
+    }
     if (body?.action === 'windows') {
       if (panel.value?.open) windows.value = data.windows
     } else {
@@ -78,22 +94,29 @@ async function send(body?: Record<string, unknown>) {
     }
     notice.value = data.message || ''
   } catch (e) {
-    error.value = e instanceof WorkspaceError ? e.message : '无法确认工作区状态，请刷新后再试。'
+    const message = e instanceof WorkspaceError ? e.message : '无法确认工作区状态，请刷新后再试。'
+    if (task && status.value) notice.value = message
+    else error.value = message
   } finally {
     busy.value = false
   }
 }
 
-function openDesktop(url: string) {
+function isCurrent(task: HermesTask) {
+  const current = props.hermesTask
+  return enabled.value && panel.value?.open && current?.id === task.id && current.epoch === task.epoch && current.target === task.target && current.ticket === task.ticket
+}
+
+function openDesktop(url: string, task?: HermesTask) {
   emit('before-desktop')
-  history.replaceState({ ...history.state, returnToWorkspace: true }, '')
+  history.replaceState({ ...history.state, returnToWorkspace: true, returnFromHermes: !!task }, '')
   location.assign(url)
 }
 
-function prepare(action: 'prepare' | 'takeover') {
+function prepare(action: 'prepare' | 'takeover', task?: HermesTask) {
   const { innerWidth, innerHeight } = window
   const fit = (size: number) => Math.max(320, Math.min(2048, size))
-  void send({ action, width: fit(Math.min(innerWidth, innerHeight)), height: fit(Math.max(innerWidth, innerHeight)) })
+  void send({ action, width: fit(Math.min(innerWidth, innerHeight)), height: fit(Math.max(innerWidth, innerHeight)) }, task)
 }
 
 function startLandscape() {
@@ -105,11 +128,25 @@ function startLandscape() {
   void send({ action: 'landscape', width: Math.max(w, h), height: Math.min(w, h) })
 }
 
+function openHermes() {
+  const task = props.hermesTask
+  if (!task || !enabled.value || !panel.value || busy.value) return
+  panel.value.showModal()
+  if (task.target === 'session' || task.target === 'app') prepare('prepare', task)
+  else void send()
+}
+defineExpose({ openHermes })
+
 // Back navigation can restore the existing document or mount a new one.
 function resumeWorkspace() {
   if (!panel.value || !history.state?.returnToWorkspace) return
-  const { returnToWorkspace, ...state } = history.state
+  const { returnToWorkspace, returnFromHermes, ...state } = history.state
   history.replaceState(state, '')
+  if (returnFromHermes) {
+    panel.value.close()
+    emit('return-from-hermes')
+    return
+  }
   if (!panel.value.open) panel.value.showModal()
   void send()
 }

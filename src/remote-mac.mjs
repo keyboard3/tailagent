@@ -45,7 +45,7 @@ for (let i = 0; i < screens.count; i++) {
 JSON.stringify(result)
 `
 
-// Window IDs and coordinates travel separately as argv.
+// Window IDs, coordinates and the optional Hermes URL travel separately as argv.
 // Never activate an app while listing it.
 const apps = {
   chrome: { name: 'Google Chrome', create: 'set newWindow to make new window' },
@@ -103,6 +103,13 @@ function windowScript(app) {
     set bounds of w to {(item 3 of argv) as integer, (item 4 of argv) as integer, (item 5 of argv) as integer, (item 6 of argv) as integer}
     delay 0.15
     set {x1, y1, x2, y2} to bounds of w
+    ${app === 'chrome' ? `if operation is "open" and (count of argv) is 7 then
+      repeat with j from 1 to 4
+        set offsetValue to (item j of {x1, y1, x2, y2}) - (item (j + 2) of argv as integer)
+        if offsetValue > 48 or offsetValue < -48 then error number -1728
+      end repeat
+      set URL of active tab of w to item 7 of argv
+    end if` : ''}
     return (x1 as text) & tab & y1 & tab & x2 & tab & y2
   end tell
 end run`
@@ -305,6 +312,19 @@ export function createRemoteMac({
 
   async function run(body, authorize) {
     validate(body)
+    return operate(body, authorize)
+  }
+
+  async function openHermes(url, authorize) {
+    const match = typeof url === 'string' &&
+      /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})\/(?:#\/[a-zA-Z0-9_-]+\?profile=default)?$/.exec(url)
+    if (!match || Number(match[1]) < 1024 || Number(match[1]) > 65535) {
+      throw failure(400, '无效的 Hermes 本机地址。')
+    }
+    return operate({ action: 'open', app: 'chrome' }, authorize, url)
+  }
+
+  async function operate(body, authorize, hermesUrl) {
     if (busy) throw failure(409, '正在处理另一个窗口操作，请稍后重试。')
     if (!installed()) throw failure(503, '需要在 Mac 上安装 TailRemote。')
     busy = true
@@ -332,11 +352,18 @@ export function createRemoteMac({
         }
       } else {
         if (!state.consistent || !state.layout.virtual) throw failure(409, '请先准备手机虚拟屏。')
+        if (hermesUrl) {
+          if (!state.idle) throw failure(409, '请先确认 TailRemote 没有其他连接，再打开 Hermes。')
+          const origin = await cli('url')
+          if (!/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:7443\/?$/i.test(origin))
+            throw failure(503, '未获取到可用的 TailRemote 内网地址。')
+        }
         const screen = state.layout[target]
         if (target === 'main' && screen === state.layout.virtual) throw failure(409, '虚拟屏当前是主屏，请先在 Mac 上更改主屏。')
         await authorize()
         const args = [action, id, ...screen.bounds.map(String)]
         if (action === 'move') args.push(...state.layout.virtual.bounds.map(String), target)
+        if (hermesUrl) args.push(hermesUrl)
         const actual = (await script(app, ...args)).split('\t').map(Number)
         if (!onScreen(actual, screen) || actual.some((v, i) => Math.abs(v - screen.bounds[i]) > 48)) {
           throw failure(409, '窗口未能铺满目标屏幕，请检查窗口最小尺寸或退出全屏后重试。')
@@ -353,5 +380,5 @@ export function createRemoteMac({
     if(!/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:7443\/?$/i.test(url)) throw failure(503,'无法确认 TailRemote 地址。')
     return url.replace(/\/$/,'')
   }
-  return { installed, status, windows, run, desktopOrigin, prepareLandscape }
+  return { installed, status, windows, run, openHermes, desktopOrigin, prepareLandscape }
 }

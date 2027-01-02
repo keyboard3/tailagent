@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import JumpToLatest from '../../../web/src/JumpToLatest.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Menu, SquarePen, RefreshCw, ChevronLeft, X, LoaderCircle, Unplug, Folder, CircleUserRound } from 'lucide-vue-next'
+import { Menu, SquarePen, RefreshCw, ChevronLeft, X, LoaderCircle, Unplug, Folder, PanelLeft } from 'lucide-vue-next'
 import WorkspaceHeading from '../../../web/src/WorkspaceHeading.vue'
 import PlatformThreadList from '../../../web/src/PlatformThreadList.vue'
-import CurrentThread from '../../../web/src/CurrentThread.vue'
+import HermesSessionSearch, { matchingSessions } from '../../../web/src/HermesSessionSearch.vue'
+import HermesChildren from '../../../web/src/HermesChildren.vue'
+import WorkspaceSettings from '../../../web/src/WorkspaceSettings.vue'
 import PinButton from '../../../web/src/PinButton.vue'
 import { usePlatformPins } from '../../../web/src/platformPins'
 import PlatformComposerTools from '../../../web/src/PlatformComposerTools.vue'
@@ -20,6 +22,7 @@ import '../../../web/src/pictureGrid.css'
 import { useSentDiffs } from '../../../web/src/useSentDiffs'
 import { useOwnerAttachments } from './useOwnerAttachments'
 import { composerKeys } from './composer'
+import { dismissKeyboard } from '../../../web/src/composer'
 import QuickSwitch from './QuickSwitch.vue'
 import { activate } from './recent'
 import { type External, names, localGet, localSet } from './platform'
@@ -32,13 +35,22 @@ import { platformSuggestion } from '../../../web/src/platformSuggestion'
 import PlatformSteps from '../../../web/src/PlatformSteps.vue'
 import ToolPermission from '../../../web/src/ToolPermission.vue'
 import HermesReport, { hermesNotice } from '../../../web/src/HermesReport.vue'
+import HermesQuestion, { type Question } from '../../../web/src/HermesQuestion.vue'
+import { hermesPathHint, type HermesStatus, type FallbackReason } from '../../../web/src/hermesStatus'
+import { historyMark, parseHistoryMark, restoreHistory } from '../../../web/src/hermesHistory'
 import { useImmersiveConversation } from './immersive'
+import HermesReceipt from '../../../web/src/HermesReceipt.vue'
+import HermesImageArchive from '../../../web/src/HermesImageArchive.vue'
+import { useHermesReceipts, type AttachmentReceipt } from '../../../web/src/hermesReceipts'
+import { useHermesSteer } from '../../../web/src/hermesSteer'
+import { useHermesSettings, type HermesSettings } from '../../../web/src/hermesSettings'
 import PlatformPanels, { type Capabilities, type SessionInfo, type ProjectRequest } from '../../../web/src/PlatformPanels.vue'
 
 type Row = {channel?:string; id:string; title:string; project:string; projectKey?:string; updatedAt?:number; running:boolean; pinned?:boolean; unreadReply?:string}
-type Message = {role:'user'|'answer'|'tool';text:string}
+type Message = {attachmentReceipt?:AttachmentReceipt;role:'user'|'answer'|'tool';text:string}
 type Page = {id:string; messages:Message[]; partial:boolean; historyCursor?:string}
-type Detail = PlatformSettings & Row & Page & {revision:number; info?:SessionInfo
+type Detail = {steerId?:string} & HermesSettings & PlatformSettings & HermesStatus & Row & Page & {revision:number; info?:SessionInfo
+  question?: Question
   permission?: {id:string;title:string;allowLabel:string}
   tools:number; phase:string; notice:string; stop?:string; runId?:string; desktop?:boolean; attachments?:boolean
   activity?: {name:string;state:string}[] }
@@ -52,6 +64,8 @@ const list = ref<Row[]>([])
 const more = ref(false)
 const desktop = ref(false)
 const fallback = ref(false)
+const fallbackReason = ref<FallbackReason>()
+const hermes = props.name==='hermes'
 const capabilities = ref<Capabilities>()
 const canChooseProject = computed(()=>capabilities.value?.projects===true)
 function requestQuota(){
@@ -61,6 +75,13 @@ const panel = ref<'projects'|'account'>()
 const source = computed(()=>names[props.name]+' · '+(capabilities.value?.transport==='gateway' ||
   (!capabilities.value?.transport&&desktop.value) ? '桌面网关' : 'ACP'))
 const current = ref<Detail>()
+const inspectSession=computed(()=>props.name==='hermes'&&desktop.value&&!props.remote&&epoch.value&&
+  current.value&&!current.value.channel ? current.value.id : '')
+function inspect(action:'accountUsage'|'subagents'){
+  const id=inspectSession.value
+  if(!id||unavailable.value)throw Error('会话连接已变化')
+  return props.api(base+'/'+id,{action,epoch:epoch.value})
+}
 const epoch = ref('')
 const { filePreview, previewKey, openFile, requestPreview } = useFilePreview(() => {
   if (current.value?.channel || !epoch.value) return
@@ -87,6 +108,13 @@ function priority(row:Row){
 const { withPin, setPin, pinError } = usePlatformPins()
 const orderedRows = computed(()=>list.value.map(row=>withPin(props.scope,props.name,row))
   .sort((a,b)=>priority(b)-priority(a)))
+const workspaceSettings=ref<InstanceType<typeof WorkspaceSettings>>()
+const composerTools=ref<InstanceType<typeof PlatformComposerTools>>()
+const canSwitchModel=computed(()=>!!current.value&&!current.value.channel&&!current.value.running&&
+  !unavailable.value&&!hermesWaiting.value&&!pendingStop.value&&!error.value&&!syncing.value&&!pendingCheck.value&&
+  current.value.stop!=='unknown'&&!loadingSettings.value&&!settingsFailed.value&&
+  (current.value.modelOptions?.length??0)>(current.value.modelValue?1:0))
+const sidebarHidden=ref(false)
 const currentPin = computed(()=>{
   const view = current.value
   if(!view)return
@@ -94,15 +122,21 @@ const currentPin = computed(()=>{
     ?? withPin(props.scope,props.name,view)
   return {id,title,project,updatedAt:updatedAt??0,pinned,canPin:true}
 })
+const sessionQuery = ref('')
 const groups = computed(()=>{
   const rows = orderedRows.value
   const top = {key:'',label:'',suffix:'',rows,hidden:0}
-  if(props.name!=='deepseek'&&!rows.some(row=>row.projectKey))return [top]
-  top.rows=rows.filter(row=>priority(row)>0)
+  if(sessionQuery.value.trim()){
+    return [{...top,rows:matchingSessions(rows,sessionQuery.value)}]
+  }
+  if(!rows.some(row=>row.projectKey||row.project))return [top]
+  const urgent={...top,rows:rows.filter(row=>priority(row)>0)}
+  top.rows=[]
   const projects = new Map<string,Row[]>()
   for(const row of rows){
-    if(priority(row)>0&&!row.pinned)continue
-    const key = row.projectKey || 'project:'+row.project
+    if(priority(row)>0)continue
+    const key = row.projectKey || (row.project?'project:'+row.project:'')
+    if(!key){top.rows.push(row);continue}
     if(!projects.has(key))projects.set(key,[])
     projects.get(key)!.push(row)
   }
@@ -122,11 +156,11 @@ const groups = computed(()=>{
     const visible = rows.filter((row,index)=>index<limit || row.id===current.value?.id)
     return {key,label:name,suffix,rows:visible,hidden:rows.length-visible.length}
   })
-  return top.rows.length ? [top,...rest] : rest
+  return [...(urgent.rows.length?[urgent]:[]),...rest,...(top.rows.length?[top]:[])]
 })
 
 function newHistory(cursor?:string){
-  return {cursor, messages:[] as Message[], visited:new Set<string>(), loading:false, error:'', partial:false, reset:false}
+  return {cursor, messages:[] as Message[], visited:new Set<string>(), loading:false, restoring:false, status:'', error:'', partial:false, reset:false}
 }
 const history = ref(newHistory())
 const transcript = computed(()=>{
@@ -151,6 +185,8 @@ const acting = ref(false)
 const sending = ref(false)
 const switchingModel = ref(false)
 const modelFeedback = ref('')
+const configuration=useHermesSettings(hermes,current,epoch)
+const {hint:modelHint,feedback:settingFeedback}=configuration
 const quickReply = ref<string>()
 const sendingText = computed(()=>quickReply.value ?? draft.value)
 const sendKeys = composerKeys()
@@ -164,9 +200,56 @@ async function read(path:string,body?:Record<string,unknown>){
 const stopped = ref(false)
 const syncing = ref('')
 const pendingStop = ref('')
-const settings=usePlatformSettings<Detail>(current,epoch,(id,body)=>props.api(base+'/'+id,body),accept,()=>gone)
+const hermesPath = computed(()=>hermes&&epoch.value&&!syncing.value&&!reconnecting.value&&!connecting.value
+  ? hermesPathHint(desktop.value,fallback.value,fallbackReason.value) : '')
+const hermesWaiting = computed(()=>hermes&&!!(current.value?.waitKind||current.value?.waiting))
+const question = computed(()=>{
+  const view=current.value
+  if(!hermes||props.remote||!desktop.value||view?.channel||view?.waitKind!=='clarify')return
+  return view.question
+})
+const answerFeedback = ref('')
+let lastQuestionId: string | undefined
+watch([epoch,()=>current.value?.id,()=>question.value?.id,()=>current.value?.waitKind],([connection,id,next,kind],[previous,session,,previousKind])=>{
+  if(connection!==previous||id!==session||next||(kind&&kind!==previousKind)){
+    answerFeedback.value=''
+    lastQuestionId=next
+  }
+})
+async function submitAnswer(path:string,body:Record<string,unknown>){
+  if(unavailable.value)return {answerStatus:'busy'}
+  acting.value=true
+  try{
+    await reading?.catch(()=>{})
+    if(gone||reconnecting.value||syncing.value||error.value||pendingCheck.value||pendingStop.value||
+       epoch.value!==body.epoch||question.value?.id!==body.questionId||path!==base+'/'+current.value?.id)
+      return {answerStatus:'busy'}
+    return await props.api(path,body)
+  }finally{acting.value=false}
+}
+function answerSettled(message:string,session:string,questionId:string,connection:string){
+  if(gone||reconnecting.value||epoch.value!==connection||current.value?.id!==session||
+     lastQuestionId!==questionId)return
+  answerFeedback.value=message
+  void refresh(true)
+}
+const permission = computed(()=>hermes ? undefined : current.value?.permission)
+const settings=usePlatformSettings<Detail>(current,epoch,(id,body)=>{
+  if(hermesWaiting.value)throw Error('请先在 Hermes 中处理待办。')
+  return props.api(base+'/'+id,body)
+},accept,()=>gone)
 const {pending:pendingSettings,caption:settingsCaption}=settings
 const sentDiffs = useSentDiffs(epoch)
+const receipts=useHermesReceipts(()=>hermes&&!props.remote,epoch,current,transcript)
+const {indexed:receiptRows,standalone:lastReceipt,imageWarning}=receipts
+const imageArchive=ref(false)
+const canManageImages=computed(()=>hermes&&!props.remote&&!!epoch.value&&desktop.value&&imageArchive.value&&!current.value?.channel)
+const readImage=computed(()=>{
+  const session=current.value
+  if(!hermes||props.remote||!session?.desktop||session.channel||!epoch.value)return
+  const connection=epoch.value
+  return (token:string)=>props.api(base+'/'+session.id,{action:'imageRead',epoch:connection,token})
+})
 const drafts = useOwnerAttachments()
 const attached = computed(()=>drafts(epoch.value+':'+current.value?.id))
 const files = computed(()=>attached.value.state.items.map(item=>item.file))
@@ -208,20 +291,21 @@ if(!CSS.supports('field-sizing: content')){
     input.style.height=input.scrollHeight+'px'
   },{flush:'post'})
 }
-const chrome = useImmersiveConversation({active:computed(()=>small.value && !drawer.value && !!current.value && !current.value.permission),
-  blocked:computed(()=>drawer.value),timeline,header,footer})
+const chrome = useImmersiveConversation({active:computed(()=>small.value && !drawer.value && !!current.value && !permission.value),
+  blocked:computed(()=>drawer.value||hermesWaiting.value),timeline,header,footer})
 const { immersive } = chrome
+watch(hermesWaiting,waiting=>{if(waiting)chrome.reveal()})
 const reconnecting = ref(false)
 const unavailable = computed(()=>acting.value || connecting.value || reconnecting.value || history.value.loading || !epoch.value)
 const suggestion = computed(()=>{
-  if(unavailable.value||error.value||syncing.value||pendingCheck.value||pendingStop.value)return
+  if(hermesWaiting.value||unavailable.value||error.value||syncing.value||pendingCheck.value||pendingStop.value)return
   return platformSuggestion(current.value,transcript.value.at(-1),parseMessage)
 })
 let gone = false, serial = 0, timer = 0, frame = 0
 let nextList = 0, nextRead = 0, failures = 0, forceRefresh = false
 const polling=ref(false)
 const {loading:loadingSettings,failed:settingsFailed,retry:retrySettings}=usePreviewSettings<Detail>(current,epoch,
-  ()=>!gone&&!polling.value&&!unavailable.value&&!error.value&&!syncing.value&&!pendingCheck.value&&
+  ()=>!hermesWaiting.value&&!gone&&!polling.value&&!unavailable.value&&!error.value&&!syncing.value&&!pendingCheck.value&&
     !current.value?.channel&&!(small.value&&drawer.value),
   async view=>{
     const connection=epoch.value
@@ -242,6 +326,24 @@ const height = ref<number>()
 function fitViewport(){height.value=window.visualViewport?.height}
 function resize(){small.value=narrow.matches}
 function showError(e:unknown){error.value=e instanceof Error?e.message:'暂时无法连接，请重试。'}
+const steer=useHermesSteer({
+  current,epoch,draft,acting,prefix,base,api:props.api,
+  direct:()=>hermes&&!props.remote&&desktop.value,
+  blocked:()=>connecting.value||reconnecting.value||history.value.loading||stopped.value||hermesWaiting.value||
+    !!error.value||!!syncing.value||!!pendingCheck.value||!!pendingStop.value,
+  hasFiles:()=>!!files.value.length||missingFiles.value||attached.value.state.preparing,
+  reading:()=>reading,gone:()=>gone,refresh:()=>{void refresh(true)}
+})
+const canRestoreAttempt=computed(()=>lastReceipt.value&&!lastReceipt.value.desktop&&canAttach.value&&
+  !current.value?.running&&['not_sent','unknown'].includes(current.value?.stop??'')&&
+  !unavailable.value&&!draft.value&&!files.value.length&&!missingFiles.value&&!attached.value.state.preparing)
+function restoreAttempt(){
+  const attempt=lastReceipt.value
+  if(!attempt||!canRestoreAttempt.value)return
+  updateDraft(attempt.text)
+  void attached.value.add(attempt.files,false)
+  receipts.clear()
+}
 function updateDraft(value:string){
   draft.value=value
   if(current.value)localSet(prefix+'draft:'+current.value.id,value)
@@ -254,9 +356,32 @@ function readingPosition(){
   const first=nodes.find(n=>n.getBoundingClientRect().bottom>top)
   if(first)return [Number(first.dataset.index),first.getBoundingClientRect().top-top] as const
 }
+const marks = new Map<string,Promise<void>>()
+let lastMark:{view:Detail; messages:Message[]; index:number; dy:number}|undefined
+let markTimer=0
 function remember(){
+  const view=current.value
+  if(!view||history.value.restoring)return
   const position=readingPosition()
-  if(position && current.value)localSet(prefix+'pos:'+current.value.id,latest.value?'':JSON.stringify(position))
+  if(!position)return
+  const key=prefix+'pos:'+view.id
+  if(lastMark?.view===view&&lastMark.messages===history.value.messages&&
+     lastMark.index===position[0]&&lastMark.dy===position[1]&&!latest.value)return
+  marks.delete(key)
+  lastMark=undefined
+  if(!hermes||!view.desktop||latest.value){
+    localSet(key,latest.value?'':JSON.stringify(position))
+    return
+  }
+  // A pending digest must never leave a stale index behind on pagehide.
+  lastMark={view,messages:history.value.messages,index:position[0],dy:position[1]}
+  localSet(key,'unavailable')
+  const saving=historyMark(key,view,history.value,position).then(mark=>{
+    if(marks.get(key)===saving)localSet(key,mark)
+  }).catch(()=>{}).finally(()=>{
+    if(marks.get(key)===saving)marks.delete(key)
+  })
+  marks.set(key,saving)
 }
 function scrollToPosition(index:number,dy:number){
   const el=timeline.value
@@ -270,6 +395,10 @@ function scrollToPosition(index:number,dy:number){
 function onScroll(){
   const el=timeline.value
   if(el)latest.value=el.scrollHeight-el.scrollTop-el.clientHeight<6
+  if(hermes&&current.value?.desktop&&!history.value.restoring){
+    clearTimeout(markTimer)
+    markTimer=window.setTimeout(remember,120)
+  }
   queueRead()
 }
 function follow(){
@@ -279,14 +408,55 @@ function follow(){
   queueRead()
 }
 async function restore(){
-  const id=current.value?.id
+  const view=current.value
   await nextTick()
-  if(gone||!timeline.value||current.value?.id!==id)return
+  if(gone||!view||!timeline.value||current.value!==view)return
+  // Reopening in the same frame can skip a ResizeObserver notification.
+  if(hermes&&small.value)chrome.updateInsets()
+  const key=prefix+'pos:'+view.id
+  const page=history.value
+  const connection=epoch.value
+  const active=()=>!gone&&history.value===page&&current.value===view&&epoch.value===connection&&
+    !reconnecting.value&&!stopped.value&&!document.hidden&&!(small.value&&drawer.value)
+  if(page.restoring)return
+  page.restoring=true
   try{
-    const [index,dy]=JSON.parse(localGet(prefix+'pos:'+id))
-    if(scrollToPosition(Number(index),dy))return
-  }catch{ /* New thread or stale bookmark. */ }
-  follow()
+    await marks.get(key)
+    if(!active())return
+    const saved=localGet(key)
+    const mark=hermes&&view.desktop&&desktop.value&&connection&&list.value.some(row=>row.id===view.id)
+      ? parseHistoryMark(saved) : undefined
+    if(mark){
+      page.loading=true
+      page.status=''
+      const result=await restoreHistory(key,mark,view,page,active,()=>fetchOlder(view,page,connection))
+      if(!active())return
+      if(typeof result==='string')page.status=result
+      else if(page.error)page.status='未能恢复阅读位置，请在会话顶部重试。'
+      else if(result&&scrollToPosition(...result))return
+    }else if(saved==='partial'){
+      page.status='历史记录不完整，无法恢复上次阅读位置。'
+    }else if(saved==='unavailable'||saved.startsWith('{')){
+      page.status='无法核对上次阅读位置，请手动查找。'
+    }else if(saved){
+      const [index,dy]=JSON.parse(saved)
+      if(hermes&&(view.desktop||index<0))page.status='无法核对上次阅读位置，请手动查找。'
+      else if(scrollToPosition(Number(index),dy))return
+    }
+    await nextTick()
+    if(active())follow()
+  }catch{
+    if(active()){
+      page.status='无法核对上次阅读位置，请手动查找。'
+      await nextTick()
+      if(active())follow()
+    }
+  }finally{
+    page.restoring=false
+    page.loading=false
+    queueRead()
+    schedule()
+  }
 }
 function accept(view:Detail){
   sentDiffs.reconcile(view)
@@ -308,33 +478,43 @@ function accept(view:Detail){
   if(i>=0)list.value[i]=row
   else if(!updatingDeepSeek)list.value.unshift(row)
 }
-async function loadOlder(){
-  const page = history.value
+async function fetchOlder(view:Detail,page:ReturnType<typeof newHistory>,connection:string){
   const {cursor} = page
-  const id = current.value?.id
-  if(!id||!cursor||page.loading||unavailable.value)return
-  page.loading=true
-  serial++
+  const active=()=>!gone&&history.value===page&&current.value===view&&epoch.value===connection&&!reconnecting.value
+  if(!cursor||!active())return false
   page.error=''
   try{
     while(reading)await reading.catch(()=>{})
-    if(gone||history.value!==page)return
-    const result:Page=await read(base+'/'+id,{action:'older',epoch:epoch.value,cursor})
-    if(gone||history.value!==page)return
-    if(result.id!==id||!Array.isArray(result.messages)||result.historyCursor===cursor||
+    if(!active())return false
+    const result:Page=await read(base+'/'+view.id,{action:'older',epoch:connection,cursor})
+    if(!active())return false
+    if(result.id!==view.id||!Array.isArray(result.messages)||result.historyCursor===cursor||
        (result.historyCursor && page.visited.has(result.historyCursor))){
-      throw new Error('历史记录已变化，请重试。')
+      throw new Error('历史记录已变化，请刷新正文。')
     }
-    const position=readingPosition()
+    const position=page.restoring?undefined:readingPosition()
     page.reset=false
     page.visited.add(cursor)
     page.messages=[...result.messages,...page.messages]
     page.cursor=result.historyCursor
     page.partial ||= result.partial
     await nextTick()
-    if(position && !gone && history.value===page)scrollToPosition(...position)
+    if(position && active())scrollToPosition(...position)
+    return active()
   }catch(e){
-    if(!gone && history.value===page)page.error=e instanceof Error ? e.message : '加载失败，请重试。'
+    if(active())page.error=e instanceof Error ? e.message : '加载失败，请重试。'
+    return false
+  }
+}
+async function loadOlder(){
+  const page=history.value
+  const view=current.value
+  if(!view||!page.cursor||unavailable.value)return
+  page.loading=true
+  page.status=''
+  serial++
+  try{
+    await fetchOlder(view,page,epoch.value)
   }finally{
     page.loading=false
     schedule()
@@ -404,14 +584,26 @@ watch([current,drawer,small,immersive],queueRead,{flush:'post'})
 async function updateView(view:Detail){
   const end=latest.value
   const position=end?undefined:readingPosition()
+  const anchor=hermes&&view.desktop&&position?transcript.value.find(item=>item.index===position[0]):undefined
   accept(view)
   await nextTick()
   if(gone||small.value&&drawer.value)return
+  if(anchor){
+    const updated=transcript.value.find(item=>item.index===anchor.index)
+    if(!updated||updated.role!==anchor.role||!updated.text.startsWith(anchor.text)||
+       anchor.tools.some((text,i)=>text!==updated.tools[i])){
+      history.value.status='历史记录已变化，无法恢复上次阅读位置。'
+      await nextTick()
+      if(!gone&&current.value?.id===view.id)follow()
+      return
+    }
+  }
   if(end)follow()
   else if(position)scrollToPosition(...position)
 }
-async function checkDetail(view:Detail,n=serial){
-  const fresh=await props.api(base+'/'+view.id+'/'+view.revision)
+async function checkDetail(view:Detail,n=serial,force=false){
+  const revision=force&&hermes&&desktop.value&&hermesWaiting.value?0:view.revision
+  const fresh=await props.api(base+'/'+view.id+'/'+revision)
   if(gone||n!==serial||current.value?.id!==view.id)return
   if(!fresh.unchanged)await updateView(fresh)
   const row=list.value.find(item=>item.id===view.id)
@@ -429,7 +621,7 @@ async function poll(n:number,force:boolean){
       const result=await props.api(base+'/activity')
       if(gone||n!==serial)return false
       if(!result.unchanged){
-        if(result.epoch!==epoch.value)return true
+        if(result.epoch!==epoch.value||(hermes&&!!result.desktop!==desktop.value))return true
         applyList(result)
       }
       nextList=Date.now()+5000
@@ -439,7 +631,7 @@ async function poll(n:number,force:boolean){
   const view=current.value
   if(view&&!reconnect){
     try{
-      await checkDetail(view,n)
+      await checkDetail(view,n,force)
     }catch(e){failed(e)}
   }
   if(gone||n!==serial)return false
@@ -448,7 +640,7 @@ async function poll(n:number,force:boolean){
   return reconnect
 }
 async function refresh(force=false){
-  if(gone||document.hidden||stopped.value)return
+  if(gone||document.hidden||stopped.value||(hermes&&navigator.onLine===false))return
   forceRefresh ||= force
   if(acting.value||connecting.value||reading||history.value.loading)return
   if(!epoch.value||reconnecting.value){
@@ -501,7 +693,7 @@ async function enter(id?:string,keepDrawer=false,rechecking=false,projectKey?:st
   modelFeedback.value=''
   try{
     await reading?.catch(()=>{})
-    if(gone||n!==serial)return
+    if(gone||n!==serial||reconnecting.value)return
     const view=await props.api(id?base+'/'+id:base,{action:id?'open':'new',epoch:epoch.value,
       ...(projectKey?{projectKey}:{})})
     if(gone||n!==serial)return
@@ -513,13 +705,15 @@ async function enter(id?:string,keepDrawer=false,rechecking=false,projectKey?:st
     accept(view)
     syncing.value=''
     failures=0
+    requested=''
+    if(!id&&projectKey)configuration.created(view)
     localSet(prefix+'last',view.id)
     draft.value=localGet(prefix+'draft:'+view.id)
     drawer.value=keepDrawer
     chrome.reset()
     if(!keepDrawer)await restore()
   }catch(e){
-    if(!gone){
+    if(!gone&&n===serial){
       showError(e)
       if(!id)error.value+=' 新建结果待核对，请检查会话列表。'
       forceRefresh=true
@@ -536,13 +730,15 @@ function clearCurrent(){
   pendingStop.value=''
   drawer.value=true
 }
-function applyList(result:{rows:Row[];more:boolean;desktop?:boolean;fallback?:boolean;capabilities?:Capabilities}){
+function applyList(result:{rows:Row[];more:boolean;desktop?:boolean;fallback?:boolean;fallbackReason?:FallbackReason;capabilities?:Capabilities;imageArchive?:boolean}){
+  imageArchive.value=result.imageArchive===true
   capabilities.value=result.capabilities
   if(!canChooseProject.value&&panel.value==='projects')closePanel()
   list.value=result.rows
   more.value=result.more
   desktop.value=!!result.desktop
   fallback.value=!!result.fallback
+  fallbackReason.value=result.fallbackReason
   if(props.name==='deepseek'&&current.value&&!more.value&&!list.value.some(row=>row.id===current.value?.id)){
     clearCurrent()
   }
@@ -555,13 +751,16 @@ async function connect(next=false,quiet=false,initial=false){
   const n=++serial
   let restoreId=''
   const recheck=reconnecting.value
+  const target=requested || (hermes ? current.value?.id || localGet(prefix+'last') : '')
+  // A manual refresh must still fetch the latest catalog from the gateway.
+  const lookup=hermes ? (initial||quiet||!epoch.value) && /^[A-Za-z0-9_-]{43}$/.test(target) : !!target
   const keepDrawer=!!epoch.value&&small.value&&drawer.value
   try{
     await reading?.catch(()=>{})
     if(gone||n!==serial)return
     const result=await read(base,{action:next?'more':'connect',epoch:epoch.value,
-      ...(initial?{reuse:true}:{}),...(quiet?{recover:true}:{}),...(!next&&requested?{target:requested}:{})})
-    if(gone||n!==serial)return
+      ...(initial?{reuse:true}:{}),...(quiet?{recover:true}:{}),...(!next&&lookup?{target}:{})})
+    if(gone||n!==serial||(hermes&&navigator.onLine===false))return
     if(result.paused){
       closePanel()
       clearCurrent()
@@ -570,7 +769,7 @@ async function connect(next=false,quiet=false,initial=false){
       list.value=[];epoch.value='';error.value='';syncing.value=''
       return
     }
-    const changed=result.epoch!==epoch.value
+    const changed=result.epoch!==epoch.value || (hermes&&!!result.desktop!==desktop.value)
     if(changed){
       closePanel()
       clearCurrent()
@@ -584,12 +783,25 @@ async function connect(next=false,quiet=false,initial=false){
     reconnecting.value=false
     nextList=Date.now()+5000
     if(!quiet&&!current.value&&!requested)error.value=''
-    if(changed||(!next&&!current.value)){
+    if(hermes && (changed || recheck || (!current.value && (!next || requested)))){
+      if(current.value)clearCurrent()
+      requested=''
+      if(target && list.value.some(row=>row.id===target)){
+        restoreId=target
+        error.value=''
+      }else if(target){
+        if(more.value)requested=target
+        error.value=more.value?'已加载的会话中未找到目标，请点「更多会话」继续查找。'
+          :'当前连接未列出目标会话，请核对 Hermes 连接方式和账号。'
+      }
+    }else if(changed||(!next&&!current.value)){
       const last=requested || localGet(prefix+'last')
       if(list.value.some(row=>row.id===last))restoreId=last
       else if(requested)error.value='该会话不在当前列表，请刷新或加载更多。'
       requested=''
-    }else if(recheck&&current.value)restoreId=current.value.id
+    }else if(recheck&&current.value){
+      restoreId=current.value.id
+    }
     else if(current.value)await checkDetail(current.value)
   }catch(e){
     if(!gone&&n===serial){
@@ -598,9 +810,9 @@ async function connect(next=false,quiet=false,initial=false){
     }
   }finally{
     connecting.value=false
-    if(n===serial)schedule()
+    schedule()
   }
-  if(restoreId&&!gone)await enter(restoreId,keepDrawer)
+  if(restoreId&&!gone&&n===serial)await enter(restoreId,!next&&keepDrawer)
 }
 function agree(message:Message,text:string){
   const choice=suggestion.value
@@ -610,20 +822,20 @@ function agree(message:Message,text:string){
 async function decidePermission(allow:boolean){
   const view=current.value
   const connection=epoch.value
-  if(!view?.permission||!view.runId||unavailable.value||props.remote||syncing.value||pendingStop.value)return
+  if(!permission.value||!view?.permission||!view.runId||unavailable.value||props.remote||syncing.value||pendingStop.value)return
   const requestId=view.permission.id
   acting.value=true
   try{
     await reading?.catch(()=>{})
     if(gone||connection!==epoch.value||current.value?.id!==view.id||
-       current.value?.permission?.id!==requestId||current.value.runId!==view.runId)return
+       permission.value?.id!==requestId||current.value?.runId!==view.runId)return
     const result=await props.api(base+'/'+view.id,{action:'permission',epoch:connection,runId:view.runId,requestId,allow})
     if(gone||connection!==epoch.value||current.value?.id!==view.id)return
     if(result?.id!==view.id||!Array.isArray(result.messages))throw new Error('审批结果待核对，请刷新会话。')
     error.value=''
     accept(result)
   }catch(e){
-    if(!gone)showError(e)
+    if(!gone&&connection===epoch.value)showError(e)
   }finally{
     acting.value=false
     forceRefresh=true
@@ -633,11 +845,13 @@ async function decidePermission(allow:boolean){
 async function act(action:'send'|'cancel'|Setting,value?:string){
   let view=current.value
   if(!view||view.channel||unavailable.value||error.value||syncing.value||pendingCheck.value)return
+  if(hermesWaiting.value&&action!=='cancel')return
   const reply=action==='send'?value:undefined
   const fromDraft=action==='send'&&reply===undefined
-  if(action==='send'&&(view.running||view.stop==='unknown'||(fromDraft&&!canSend.value)))return
+  if(action==='send'&&(steer.warning.value||view.running||view.stop==='unknown'||(fromDraft&&!canSend.value)))return
   if(action==='cancel'&&(!view.running||!view.runId||pendingStop.value))return
   const setting=action==='model'||action==='effort'
+  if(setting)configuration.clear()
   if(setting&&(!value||!settings.choose(view,action,value)))return
   acting.value=true
   quickReply.value=reply
@@ -652,6 +866,7 @@ async function act(action:'send'|'cancel'|Setting,value?:string){
     let target=current.value
     if(restoring&&target&&restored===target&&target.id===view.id&&target.revision===view.revision&&
        !target.running&&target.stop!=='unknown')view=target
+    if(hermesWaiting.value&&action!=='cancel')return
     if((restoring&&target!==view)||reconnecting.value||syncing.value||forceRefresh||pendingCheck.value||connection!==epoch.value||
        target?.id!==view.id||target.running!==view.running||target.runId!==view.runId||
        (reply!==undefined&&target!==view)||(fromDraft&&!canSend.value)||(action!=='cancel'&&target.stop==='unknown')||
@@ -664,14 +879,17 @@ async function act(action:'send'|'cancel'|Setting,value?:string){
       switchingModel.value=true
       const selected=setting?{[action]:value}:pendingSettings.value!
       const updated=await settings.apply(target,selected)
+      if(gone||connection!==epoch.value)return
       if(!updated){
-        modelFeedback.value='已取消切换，草稿已保留。'
+        if(hermes)configuration.show('已取消切换，草稿已保留。')
+        else modelFeedback.value='已取消切换，草稿已保留。'
         return
       }
+      if(hermes)configuration.applied(target,updated)
       if(setting)return
       target=updated
       switchingModel.value=false
-      if(gone||pendingCheck.value||syncing.value||forceRefresh||(fromDraft&&!canSend.value))return
+      if(gone||hermesWaiting.value||pendingCheck.value||syncing.value||forceRefresh||(fromDraft&&!canSend.value))return
     }
     if(sending.value)void nextTick(follow)
     else if(action==='cancel')pendingStop.value=view.runId!
@@ -680,7 +898,7 @@ async function act(action:'send'|'cancel'|Setting,value?:string){
     const result=await props.api(base+'/'+view.id,{epoch:connection,action,revision:target.revision,
       runId:view.runId,text:action==='send'?text:undefined,
       ...(submitted.length?{files:submitted}:{})})
-    if(gone)return
+    if(gone||connection!==epoch.value)return
     if(result?.state==='rejected'){
       if(action==='cancel')pendingStop.value=''
       error.value=result.message||'未发送，草稿已保留。'
@@ -688,16 +906,20 @@ async function act(action:'send'|'cancel'|Setting,value?:string){
     }
     if(result?.id!==view.id||!Array.isArray(result.messages)||result.state==='unknown')throw new Error('未收到完整的会话状态。')
     accept(result)
-    if(action==='send'&&result.stop!=='unknown'){
+    if(action==='send'&&result.stop!=='unknown'&&(!hermes||result.stop!=='not_sent')){
+      if(hermes)receipts.clear()
       if(fromDraft){
-        if(submitted.length)sentDiffs.remember(connection,target,result,text,submitted)
+        if(submitted.length){
+          if(hermes)receipts.remember(result,submitted,text)
+          else sentDiffs.remember(connection,target,result,text,submitted)
+        }
         updateDraft('')
         attached.value.clear()
       }
       await nextTick(follow)
     }
   }catch(e){
-    if(!gone){
+    if(!gone&&connection===epoch.value){
       showError(e)
       if(action==='cancel')requireCheck(view.id,error.value+' 停止结果待核对。')
       else if(switchingModel.value)requireCheck(view.id,error.value+' 草稿已保留。')
@@ -729,8 +951,19 @@ async function disconnect(){
   finally{acting.value=false;schedule()}
 }
 function openList(){remember();chrome.reveal();drawer.value=true;void refresh(true)}
+async function openModelPicker(){
+  if(!canSwitchModel.value)return
+  if(small.value&&drawer.value)await back()
+  await nextTick()
+  if(canSwitchModel.value)composerTools.value?.openModel()
+}
 async function back(){drawer.value=false;await restore();void refresh(true)}
 function resume(){void refresh(true)}
+function offline(){
+  if(!hermes||stopped.value)return
+  reconnecting.value=true
+  syncing.value='连接已中断。'
+}
 function visibleAgain(){
   if(document.hidden)remember()
   else resume()
@@ -743,10 +976,12 @@ onMounted(()=>{
   document.addEventListener('visibilitychange',visibleAgain)
   void connect(false,false,true)
   window.addEventListener('online',resume)
+  window.addEventListener('offline',offline)
 })
 onBeforeUnmount(()=>{
-  remember();gone=true;serial++;clearTimeout(timer);cancelAnimationFrame(frame)
+  clearTimeout(markTimer);remember();gone=true;serial++;clearTimeout(timer);cancelAnimationFrame(frame)
   window.removeEventListener('online',resume)
+  window.removeEventListener('offline',offline)
   window.visualViewport?.removeEventListener('resize',fitViewport)
   narrow.removeEventListener('change',resize)
   window.removeEventListener('pagehide',remember)
@@ -762,60 +997,76 @@ onBeforeUnmount(()=>{
     <template #navigation><PlatformMenu @home="emit('home')"/></template>
     <template #help>请在电脑上检查 {{ names[name] }} 的服务状态和账号配置。</template>
   </ConnectionView>
-  <div v-else class="external" :style="height ? {height:height+'px'} : undefined" :class="{ reading: immersive, sending }" @pointerdown.capture="chrome.onPointerDown"
+  <div v-else class="external" :class="{collapsedSidebar:sidebarHidden&&!small,reading:immersive,sending}" :style="height ? {height:height+'px'} : undefined" @pointerdown.capture="chrome.onPointerDown"
     @focusin="chrome.onFocus" @focusout="chrome.onBlur" @compositionstart="chrome.onCompositionStart"
     @compositionend="chrome.onCompositionEnd">
-    <aside v-show="!small || drawer" class="external-side" aria-label="会话导航">
+    <aside v-show="!small && !sidebarHidden || small && drawer" class="external-side" aria-label="会话导航">
       <div class="workspace-nav-title">
-        <h2>会话</h2>
+        <PlatformMenu :disabled="acting" @home="emit('home')" />
         <button class="phone-icon" aria-label="刷新会话" :disabled="connecting||acting" @click="connect()"><RefreshCw :size="17"/></button>
+        <button v-if="!small" class="phone-icon" aria-label="收起侧栏" @click="sidebarHidden=true"><PanelLeft :size="17"/></button>
         <button v-if="small && current" class="phone-icon" type="button" aria-label="返回会话" @click="back"><X :size="19"/></button>
       </div>
-      <PlatformMenu :disabled="acting" @home="emit('home')" />
-      <CurrentThread v-if="currentPin" :title="currentPin.title || '未命名会话'" :disabled="acting||connecting" @open="back">
-        <PinButton :thread="currentPin" :busy="acting||connecting" :waiting="false"
-          @toggle="row=>setPin(scope,name,row.id,!row.pinned)" />
-      </CurrentThread>
       <div class="ext-actions">
         <button class="ext-new phone-new-action" :disabled="unavailable" @click="enter()"><SquarePen :size="17"/>新建会话</button>
         <button v-if="canChooseProject" class="ext-new phone-new-action" :disabled="unavailable" aria-haspopup="dialog"
-          @click="panel='projects'"><Folder :size="17"/>选择项目</button>
+          @click="panel='projects'"><Folder :size="17"/>{{ hermes?'选择工作目录':'选择项目' }}</button>
       </div>
+      <HermesSessionSearch v-if="epoch" :key="epoch" v-model="sessionQuery" />
       <div class="ext-section navigation-heading">
-        <span>{{ desktop?'桌面会话 · '+list.length:'最近会话' }}</span>
+        <span>{{ sessionQuery.trim()?'搜索结果':groups[0]?.key?'项目':groups.some(group=>group.key)?'优先会话':'最近会话' }}</span>
         <span v-if="runningCount" class="live-count">{{ runningCount }} 条执行中</span>
       </div>
-      <p v-if="name==='antigravity'" class="ext-help">这里只显示 CLI 会话。在电脑上运行 agy，输入 /resume，在 Other 中确认导入桌面会话后刷新。续聊只更新副本。</p>
-      <p v-else-if="!desktop" class="ext-help">{{ name==='deepseek'?'仅列出可恢复的会话。':fallback?'桌面网关暂不可用，目前只显示 ACP 会话。断开再连接可重新检测。':'这里显示当前配置下的 ACP 会话。' }}</p>
       <nav class="phone-thread-list" aria-label="平台会话">
         <p v-if="connecting" role="status"><LoaderCircle class="spinning" :size="16"/> 正在连接 {{ names[name] }}</p>
         <p v-else-if="error" role="alert">{{ error }}</p>
         <p v-else-if="syncing" role="status">{{ syncing }} 正在重新核对…</p>
-        <p v-else-if="switchingModel" role="status">正在更新会话设置…</p>
+        <p v-else-if="switchingModel && !hermes" role="status">正在更新会话设置…</p>
         <p v-else-if="modelFeedback" role="status">{{ modelFeedback }}</p>
         <p v-else-if="stopped">已断开，刷新列表可重新连接。</p>
         <p v-else-if="!list.length">暂无可恢复会话，可新建会话。</p>
+        <p v-else-if="sessionQuery.trim() && !groups[0]?.rows.length" role="status">已加载的会话中没有匹配结果。</p>
         <p v-if="pinError" role="status">{{ pinError }}</p>
-        <PlatformThreadList :groups="groups" :collapsed="collapsed" :selected="current?.id" :disabled="unavailable"
+        <template v-for="(group,index) in groups" :key="group.key || (index===0?'priority':'recent')">
+          <div v-if="index && (!group.key || !groups[index-1].key)" class="ext-section navigation-heading">
+            {{ group.key?'项目':'最近会话' }}
+          </div>
+          <PlatformThreadList :groups="[group]" :collapsed="collapsed" :selected="current?.id" :disabled="unavailable"
           @unpin="setPin(scope,name,$event,false)"
-          @toggle="toggle(collapsed,$event)" @expand="expanded.add($event)" @select="enter" />
+            @toggle="toggle(collapsed,$event)" @expand="expanded.add($event)" @select="enter" />
+        </template>
         <button class="phone-more" v-if="more && epoch" :disabled="unavailable" @click="connect(true)">更多会话</button>
       </nav>
-      <div v-if="epoch" class="external-bar">
-        <button class="ext-disconnect phone-more" :disabled="unavailable || (!desktop&&list.some(row=>row.running))" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
-      </div>
-      <button v-if="epoch" class="ext-account phone-new-action" aria-haspopup="dialog" :disabled="unavailable"
-        @click="panel='account'"><CircleUserRound :size="18"/>账号与用量</button>
+      <WorkspaceSettings ref="workspaceSettings" :name="name" :epoch="epoch" :api="api"
+        :remote="!!props.remote" :desktop="desktop" :model="model || current?.modelOptions?.find(o=>o.value===current?.modelValue)?.label" :source="source" :model-hint="modelHint"
+        :disabled="unavailable" :can-switch="canSwitchModel" @account="panel='account'" @model="openModelPicker">
+        <template #advanced>
+          <p v-if="name==='antigravity'" class="ext-help">这里只显示 CLI 会话。在电脑上运行 agy，输入 /resume，在 Other 中确认导入桌面会话后刷新。续聊只更新副本。</p>
+          <p v-else-if="hermesPath && hermesPath!==source" class="ext-help">{{ hermesPath }}</p>
+          <p v-else-if="name==='deepseek' && !desktop" class="ext-help">仅列出可恢复的会话。</p>
+          <HermesImageArchive v-if="canManageImages" :key="epoch" :base="base" :api="api" :epoch="epoch"
+            :disabled="unavailable" @removed="receipts.removeCopies" />
+          <div v-if="epoch" class="external-bar">
+            <button class="ext-disconnect phone-more" :disabled="unavailable || (!desktop&&list.some(row=>row.running))" @click="disconnect"><Unplug :size="15"/>断开平台连接</button>
+          </div>
+        </template>
+      </WorkspaceSettings>
     </aside>
-    <PlatformPanels v-if="epoch" :key="epoch" :panel="panel" :platform="names[name]" :source="source"
+    <PlatformPanels :usage-key="inspectSession+':'+model" :request-usage="inspectSession ? ()=>inspect('accountUsage') : undefined"
+      v-if="epoch" :key="epoch" :panel="panel" :platform="names[name]" :source="source"
       :request-quota="!remote&&name==='antigravity'&&capabilities?.quota===true ? requestQuota : undefined"
+      :transport="capabilities?.transport" :model-hint="modelHint"
       :account="capabilities?.account" :session="current" :disabled="unavailable" :request="projectRequest"
       @close="closePanel" @start="key=>enter(undefined,false,false,key)" />
     <main v-show="!small || !drawer" class="external-main" :aria-label="names[name]">
       <header ref="header" :inert="immersive" class="phone-header">
         <button v-if="small" class="phone-icon" aria-label="会话列表" @click="openList"><Menu :size="20"/></button>
-        <WorkspaceHeading v-if="!history.reset" :title="current ? current.title || '未命名会话' : names[name]" :context="current?.project">
-          <template #source><span>{{ epoch ? source : names[name] }}</span></template>
+        <button v-if="!small && sidebarHidden" class="phone-icon" aria-label="展开侧栏" @click="sidebarHidden=false"><PanelLeft :size="17"/></button>
+        <WorkspaceHeading v-if="!history.reset" :title="current ? current.title || '未命名会话' : names[name]" :context="settingFeedback ? undefined : current?.project">
+          <template #source>
+            <span v-if="settingFeedback && !error && !syncing" role="status" class="setting-feedback" :title="settingFeedback">{{ settingFeedback }}</span>
+            <span v-else-if="!current">{{ names[name] }}</span>
+          </template>
         </WorkspaceHeading>
         <div v-else class="ext-reset" role="status">
           历史已更新
@@ -823,6 +1074,12 @@ onBeforeUnmount(()=>{
             {{ history.loading ? '正在加载…' : '重新加载早期消息' }}
           </button>
         </div>
+        <HermesChildren v-if="inspectSession" :key="epoch+inspectSession" :disabled="unavailable" :request="()=>inspect('subagents')" />
+        <PinButton v-if="currentPin" :thread="currentPin" :busy="acting||connecting" :waiting="false"
+          @toggle="row=>setPin(scope,name,row.id,!row.pinned)" />
+        <QuickSwitch v-if="current" :items="orderedRows" :current="current.id" :storage="prefix+'quick'"
+          :ready="!!epoch" :disabled="unavailable" @select="enter" />
+        <button v-if="small" class="phone-icon" aria-label="新建会话" :disabled="unavailable" @click="enter()"><SquarePen :size="17"/></button>
         <button class="phone-icon" aria-label="刷新正文" :disabled="unavailable" @click="refresh(true)"><RefreshCw :size="16"/></button>
       </header>
       <div ref="timeline" class="ext-timeline" @scroll.passive="onScroll"
@@ -833,8 +1090,8 @@ onBeforeUnmount(()=>{
           <p v-if="!current">请选择或新建会话。</p>
           <template v-else>
             <p v-if="current.partial || history.partial" class="ext-help">部分历史消息缺失或已截断。</p>
-            <div v-if="name==='hermes' && history.cursor" class="ext-history">
-              <button type="button" class="ext-older phone-more" :disabled="unavailable || history.loading" @click="loadOlder">
+            <div v-if="name==='hermes' && (history.cursor || history.error)" class="ext-history">
+              <button v-if="history.cursor" type="button" class="ext-older phone-more" :disabled="unavailable || history.loading" @click="loadOlder">
                 {{ history.loading ? '正在加载…' : '加载更早消息' }}
               </button>
               <p v-if="history.error" role="alert">{{ history.error }}</p>
@@ -849,6 +1106,9 @@ onBeforeUnmount(()=>{
               <MessageBody v-else :text="m.text" :compact="m.role==='user' && name!=='hermes'" :class="{'phone-user-bubble':m.role==='user'}"
                 :open-file="m.role==='answer' ? openFile : undefined"
                 :actions="suggestion?.message===m?suggestion.actions:undefined" @agree="agree(m,$event)" />
+              <HermesReceipt v-if="m.role==='user' && m.attachmentReceipt && receiptRows.has(m.attachmentReceipt.key)"
+                :key="epoch+':'+current.id+':'+m.attachmentReceipt.key" :entry="receiptRows.get(m.attachmentReceipt.key)!"
+                :read-image="readImage" />
               <PlatformSentDiff v-for="(file,i) in sentDiffs.lookup(current.id,m.index,m.text)" :key="i" :file="file" />
               <PictureGallery v-if="sentDiffs.images(current.id,m.index,m.text)?.length">
                 <div class="chat-pictures picture-grid">
@@ -857,6 +1117,10 @@ onBeforeUnmount(()=>{
               </PictureGallery>
               <AnswerActions v-if="m.role==='answer' && m.text" :text="m.text" />
             </article>
+            <HermesReceipt v-if="lastReceipt" :key="lastReceipt.receipt.key" :entry="lastReceipt" standalone>
+              <button v-if="canRestoreAttempt" type="button" class="phone-more" @click="restoreAttempt">恢复到草稿</button>
+            </HermesReceipt>
+            <p v-if="imageWarning" class="ext-help" role="alert">{{ imageWarning }}</p>
             <article v-if="sending" class="phone-message phone-message--user phone-local" aria-label="你">
               <span class="phone-byline" role="status">正在发送…</span>
               <MessageBody v-if="sendingText.trim()" :text="sendingText" :compact="name!=='hermes'" class="phone-user-bubble" />
@@ -864,41 +1128,56 @@ onBeforeUnmount(()=>{
             </article>
             <PlatformSteps v-if="current.running" :key="current.id" :run="current" />
             <p v-else-if="current.stop==='cancelled'">已停止</p>
-            <p v-if="current.notice" role="status">{{ current.notice }}</p>
+            <p v-if="!hermes && current.notice" role="status">{{ current.notice }}</p>
+            <div v-if="hermes && history.status" class="ext-history">
+              <p role="status">{{ history.status }}</p>
+            </div>
           </template>
         </div>
         <JumpToLatest :key="current?.id" :composer-visible="small && !immersive && !!current && !current.channel"
           :message="transcript.at(-1)?.index" @follow="follow" />
       </div>
       <footer class="phone-composer-wrap" ref="footer" :inert="immersive">
-        <ToolPermission v-if="current?.permission" :key="current.permission.id" :request="current.permission"
+        <p v-if="small && current && hermesPath && !desktop" role="status">{{ hermesPath }}</p>
+        <p v-if="hermes && current?.notice && hermesPath && !question && !answerFeedback" role="status">{{ current.notice }}</p>
+        <HermesQuestion v-if="current && question" :key="JSON.stringify([epoch,current.id,question.id])"
+          :question="question" :prefix="prefix" :session="current.id" :epoch="epoch" :base="base" :api="submitAnswer"
+          :disabled="unavailable || !!error || !!syncing || !!pendingCheck || !!pendingStop" :on-settled="answerSettled" />
+        <p v-else-if="answerFeedback" role="status">{{ answerFeedback }}</p>
+        <p v-if="steer.warning.value" role="alert">
+          补充结果待核对，草稿已保留。请先在 Hermes 确认，避免重复发送。
+          <button type="button" class="phone-more" @click="steer.acknowledge">已核对</button>
+        </p>
+        <p v-else-if="steer.notice.value || steer.hint.value" role="status">{{ steer.notice.value || steer.hint.value }}</p>
+        <ToolPermission v-if="permission" :key="epoch+':'+current?.id+':'+current?.runId+':'+permission.id" :request="permission"
           :agent="names[name]" :remote="remote" :disabled="unavailable || !!syncing || !!pendingStop" @decide="decidePermission" />
         <p v-if="error" role="alert">{{ error }}<button class="phone-more" v-if="current" type="button" :disabled="unavailable" @click="enter(current.id)">重新核对</button><button class="phone-more" v-else @click="openList"><ChevronLeft :size="16"/>返回列表</button></p>
         <p v-else-if="pendingCheck && current" role="alert">{{ pendingCheck }}<button class="phone-more" type="button" :disabled="unavailable" @click="enter(current.id,false,true)">重新核对</button></p>
         <p v-else-if="syncing" role="status">{{ syncing }} 正在重新核对…</p>
         <p v-if="missingFiles" role="alert">未发送的附件已丢失，请重新选择。<button class="phone-more" type="button" :disabled="acting" @click="clearMissingFiles">仅保留正文</button></p>
-        <p v-if="current?.running&&!current.runId&&!pendingStop&&current.phase!=='正在停止'" role="status">仅跟踪，请在原端停止</p>
+        <p v-if="!hermesWaiting && current?.running&&!current.runId&&!pendingStop&&current.phase!=='正在停止'" role="status">仅跟踪，请在原端停止</p>
         <p v-if="current?.channel" role="status">{{ current.channel }} 会话仅供查看，请在原渠道回复。</p>
         <p v-if="current && !current.channel && pendingSettings" role="status">
-          下轮使用 {{ settingsCaption }}
+          {{ hermes?'下轮预选':'下轮使用' }} {{ settingsCaption }}
           <button type="button" class="phone-more" :disabled="acting" @click="settings.cancel(current.id)">取消预选</button>
         </p>
-        <form v-if="current && !current.channel" class="phone-composer workspace-composer" @submit.prevent="act('send')">
-          <OwnerAttachments :key="epoch+':'+current.id" :draft="attached" :thread-id="current.id" :direct="canAttach" :disabled="acting">
-            <textarea ref="textarea" :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting"
-              :placeholder="'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="1" maxlength="60000"></textarea>
+        <form v-if="current && !current.channel" class="phone-composer workspace-composer" @submit.prevent="act('send'); dismissKeyboard($event)">
+          <OwnerAttachments :key="epoch+':'+current.id" :draft="attached" :thread-id="current.id" :direct="canAttach" :disabled="acting || hermesWaiting">
+            <textarea ref="textarea" :value="draft" v-on="sendKeys" @input="updateDraft(($event.target as HTMLTextAreaElement).value)" :readonly="acting || hermesWaiting"
+              :placeholder="question?'等待回答':hermesWaiting?'等待在 Hermes 中处理':'给 '+names[name]+' 发消息…'" aria-label="平台消息" rows="1" maxlength="60000"></textarea>
           </OwnerAttachments>
-          <PlatformComposerTools :key="current.id" :info="current.info" :model="model || source" :running="current.running" :can-stop="!!current.runId"
+          <PlatformComposerTools ref="composerTools" :key="current.id" :info="current.info" :model="model || source" :running="current.running" :can-stop="!!current.runId"
             :model-options="current.modelOptions" :model-value="pendingSettings?.model??current.modelValue"
+            :model-hint="modelHint" @explain-model="workspaceSettings?.open('providers')"
             :loading-settings="loadingSettings" :can-load-settings="settingsFailed" @load-settings="retrySettings"
             :effort-options="current.effortOptions" :effort-value="pendingSettings?.effort??current.effortValue"
-            :model-disabled="unavailable||!!pendingStop||!!error||!!syncing||!!pendingCheck||current.stop==='unknown'"
+            :model-disabled="hermesWaiting||unavailable||!!pendingStop||!!error||!!syncing||!!pendingCheck||current.stop==='unknown'"
             :stopping="!!pendingStop || current.phase==='正在停止'" :pending-stop="!!pendingStop" :sending="sending"
             :stop-disabled="unavailable||!!pendingStop||!!error||!!syncing||!!pendingCheck"
-            :send-disabled="unavailable||!!error||!!syncing||!!pendingCheck||!canSend||current.stop==='unknown'"
+            :steer="!!steer.target.value && !hermesWaiting" :steer-disabled="steer.disabled.value"
+            :steering="steer.submitting.value" @steer="steer.submit"
+            :send-disabled="steer.warning.value||hermesWaiting||unavailable||!!error||!!syncing||!!pendingCheck||!canSend||current.stop==='unknown'"
             @stop="act('cancel')" @model="act('model', $event)" @effort="act('effort', $event)">
-              <QuickSwitch v-if="!small || !drawer" :items="orderedRows" :current="current.id" :storage="prefix+'quick'"
-                :ready="!!epoch" :disabled="unavailable" @select="enter" />
           </PlatformComposerTools>
         </form>
         <div v-if="current?.channel && model && !small" class="composer-caption">{{ model }}</div>
@@ -910,6 +1189,8 @@ onBeforeUnmount(()=>{
 
 <style scoped src="../../../web/src/platformChrome.css"></style>
 <style scoped>
+.setting-feedback { overflow:hidden; text-overflow:ellipsis; color:var(--ink); }
+.external-main footer:has(.hermes-question) { max-height: calc(100% - 54px); overflow-y: auto; }
 .ext-timeline { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .sending-file { overflow-wrap:anywhere; }
 .external .ext-older { color:var(--green); font-size:13px; }
@@ -966,3 +1247,4 @@ onBeforeUnmount(()=>{
 .workspace-composer :deep(.attachment-toggle) { color: var(--muted); border-radius: 8px; }
 .workspace-composer :deep(:is(.attachment-toggle, .phone-send)::after) { content: ""; position: absolute; inset: -6px -4px; }
 </style>
+<style scoped src="../../../web/src/externalWorkspace.css"></style>

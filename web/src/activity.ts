@@ -7,7 +7,7 @@ import { forgetDevice, type RequestTarget } from './recent'
 import { extendSharedPages, fetchSharedList, invalidateSharedList, resetSharedHeads, resolveUnread, type UnreadPage } from './sharedList'
 
 type SourceRow = Thread & {
-  phase?:string; tools?:number; attention?:unknown; attentionUnknown?:boolean
+  phase?:string; tools?:number; attention?:unknown; attentionUnknown?:boolean; waitKind?:unknown
   attentionTarget?:unknown; attentionAccess?:unknown
 }
 function attentionFor(platform:Platform,value:unknown){

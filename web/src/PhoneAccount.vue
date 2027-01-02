@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ChevronRight, CircleUserRound, RefreshCw, X } from 'lucide-vue-next'
+import { RefreshCw, X } from 'lucide-vue-next'
+import WorkspaceSettings from './WorkspaceSettings.vue'
 import UsageWindow from './UsageWindow.vue'
 import InboxPush from './InboxPush.vue'
 
@@ -20,6 +21,9 @@ type Account = {
 const props = defineProps<{
   api: (path: string, body?: Record<string, unknown>) => Promise<unknown>
   visible: boolean
+  model: string
+  canSwitch: boolean
+  disabled: boolean
   thread?: string
   host?: string
   shared?: boolean
@@ -27,12 +31,14 @@ const props = defineProps<{
   pushGeneration?: string
   lastSend?: { total: number; relay?: number; first?: number }
 }>()
+const emit = defineEmits<{ model: [] }>()
 
 const account = ref<Account>()
 const loading = ref(false)
 const failed = ref(false)
 const dialog = ref<HTMLDialogElement>()
-const opener = ref<HTMLButtonElement>()
+const settings = ref<InstanceType<typeof WorkspaceSettings>>()
+defineExpose({ openSettings: () => settings.value?.open('providers') })
 const open = ref(false)
 const tools = ref('')
 let probe=0
@@ -96,7 +102,6 @@ function show() {
 
 function closed() {
   open.value = false
-  if (props.visible) opener.value?.focus({ preventScroll: true })
 }
 
 function dismissBackdrop(event: MouseEvent) {
@@ -120,17 +125,8 @@ onBeforeUnmount(() => { ++request })
 </script>
 
 <template>
-  <footer v-if="visible" class="account-footer">
-    <button ref="opener" class="account-trigger" type="button" aria-haspopup="dialog"
-      :aria-expanded="open" @click="show">
-      <span class="account-icon"><CircleUserRound :size="19" aria-hidden="true" /></span>
-      <span class="account-summary">
-        <strong>{{ login || 'Codex 账号' }}</strong>
-        <small>{{ plan || '账号与用量' }}</small>
-      </span>
-      <ChevronRight class="account-chevron" :size="16" aria-hidden="true" />
-    </button>
-  </footer>
+  <WorkspaceSettings v-if="visible" ref="settings" name="codex" :model="model" :can-switch="canSwitch" :disabled="disabled"
+    @account="show" @model="emit('model')" />
 
   <Teleport to="body">
     <dialog ref="dialog" class="account-panel" aria-label="Codex 账号与用量"
@@ -183,43 +179,6 @@ onBeforeUnmount(() => { ++request })
 </template>
 
 <style scoped>
-.account-footer {
-  display:flex;
-  align-items:center;
-  flex: none;
-  margin-block-start: auto;
-  padding: 7px 8px max(8px, env(safe-area-inset-bottom));
-  border-block-start: 1px solid var(--line);
-}
-.account-trigger {
-  min-width:0;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-block-size: 49px;
-  inline-size: 100%;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 12px;
-  background: transparent;
-  text-align: start;
-}
-.account-icon {
-  display: grid;
-  flex: none;
-  place-items: center;
-  inline-size: 34px;
-  block-size: 34px;
-  border-radius: 50%;
-  color: var(--green);
-  background: var(--control-active);
-}
-.account-summary { display: grid; flex: 1; min-inline-size: 0; gap: 2px; }
-.account-summary > * { white-space: normal; overflow-wrap: anywhere; }
-.account-summary strong { font-size: 13px; }
-.account-summary small, .account-chevron { color: var(--muted); }
-.account-summary small { font-size: 11px; }
-.account-chevron { flex: none; }
 .account-panel {
   position: fixed;
   inset: auto 0 0;
@@ -289,6 +248,6 @@ onBeforeUnmount(() => { ++request })
 .send-times p { margin: 4px 0; }
 .usage-bucket h4 { margin: 10px 0 4px; overflow-wrap: anywhere; font-size: 13px; }
 @media (hover: hover) {
-  .account-trigger:hover, .account-close:hover, .account-refresh:not([aria-disabled="true"]):hover { background: var(--control-hover); }
+  .account-close:hover, .account-refresh:not([aria-disabled="true"]):hover { background: var(--control-hover); }
 }
 </style>

@@ -25,3 +25,10 @@ export async function matchesRequest(id: string, digest: string) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id))
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('') === digest
 }
+
+export type HermesNotice={epoch:string;id:string}
+export const hermesNoticeKey: InjectionKey<()=>HermesNotice|undefined> = Symbol()
+export function parseHermesNotice(value:unknown):HermesNotice|undefined{
+  const match=typeof value==='string'&&/^hermes\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\/([\w-]{43})$/.exec(value)
+  if(match)return {epoch:match[1],id:match[2]}
+}

@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { cuaToolInfo } from './shared-steps.mjs';
 
 const elicitation = 'mcpServer/elicitation/request';
+const cuaServers = new Set(['computer-use', 'cua_repl', 'node_repl']);
 const methods = new Set([elicitation, 'item/commandExecution/requestApproval', 'item/fileChange/requestApproval',
   'item/permissions/requestApproval', 'item/tool/requestUserInput']);
 const invalid = message => Object.assign(new Error(message), { statusCode: 409 });
@@ -28,6 +29,13 @@ function describeElicitation(p) {
       meta.codex_requires_user_input || (meta.codex_approval_kind !== 'mcp_tool_call' && Object.keys(meta).length)) return;
   const details = [p.message];
   const tool = meta.codex_approval_kind === 'mcp_tool_call';
+  if (p.environmentId != null || meta.approval_presentation || meta.approve_disabled ||
+      meta.execution_bound || meta['openai/browser_client_confirmation']) return;
+  // Computer Use requires a matching source and an explicit application in the raw request.
+  if (cuaServers.has(p.serverName) || meta.connector_id === 'computer-use') {
+    if (!cuaServers.has(p.serverName) || meta.connector_id !== 'computer-use' || !tool ||
+        !text(meta.tool_name) || !object(meta.tool_params) || !Object.hasOwn(meta.tool_params, 'app')) return;
+  }
   for (const [label, value] of [['连接器', meta.connector_name], ['工具', meta.tool_title ?? meta.tool_name]]) {
     if (value == null) continue;
     if (!text(value)) return;

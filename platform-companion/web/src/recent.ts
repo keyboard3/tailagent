@@ -22,6 +22,13 @@ function save(name: string, list: Visit[]) {
 let remote: Visit[] = []
 let target = ''
 let imported = false
+export function clearRecent(scope: string) {
+  sources.clear()
+  remote = []
+  target = ''
+  imported = false
+  if (scope) save('tailagent:across:' + scope, [])
+}
 export function activate(platform: Platform, scope: string, consume = true) {
   if (!scope) return ''
   const key = 'tailagent:visits:' + platform + ':' + scope

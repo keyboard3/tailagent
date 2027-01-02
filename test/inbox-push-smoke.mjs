@@ -145,7 +145,10 @@ try {
   const page = await context.newPage()
   page.setDefaultTimeout(12_000)
   page.on('pageerror', error => errors.push(error))
-  const openAccount = () => page.locator('.account-trigger').tap()
+  const openAccount = async () => {
+    await button(page, '设置与账号').tap()
+    await button(page.getByRole('dialog', { name: '设置与账号' }), '账号与用量').tap()
+  }
   const ownerSettings = page.getByRole('dialog', { name: 'Codex 账号与用量' })
   await page.goto(origin)
   const phoneGet = waitForPush(page, 'get')
@@ -202,6 +205,7 @@ try {
   assert.equal(await phoneTestButton.count(), 0)
   await button(ownerSettings, '关闭账号与用量').tap()
 
+  await page.locator('[data-thread-id="'+thread.id+'"] .phone-thread').first().tap()
   await button(page, '快速切换会话').tap()
   const inboxRow = page.locator('.quick-panel[open] .quick-row').filter({ hasText: thread.title })
   await inboxRow.getByText('手机可处理', { exact: true }).waitFor()

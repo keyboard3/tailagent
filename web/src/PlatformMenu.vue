@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, watch, inject, ref, onMounted, onBeforeUnmount } from 'vue'
 import AgentIcon from './AgentIcon.vue'
-import { Check, ChevronDown, RefreshCw, Laptop, PackageCheck, QrCode } from 'lucide-vue-next'
+import { Check, ChevronDown, ChevronRight, RefreshCw, Laptop, PackageCheck, QrCode, SlidersHorizontal } from 'lucide-vue-next'
+import { agentGroups } from './agentCatalog'
 import { platformKey, names, agentLabels, type AgentFilter } from './platform'
 import { deviceKey, localEntry } from './devices'
 import SystemUpdates from './SystemUpdates.vue'
@@ -17,11 +18,20 @@ const current = computed<AgentFilter>(() => combined.value && devices && (filter
 watch(() => hub?.ready.value ? hub.installed.value : undefined, list => {
   if (devices && !devices.current.value && list) devices.installed.value=list
 }, { immediate:true })
-const choices = computed<AgentFilter[]>(() => {
-  const extras=filtering.value && devices?.current.value ? devices.installed.value : hub?.installed.value ?? []
-  return combined.value ? ['all','codex',...extras] : ['codex',...extras]
+const groups = computed(() => {
+  const extras=filtering.value && devices?.current.value ? devices.installed.value :
+    manageHere.value && !filtering.value && hub?.selectable ? hub.selectable.value : hub?.installed.value ?? []
+  return agentGroups.map(({title,agents})=>({
+    title, agents:agents.filter(name=>name==='codex'||extras.includes(name))
+  })).filter(group=>group.agents.length)
 })
 const open = ref(false)
+const manageHere = computed(() => !!hub?.manage)
+function manage() {
+  open.value = false
+  platformButton.value?.focus()
+  hub?.manage?.()
+}
 const root = ref<HTMLElement>()
 const platformButton = ref<HTMLButtonElement>()
 const updates = ref<InstanceType<typeof SystemUpdates>>()
@@ -63,15 +73,20 @@ onBeforeUnmount(() => {
       <ChevronDown :size="15" :class="{ turned: open }" />
     </button>
     <div v-if="open" class="platform-choices" role="group" :aria-label="filtering?'智能体筛选':'本机平台'">
-      <button v-if="localEntry" type="button" class="device-link" @click="openConnection"><QrCode :size="16" />连接手机</button>
-      <button v-if="!compact&&devices?.autoShared.value&&devices.current.value" type="button" class="device-link" @click="open=false;devices.select()">返回本机</button>
-      <p v-if="devices&&windows&&!devices.autoShared.value&&devices.restricted.value&&!devices.current.value">请在原接管浏览器中管理设备。</p>
-      <button v-else-if="devices && !compact" type="button" class="device-link" @click="open=false;devices.open()"><Laptop :size="16"/>设备管理</button>
-      <button v-for="name of choices" :key="name"
-        type="button" :aria-pressed="current === name" @click="choose(name)">
-        <AgentIcon :name="name" /><span>{{ combined || name==='all' ? agentLabels[name] : names[name] }}</span> <Check v-if="current === name" :size="15" />
+      <button v-if="combined" type="button" :aria-pressed="current==='all'" @click="choose('all')">
+        <AgentIcon name="all" /><span>{{ agentLabels.all }}</span><Check v-if="current==='all'" :size="15" />
       </button>
-      <template v-if="!filtering">
+      <div v-for="group of groups" :key="group.title" role="group" :aria-label="group.title">
+        <div class="group-title">{{ group.title }}</div>
+        <button v-for="name of group.agents" :key="name" type="button" :aria-pressed="current === name" @click="choose(name)">
+          <AgentIcon :name="name" /><span>{{ combined ? agentLabels[name] : names[name] }}</span>
+          <Check v-if="current === name" :size="15" />
+        </button>
+      </div>
+      <button v-if="manageHere" type="button" class="manage" :disabled="disabled" @click="manage">
+        <SlidersHorizontal :size="17"/><span>智能体管理</span><ChevronRight :size="15"/>
+      </button>
+      <template v-else-if="!filtering">
         <p v-if="hub.error.value" role="status">{{ hub.error.value }}</p>
         <p v-else-if="!hub.ready.value">正在查找本机平台…</p>
         <p v-else-if="!hub.installed.value.length">没有发现其他平台。</p>
@@ -79,34 +94,18 @@ onBeforeUnmount(() => {
         <p v-else>切换视图会保留当前任务。首次连接会启动本机平台服务。</p>
         <button type="button" class="rescan" @click="hub.rescan"><RefreshCw :size="14" />{{ hub.companion ? '全部平台 · 重新检测' : '重新检测' }}</button>
       </template>
-      <button v-if="!devices?.current.value" type="button" class="updates-link" @click="openUpdates">
-        <PackageCheck :size="16" aria-hidden="true" />系统更新
+      <p v-if="devices&&windows&&!devices.autoShared.value&&devices.restricted.value&&!devices.current.value">请在原接管浏览器中管理设备。</p>
+      <button v-else-if="devices && !compact" type="button" @click="open=false;devices.open()">
+        <Laptop :size="17"/><span>设备管理</span><ChevronRight :size="15"/>
+      </button>
+      <button v-if="!compact&&devices?.autoShared.value&&devices.current.value" type="button" @click="open=false;devices.select()">返回本机</button>
+      <button v-if="localEntry" type="button" @click="openConnection"><QrCode :size="17" /><span>连接手机</span><ChevronRight :size="15"/></button>
+      <button v-if="!devices?.current.value" type="button" @click="openUpdates">
+        <PackageCheck :size="17" aria-hidden="true" /><span>系统更新</span><ChevronRight :size="15"/>
       </button>
     </div>
     <SystemUpdates v-if="!devices?.current.value" ref="updates" @closed="platformButton?.focus()" />
   </div>
 </template>
 
-<style scoped>
-.platform-menu { position: relative; z-index: 5; flex: none; margin: 4px 12px 8px; color: var(--ink); }
-.platform-menu button { display: flex; align-items: center; gap: 9px; min-height: 42px; border: 0; border-radius: 10px;
-  background: transparent; padding: 0 12px; width: 100%; font-size: 14px; color: inherit; }
-.platform-menu .platform-current { background: var(--raised); border: 1px solid var(--line); }
-.platform-current strong { font-weight: 550; flex: 1; text-align: left; }
-.platform-choices .device-link { border-bottom:1px solid var(--line);border-radius:0;color:var(--green) }
-.turned { transform: rotate(180deg); }
-.platform-choices { position: absolute; top: calc(100% + 4px); inset-inline: 0; padding: 5px; border-radius: 15px;
-  border: 1px solid var(--edge); background: var(--raised); box-shadow: 0 10px 28px #15201f19; max-height: 57dvh; overflow: auto; }
-.platform-choices button span { flex:1; text-align:start; }
-.platform-choices button[aria-pressed=true] { color: var(--green); background: var(--control-active); justify-content: space-between; }
-.platform-choices p { color: var(--muted); font-size: 12px; line-height: 1.6; margin: 7px 11px 0; }
-.platform-choices .rescan { color: var(--green); font-size: 12px; }
-.platform-choices .updates-link { border-top: 1px solid var(--line); border-radius: 0 0 10px 10px; }
-.platform-choices .updates-link:hover { background: var(--control-hover); }
-.platform-menu.compact { position: static; margin: 0; min-width: 0; flex: 1; z-index: auto; }
-.compact .platform-current { gap: 7px; padding-inline: 10px; }
-.compact .platform-current strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.compact .platform-current svg { flex: none; }
-.compact .platform-current[aria-expanded=true] { border-color: var(--muted); }
-.compact .platform-choices { z-index: 5; top: calc(100% + 7px); }
-</style>
+<style scoped src="./platform-menu.css"></style>

@@ -24,10 +24,12 @@ import {warmWindowsLock} from './windows-lock.mjs';
 
 async function startPush(gateway,owner,workspace) {
   try {
-    return await createPush({
+    const push=await createPush({
       gateway,owner,workspace,root:localPath('push'),
       subject:process.env.MOBILE_PUSH_SUBJECT || 'https://github.com/keyboard3/tailagent/issues'
     });
+    owner?.setHermesPush(push.hermes);
+    return push;
   } catch {
     console.warn('通知服务启动失败，请检查本地通知配置和存储权限。会话服务继续运行。');
   }

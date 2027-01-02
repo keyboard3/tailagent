@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TailAgent · 智能体管理交互稿</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#202c26;background:#f9f9f4;font:14px/1.5 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;--green:#2d5847;--line:#dfe4d9;--muted:#617067}
+button{font:inherit;color:var(--green);cursor:pointer;background:transparent;border:1px solid transparent;border-radius:8px;padding:7px 12px;display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap}
+button:hover{background:#e5ebe0}
+button:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+button:disabled{cursor:wait;opacity:.7}
+svg{flex:none;width:17px;height:17px}
+header,.brand,.device,.title,.row,.name,.toolbar,.switch,.notice{display:flex;align-items:center}
+header{height:62px;border-bottom:1px solid var(--line);padding:0 3vw;background:#fdfdfa;gap:18px}
+.brand{gap:9px;font:650 18px system-ui;letter-spacing:-.45px;color:var(--green)}
+.brand svg{width:28px;height:28px;background:var(--green);border-radius:9px;color:white;padding:4px}
+.divider{height:20px;border-left:1px solid var(--line)}
+header button{padding:6px 8px}
+main{width:min(884px,90%);margin:34px auto 0}
+.title{justify-content:space-between;gap:14px;margin-bottom:28px}
+h1,h2,p{margin:0}
+h1{font-size:27px;font-weight:650;letter-spacing:.3px}
+.device{margin-top:6px;color:var(--muted);gap:7px;font-size:13px}
+.device span{color:#839088}
+h2{font-size:15px;margin:24px 0 10px 2px;font-weight:620}
+.list{background:#fffffd;border:1px solid var(--line);border-radius:15px;box-shadow:0 2px 4px #21342104;padding:0 21px}
+.row{display:grid;grid-template-columns:40px 1fr 142px 94px;gap:15px;min-height:80px;padding:12px 0}
+.row+.row{border-top:1px solid #e9ece5}
+.logo{height:40px;width:40px;display:grid;place-items:center;border-radius:12px;background:var(--bg);color:var(--fg)}
+.logo svg{width:24px;height:24px}
+.name{gap:10px;font-weight:600;font-size:15px}
+.tag{font-size:11px;background:#e5f0e8;color:var(--green);padding:2px 7px;border-radius:6px;font-weight:500}
+p,.status{font-size:13px;color:var(--muted)}
+p{margin-top:3px}
+.status{display:flex;gap:8px;align-items:center}
+.status:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.8}
+.ok{color:#387354}
+.off{color:#758079}
+.warn{color:#975413}
+.outline,.row button{border-color:#d7dfd5;background:white;font-size:13px;font-weight:500}
+.outline:hover,.row button:hover{background:#f0f5ef;border-color:#afc2b6}
+.row button{justify-self:end;min-width:80px;padding:6px 11px}
+.row .primary,.primary{background:var(--green);color:white;border-color:var(--green)}
+.row .primary:hover,.primary:hover{background:#204735}
+.notice{background:#fff5e6;color:#804f1b;padding:12px 16px;border-radius:10px;gap:9px}
+#app{min-height:calc(100dvh - 50px);padding-bottom:36px}
+.toolbar{font-size:12px;min-height:50px;background:#eff1e8;border-top:1px solid var(--line);justify-content:center;gap:14px;color:var(--muted)}
+.switch{gap:2px}
+.switch button{padding:4px 12px;color:var(--muted);border-radius:6px}
+.switch [aria-pressed=true]{background:#fff;border-color:var(--line);color:var(--green);box-shadow:0 1px 2px #2834230a}
+.workspace{display:grid;grid-template-columns:264px 1fr;min-height:calc(100dvh - 50px);margin-bottom:-36px}
+aside{background:#eff1e8;padding:20px 16px;border-right:1px solid var(--line)}
+aside .brand{padding-left:9px}
+.picker{position:relative;margin:22px 0 36px}
+.picker button{width:100%;justify-content:start;gap:10px;text-align:left}
+.picker button>svg:last-child{margin-left:auto}
+.picker .logo{height:28px;width:28px;border-radius:8px}
+.picker .logo svg{height:18px;width:18px}
+.menu{position:absolute;top:calc(100% + 6px);width:100%;padding:6px;background:white;border:1px solid var(--line);box-shadow:0 8px 28px #202c2617;border-radius:12px;z-index:1}
+.menu button{font-size:13px;padding:7px}
+.menu footer{border-top:1px solid var(--line);margin-top:6px;padding-top:6px}
+.menu footer button{padding:9px 13px;gap:15px}
+.thread{padding:10px 12px;background:#dfeadf;color:var(--green);border-radius:9px;margin-top:8px}
+.chat{padding:24px 5vw}
+.chat article{max-width:660px;margin:10vh auto}
+.chat article p{margin-top:20px;color:inherit;font-size:15px}
+.bubble{background:#e5ebe0;padding:11px 16px;border-radius:14px;margin:0 0 38px auto;width:fit-content}
+.spin{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(max-width:680px){
+header{height:54px;gap:10px}
+main{margin-top:20px;width:93%}
+h1{font-size:22px}
+.title{margin-bottom:16px}
+.device{gap:4px;font-size:12px}
+.device span{display:none}
+.title button{padding:7px 9px}
+.list{padding:0 12px}
+.row{grid-template-columns:32px 1fr auto;gap:4px 9px;padding:14px 0}
+.logo{width:32px;height:32px;border-radius:10px}
+.logo svg{width:20px;height:20px}
+.name{font-size:14px;flex-wrap:wrap;gap:5px}
+.row button{grid-column:3;grid-row:1 / 3;min-width:58px;padding:6px 8px}
+.status{grid-column:2;font-size:12px;gap:5px}
+p{font-size:12px}
+h2{margin-top:18px}
+.toolbar{gap:6px}
+.switch button{padding:5px 7px}
+.workspace{display:block}
+aside{padding:10px;display:flex;align-items:center;justify-content:space-between;border:0}
+aside p,.thread{display:none}
+.picker{margin:0}
+.menu{right:0;width:236px}
+}
+</style>
+<div id="app"></div>
+<div class="toolbar"><span>示例数据</span><div class="switch" id="modes"></div></div>
+<script>
+const paths={
+ tail:'M4 6h16M12 6v12q0 4 5 1l3-3M4 12h4M4 17h2',
+ back:'M20 12H4m7-7-7 7 7 7',
+ machine:'M5 4h14v13H5zM2 20h20',
+ scan:'M20 10a8 8 0 0 0-14-4L3 9m0-6v6h6M4 14a8 8 0 0 0 14 4l3-3m0 6v-6h-6',
+ codex:'m8 6-6 6 6 6m8-12 6 6-6 6M14 4l-4 16',
+ deep:'M3 13q7 1 8-8 4 7 10 4-2 12-12 10-4-1-6-6ZM7 14q4 2 8-1',
+ cli:'M4 6l6 6-6 6m9 0h7',
+ desktop:'M3 4h18v13H3zM8 21h8m-4-4v4M8 13l4-6 4 6',
+ hermes:'M3 5h6l3 6 3-6h6l-3 6h-3l-3 8-3-8H6z',
+ alert:'M12 3 2 20h20zM12 9v4m0 3v.3',
+ down:'m6 9 6 6 6-6',check:'m4 12 5 5L20 6',
+ grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'
+}
+const icon=(id,cls='')=>`<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[id]}"/></svg>`
+const agents=[
+ ['Codex','codex','#e3efe8','#295c48','整理项目文档','整理项目文档'],
+ ['DeepSeek Harness','deep','#eaf0ff','#4668bc','按项目浏览和继续对话','分析构建日志'],
+ ['Antigravity CLI','cli','#edf0ef','#546360','通过命令行运行'],
+ ['Antigravity 桌面','desktop','#eeebfb','#7361b2','通过桌面应用运行','检查页面布局'],
+ ['Hermes Agent','hermes','#fcf0dc','#a26522','请核对本机 Hermes 服务是否正在运行','连接失败']
+]
+const logo=i=>`<span class="logo" style="--bg:${agents[i][2]};--fg:${agents[i][3]}">${icon(agents[i][1])}</span>`
+const brand=`<div class="brand">${icon('tail')}TailAgent</div>`
+const app=document.getElementById('app')
+let mode=0,current=0,lastSession=0,manage=true,menu=false,busy=false,scanned=false,timer
+function row(i){
+ const [name,,,,desc]=agents[i],active=i===current
+ const state=active?'会话已打开':i===0?'已有会话':mode===2?'未知':i===2||mode===1?'未检测到':i===4?'连接失败':i===1?'已连接':'已检测到'
+ const hint=i===4&&state!=='连接失败'?'通用助手服务':desc
+ const action=active?'返回会话':state==='连接失败'?'打开重试':['已检测到','已连接','已有会话'].includes(state)?'打开':''
+ return `<div class="row">${logo(i)}<div><div class="name">${name}${active?'<span class="tag">当前助手</span>':''}</div><p>${hint}</p></div>
+ <div class="status ${state==='连接失败'?'warn':active||state==='已连接'?'ok':'off'}">${busy&&i!==0&&!active?'检测中…':state}</div>
+ ${action?`<button class="${active?'primary':''}" data-open="${i}" ${busy&&!active?'disabled':''}>${action}</button>`:''}</div>`
+}
+function management(){
+ return `<header>${brand}<span class="divider"></span><button data-open="${current}">${icon('back')}返回会话</button></header>
+ <main><div class="title"><div><h1>智能体管理</h1><div class="device">${icon('machine')}MacBook Pro <span>·</span> 本机 ${scanned&&mode!==2?'<span>· 刚刚检测</span>':''}</div></div>
+ <button class="outline" data-action="scan" ${busy?'disabled':''}>${icon('scan',busy?'spin':'')}${busy?'检测中…':'重新检测'}</button></div>
+ ${mode===2&&!busy?`<div class="notice" role="alert">${icon('alert')}本机检测失败，其他助手状态未知。你可以重新检测或返回原会话。</div>`:''}
+ <h2>原生助手</h2><section class="list">${[0,1,2,3].map(row).join('')}</section>
+ <h2>通用助手</h2><section class="list">${row(4)}</section></main>`
+}
+function workspace(){
+ const a=agents[current]
+ const options=mode===0?[0,1,3]:[0]
+ const dropdown=`<div class="menu">${options.map(i=>`<button data-open="${i}">${logo(i)}${agents[i][0]}${current===i?icon('check'):''}</button>`).join('')}<footer><button data-action="manage">${icon('grid')}智能体管理</button></footer></div>`
+ const body=[
+ ['帮我检查项目文档里有哪些过期的说明。','我找到了两处需要更新的内容，分别是启动命令和目录结构。'],
+ ['上次构建为什么失败了？','构建日志显示，依赖解析阶段缺少一个本地模块。'],[],
+ ['检查一下窄屏下的页面布局。','侧栏已收起，标题栏里的按钮仍然可见。']
+ ][current]
+ return `<div class="workspace"><aside>${brand}<div class="picker"><button class="outline" aria-expanded="${menu}" data-action="menu">${logo(current)}${a[0]}${icon('down')}</button>${menu?dropdown:''}</div>
+ <p>最近会话</p>${body?`<div class="thread">${a[5]}</div>`:''}</aside><section class="chat"><b>${body?a[5]:a[0]}</b><article>
+ ${body?`<div class="bubble">${body[0]}</div><div class="name">${logo(current)}${a[0]}</div><p>${body[1]}</p>`:`<div class="notice">${icon('alert')}${busy?'正在连接 Hermes Agent…':'连接失败，请核对本机 Hermes 服务是否正在运行。'}</div><p><button class="outline" data-open="${lastSession}">返回会话</button> <button class="outline" data-action="manage">智能体管理</button> <button class="primary" data-open="4" ${busy?'disabled':''}>重试</button></p>`}
+ </article></section></div>`
+}
+function render(){
+ app.innerHTML=manage?management():workspace()
+ document.getElementById('modes').innerHTML=['多助手','仅 Codex','检测失败'].map((label,i)=>`<button aria-pressed="${mode===i}" data-mode="${i}">${label}</button>`).join('')
+}
+function retry(){
+ busy=true
+ timer=setTimeout(()=>{busy=false;scanned=manage;render()},900)
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button')
+ if(!b){if(menu){menu=false;render()}return}
+ if(b.dataset.action==='menu'){menu=!menu;render();return}
+ clearTimeout(timer);busy=menu=false
+ if(b.dataset.mode!==undefined){mode=Number(b.dataset.mode);current=lastSession=0;manage=true;scanned=false}
+ if(b.dataset.action==='manage'){current=lastSession;manage=true}
+ if(b.dataset.action==='scan'){scanned=false;retry()}
+ if(b.dataset.open!==undefined){current=Number(b.dataset.open);manage=false;if(current===4)retry();else lastSession=current}
+ render()
+})
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&menu){menu=false;render();document.querySelector('.picker button').focus()}})
+render()
+</script>
+</html>

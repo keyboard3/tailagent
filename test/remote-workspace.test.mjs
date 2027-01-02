@@ -103,3 +103,35 @@ test('same-account devices enter directly and only the local host can disable th
   assert.equal((await call(undefined,browser)).status,200)
   assert.equal(operations,1)
 })
+
+test('Hermes destinations require a direct peer, strict fields and fresh authorization at open',async()=>{
+  let allowed=true,opened=0,active=false
+  const principal={key:'owner',recheck:async()=>allowed}
+  const ctx={principal,cancelled:()=>false}
+  const body={action:'hermes',id:'s'.repeat(43),epoch:'epoch',ticket:'ticket'}
+  const url='http://127.0.0.1:9120/'
+  const grants={check:async()=>({id:'phone'})}
+  const takeover={get active(){return active},status:async()=>({active})}
+  const mac={async openHermes(destination,verify){
+    assert.equal(destination,url)
+    await verify()
+    opened++
+    return {running:true}
+  }}
+  let revoke=false
+  const workspace=createRemoteWorkspace({grants,takeover,mac,hermesDestination:async(request,user)=>{
+    assert.equal(request,body)
+    assert.equal(user,principal)
+    if(revoke)allowed=false
+    return url
+  }})
+  await assert.rejects(workspace({...body,url},ctx),{statusCode:400})
+  await assert.rejects(workspace(body,{...ctx,local:true}),{statusCode:403})
+  active=true
+  await assert.rejects(workspace(body,ctx),{statusCode:409})
+  active=false
+  assert.equal((await workspace(body,ctx)).running,true)
+  revoke=true
+  await assert.rejects(workspace(body,ctx),{statusCode:403})
+  assert.equal(opened,1)
+})

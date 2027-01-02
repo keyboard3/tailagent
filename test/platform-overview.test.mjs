@@ -1,4 +1,5 @@
 import {test} from 'node:test'
+import {createHash} from 'node:crypto'
 import assert from 'node:assert/strict'
 import {mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
@@ -59,6 +60,18 @@ test('companion routes authenticated platform overview GETs without an HTTP body
   await handle(post,response)
   assert.ok(response.status>=400)
   assert.deepEqual(calls.map(args=>args.slice(0,3)),[['/platforms/hermes',undefined,'owner'],['/platforms/hermes/activity',undefined,'owner']])
+  const answer={action:'answer',epoch:'epoch',questionId:'token',answer:'yes'}
+  for(const platform of ['hermes','deepseek']){
+    const path='/api/platforms/'+platform+'/'+('x'.repeat(43))
+    const req=Object.assign(Readable.from([Buffer.from(JSON.stringify(answer))]),{
+      method:'POST',url:path,headers:{...headers,origin:'https://'+host,'content-type':'application/json'},headersDistinct
+    })
+    await handle(req,response)
+    assert.equal(response.status,platform==='hermes'?200:403)
+  }
+  assert.equal(calls.length,3)
+  assert.deepEqual(calls[2].slice(0,3),[url.slice(4)+'/'+('x'.repeat(43)),answer,'owner'])
+  await calls[2][4].authorize()
 })
 
 test('relay quarantines a slow platform until exit and then completes the drain',async t=>{
@@ -85,6 +98,184 @@ test('relay quarantines a slow platform until exit and then completes the drain'
 })
 
 for(const [label,createPlatforms] of [['relay',createRelayPlatforms],['companion',createCompanionPlatforms]]){
+  test(`${label} restores a Hermes desktop session by exact id within three extra pages`,async t=>{
+    const workspace=await mkdtemp(join(tmpdir(),'hermes-restore-'))
+    const calls=[]
+    const target=n=>createHash('sha256').update(JSON.stringify(['hermes','gateway',String(n)])).digest('base64url')
+    let failure
+    const api=createPlatforms({workspace,discover:async()=>({hermes:{desktop:{}}}),
+      makeClient:()=>({
+        start:async()=>({protocolVersion:1}),close:async()=>{},
+        async request(method,{cursor}){
+          assert.equal(method,'catalog')
+          calls.push(cursor)
+          if(failure==='error')throw new Error('catalog unavailable')
+          const n=Number(cursor??0)
+          return {rows:[{sessionId:String(n),title:'Same title'}],
+            cursor:failure==='repeat'?cursor:n<9?String(n+1):undefined}
+        }
+      })})
+    t.after(async()=>{await api.close();await rm(workspace,{recursive:true,force:true})})
+    const base='/platforms/hermes'
+    const connect=(n,options={},access={},owner='owner')=>api.request(base,
+      {action:'connect',target:target(n),...options},owner,undefined,access)
+    const {epoch,rows,more}=await connect(2,{recover:true})
+    assert.deepEqual(calls,[undefined,'1','2'])
+    assert.deepEqual(rows.map(row=>row.id),[target(0),target(1),target(2)])
+    assert.equal(more,true)
+    await connect(1)
+    await connect(4,{reuse:true},{proxy:true})
+    await assert.rejects(connect(4,{}, {},'other'),{statusCode:403})
+    assert.equal(calls.length,3)
+    const bounded=await connect(6,{reuse:true})
+    assert.deepEqual(calls.slice(3),['3','4','5'])
+    assert.equal(bounded.more,true)
+    assert.deepEqual(bounded.rows.slice(0,3),rows)
+    const manual=()=>api.request(base,{action:'more',epoch},'owner')
+    assert.equal((await manual()).rows.at(-1).id,target(6))
+    failure='error'
+    const failed=await connect(9)
+    assert.equal(failed.epoch,epoch)
+    assert.equal(failed.more,true)
+    assert.equal(failed.rows.at(-1).id,target(6))
+    failure='repeat'
+    const repeated=await connect(9)
+    assert.deepEqual(calls.slice(6),['6','7','7'])
+    assert.equal(repeated.rows.at(-1).id,target(7))
+    assert.equal(repeated.more,true)
+    failure=undefined
+    assert.equal((await manual()).rows.at(-1).id,target(7))
+    const last=await connect(9)
+    assert.deepEqual(calls.slice(-3),['7','8','9'])
+    assert.equal(last.rows.length,10)
+    assert.equal(last.more,false)
+  })
+
+  test(`${label} confines Hermes questions to direct gateway details and rechecks answers`,async t=>{
+    const workspace=await mkdtemp(join(tmpdir(),'hermes-question-'))
+    const calls=[]
+    let holdRead,notify,exit,revision=1,waiting=true,waitKind='clarify'
+    let question={id:'token',text:'private prompt',choices:['private choice'],native:'private data'}
+    let reply=async()=>({answerStatus:'resolved',raw:'private receipt'})
+    const api=createPlatforms({workspace,discover:async()=>({hermes:{desktop:{}}}),
+      makeClient({onEvent,onExit}){
+        notify=onEvent
+        exit=onExit
+        return {start:async()=>({protocolVersion:1}),close:async()=>{},
+          async request(method,params){
+            if(method==='catalog')return {rows:[{sessionId:'sid'},{sessionId:'other'},{sessionId:'channel',channel:'chat'}]}
+            if(method==='answer'){
+              calls.push(params)
+              return reply()
+            }
+            if(method==='read'&&holdRead)await holdRead()
+            if(method==='read'&&params.revision===revision)return {unchanged:true,question}
+            return {sessionId:params.sid,revision,running:true,owned:false,messages:[],waiting,waitKind,question}
+          }}
+      }})
+    t.after(async()=>{await api.close();await rm(workspace,{recursive:true,force:true})})
+    const base='/platforms/hermes'
+    const {epoch,rows:[{id},{id:other},{id:channel}]}=await api.request(base,{action:'connect'},'owner')
+    const path=base+'/'+id
+    const direct={authorize:async()=>{}}
+    const request=(data,access=direct,target=path)=>api.request(target,data,'owner',undefined,access)
+    const open={action:'open',epoch}
+    const answer={action:'answer',epoch,questionId:question.id,answer:'  yes  '}
+    const stale={answerStatus:'stale'}
+    assert.deepEqual(await request(answer),stale)
+    assert.equal((await request(open,{...direct,proxy:true})).question,undefined)
+    assert.equal((await request(open,{},path)).question,undefined)
+    assert.equal((await request(open,direct,base+'/'+channel)).question,undefined)
+    assert.deepEqual((await request(open)).question,{id:'token',text:'private prompt',choices:['private choice']})
+    assert.deepEqual(await request(undefined,direct,path+'/1'),{unchanged:true})
+    assert.equal((await request(undefined,{proxy:true})).question,undefined)
+    for(const suffix of ['', '/activity']){
+      assert.doesNotMatch(JSON.stringify(await request(undefined,direct,base+suffix)),/private|token|question/)
+    }
+    for(const access of [{...direct,proxy:true},{}]){
+      await assert.rejects(request(answer,access),{statusCode:403})
+    }
+    await assert.rejects(request(answer,direct,base+'/'+channel),{statusCode:403})
+    assert.deepEqual(await request(answer,direct,base+'/'+other),stale)
+    assert.deepEqual(await request({...answer,epoch:'old'}),stale)
+    assert.deepEqual(await request({...answer,questionId:'old'}),stale)
+    for(const value of ['', '  ', 123, 'a'.repeat(16385), 'a\0', '\ud800']){
+      await assert.rejects(request({...answer,answer:value}),{statusCode:400})
+    }
+    await assert.rejects(request({...answer,extra:true}),{statusCode:400})
+    await assert.rejects(request(answer,{authorize:async()=>{throw Object.assign(Error('denied'),{publicMessage:'denied',statusCode:403})}}),{statusCode:403})
+    assert.deepEqual(await request(answer,{authorize:async()=>{
+      notify('session/activity',{sessionId:'sid',revision:++revision,running:true,waiting:false})
+    }}),stale)
+    assert.deepEqual(calls,[])
+    for(waitKind of ['approval','mixed','unknown','clarify']){
+      waiting=waitKind!=='clarify'
+      assert.equal((await request(open)).question,undefined)
+    }
+    waiting=true
+    assert.equal((await request(open)).question.id,question.id)
+    const pending=Promise.withResolvers()
+    const started=Promise.withResolvers()
+    const reading=Promise.withResolvers(),release=Promise.withResolvers()
+    holdRead=async()=>{reading.resolve();await release.promise}
+    const poll=request(undefined,direct,path+'/'+revision)
+    await reading.promise
+    assert.deepEqual(await request(answer),{answerStatus:'busy'})
+    release.resolve()
+    await poll
+    holdRead=undefined
+    notify('session/activity',{sessionId:'sid',revision:++revision,running:true,waiting:true,waitKind:'clarify'})
+    assert.deepEqual(await request(answer),{answerStatus:'busy'})
+    assert.equal((await request(undefined,direct,path+'/'+revision)).question.id,question.id)
+    assert.deepEqual(calls,[])
+    const first=request(answer,{authorize:async()=>{started.resolve();await pending.promise}})
+    await started.promise
+    assert.deepEqual(await request(answer),{answerStatus:'unknown'})
+    pending.resolve()
+    assert.deepEqual(await first,{answerStatus:'resolved'})
+    assert.deepEqual(calls,[{sid:'sid',questionId:'token',answer:'  yes  '}])
+    // An unchanged revision must still force a full read after a receipt.
+    assert.equal((await request(undefined,direct,path+'/'+revision)).question.id,question.id)
+    assert.deepEqual(await request(answer),stale)
+    for(const status of ['already_resolved','stale','unknown','invalid','lost']){
+      question={...question,id:status}
+      revision++
+      await request(open)
+      reply=async()=>{
+        if(status==='lost')throw Error('lost receipt')
+        return {answerStatus:status,raw:'private receipt'}
+      }
+      const data={...answer,questionId:status,answer:'a'.repeat(16384)}
+      assert.deepEqual(await request(data),{answerStatus:['lost','invalid'].includes(status)?'unknown':status})
+      await request(undefined,direct,path+'/'+revision)
+      assert.deepEqual(await request(data),stale)
+    }
+    assert.equal(calls.length,6)
+    question={...question,id:'last'}
+    revision++
+    await request(open)
+    assert.deepEqual(await request({...answer,questionId:'last'},{authorize:async()=>exit()}),stale)
+    assert.equal(calls.length,6)
+  })
+
+  test(`${label} rejects Hermes answers on ACP connections`,async t=>{
+    const workspace=await mkdtemp(join(tmpdir(),'hermes-acp-answer-'))
+    const api=createPlatforms({workspace,discover:async()=>({hermes:{}}),
+      makeClient:()=>({
+        start:async()=>({protocolVersion:1,agentCapabilities:{sessionCapabilities:{list:{}}}}),
+        close:async()=>{},
+        async request(method){
+          assert.equal(method,'session/list')
+          return {sessions:[{sessionId:'sid',cwd:workspace}]}
+        }
+      })})
+    t.after(async()=>{await api.close();await rm(workspace,{recursive:true,force:true})})
+    const base='/platforms/hermes'
+    const {epoch,rows:[{id}]}=await api.request(base,{action:'connect'},'owner')
+    await assert.rejects(api.request(base+'/'+id,{action:'answer',epoch,questionId:'token',answer:'yes'},
+      'owner',undefined,{authorize:async()=>{}}),{statusCode:403})
+  })
+
   test(`${label} reports cached DeepSeek list and live ACP progress within the connected scope`,async t=>{
     const workspace=await mkdtemp(join(tmpdir(),'platform-overview-'))
     t.after(()=>rm(workspace,{recursive:true,force:true}))
@@ -171,6 +362,48 @@ for(const [label,createPlatforms] of [['relay',createRelayPlatforms],['companion
     await platforms.close()
   })
 
+  test(`${label} Hermes gateway detail and overview agree across resolution and reconnect`,async t=>{
+    const workspace=await mkdtemp(join(tmpdir(),'hermes-wait-'))
+    let revision=0,waiting=true,kind,notify
+    const api=createPlatforms({workspace,discover:async()=>({hermes:{desktop:{}}}),
+      makeClient({onEvent}){
+        notify=onEvent
+        return {
+          start:async()=>({protocolVersion:1}),close:async()=>{},
+          async request(method){
+            if(method==='catalog')return {rows:[{sessionId:'private-sid',title:'Demo',running:true}]}
+            assert.ok(['open','read'].includes(method))
+            return {sessionId:'private-sid',running:true,owned:false,messages:[],
+              revision:++revision,waiting,waitKind:kind}
+          }
+        }
+      }})
+    t.after(async()=>{await api.close();await rm(workspace,{recursive:true,force:true})})
+    const base='/platforms/hermes'
+    const request=(data)=>api.request(base,data,'owner')
+    const {epoch,rows:[{id}]}=await request({action:'connect'})
+    const path=base+'/'+id
+    const view=await api.request(path,{action:'open',epoch},'owner')
+    assert.equal(view.waitKind,'unknown')
+    for(const [name,label] of [['clarify','回答问题'],['approval','处理审批'],['mixed','回答问题并处理审批'],['private-type','核对待处理事项']]){
+      kind=name
+      const detail=await api.request(path,undefined,'owner')
+      assert.equal(detail.notice,'请在 Hermes 中'+label+'。')
+      assert.equal((await request()).rows[0].waitKind,detail.waitKind)
+      assert.equal(detail.runId,undefined)
+      assert.doesNotMatch(JSON.stringify(detail),/private-/)
+    }
+    waiting=false
+    const settled=await api.request(path,undefined,'owner')
+    assert.equal(settled.waitKind,undefined)
+    assert.equal(settled.notice,'')
+    const stale=notify
+    await request({action:'disconnect',epoch})
+    await request({action:'connect'})
+    stale('session/activity',{sessionId:'private-sid',revision:99,running:true,waiting:true,waitKind:'clarify'})
+    assert.equal((await request()).rows[0].attention,undefined)
+  })
+
   test(`${label} reports only public cached Hermes Desktop activity`,async t=>{
     const workspace=await mkdtemp(join(tmpdir(),'platform-overview-'))
     t.after(()=>rm(workspace,{recursive:true,force:true}))
@@ -211,15 +444,18 @@ for(const [label,createPlatforms] of [['relay',createRelayPlatforms],['companion
     assert.equal(activity.phase,phase)
     assert.equal(activity.tools,2)
     assert.doesNotMatch(JSON.stringify(activity),/private|native-hermes-id|messages/)
-    if(label==='relay'){
-      emit('session/activity',{sessionId:'native-hermes-id',revision:3,running:true,waiting:true,question:'private'})
+    for(const waitKind of ['clarify','approval','mixed','private',undefined]){
+      emit('session/activity',{sessionId:'native-hermes-id',revision:3,running:true,waiting:true,waitKind,question:'private'})
       const pending=(await request()).rows[0]
       assert.equal(pending.attention,'waitingHermes')
+      assert.equal(pending.waitKind,!waitKind||waitKind==='private'?'unknown':waitKind)
       assert.doesNotMatch(JSON.stringify(pending),/private|question/)
-      emit('session/activity',{sessionId:'native-hermes-id',revision:4,running:true,waiting:false})
-      emit('session/activity',{sessionId:'native-hermes-id',revision:3,running:true,waiting:true})
-      assert.equal((await request()).rows[0].attention,undefined)
     }
+    await assert.rejects(platforms.request(sessionPath,{action:'send',epoch,text:'stale',revision:1},'owner'),/待办/)
+    emit('session/activity',{sessionId:'native-hermes-id',revision:4,running:true,waiting:false})
+    emit('session/activity',{sessionId:'native-hermes-id',revision:3,running:true,waiting:true})
+    assert.equal((await request()).rows[0].attention,undefined)
+    assert.equal((await request()).rows[0].waitKind,undefined)
     emit('session/activity',{sessionId:'native-hermes-id',revision:5,running:false,phase:'',tools:2})
     assert.equal((await request()).rows[0].running,false)
     assert.deepEqual(calls,[['catalog',undefined],['open',undefined]])
@@ -232,3 +468,31 @@ for(const [label,createPlatforms] of [['relay',createRelayPlatforms],['companion
     await platforms.close()
   })
 }
+
+test('Hermes handoff resolves only a current native target owned by this connection',async t=>{
+  const workspace=await mkdtemp(join(tmpdir(),'hermes-webapp-'))
+  const canonical='20270101_090102_abc123'
+  let stamp='a'.repeat(64),revision=0
+  const api=createRelayPlatforms({workspace,discover:async()=>({hermes:{desktop:{}}}),
+    makeClient:()=>({start:async()=>({protocolVersion:1}),close:async()=>{},
+      async request(method,params){
+        if(method==='catalog')return {rows:[{sessionId:'alias',title:'Example'}]}
+        const webapp={port:9120,canonical,stamp}
+        if(method==='webapp'){assert.equal(params.sid,'alias');return webapp}
+        return {sessionId:'alias',canonicalSessionId:canonical,revision:++revision,messages:[],
+          waiting:true,running:true,waitKind:'approval',webapp}
+      }})})
+  t.after(async()=>{await api.close();await rm(workspace,{recursive:true,force:true})})
+  const base='/platforms/hermes'
+  const {epoch,rows:[{id}]}=await api.request(base,{action:'connect'},'owner')
+  const detail=await api.request(base+'/'+id,{action:'open',epoch},'owner')
+  assert.equal(detail.hermesTarget,'session')
+  assert.doesNotMatch(JSON.stringify(detail),/abc123|9120|alias|aaaaaaa/)
+  const body={epoch,id,ticket:detail.hermesTicket}
+  assert.equal(await api.hermesDestination(body,'owner'),'http://127.0.0.1:9120/#/'+canonical+'?profile=default')
+  await assert.rejects(api.hermesDestination(body,'other'))
+  await assert.rejects(api.hermesDestination({...body,epoch:'old'},'owner'))
+  await assert.rejects(api.hermesDestination({...body,ticket:'old'},'owner'))
+  stamp='b'.repeat(64)
+  await assert.rejects(api.hermesDestination(body,'owner'))
+})

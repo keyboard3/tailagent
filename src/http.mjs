@@ -43,7 +43,7 @@ export function mobileServer(gateway, {
   // These objects belong to the listener, never to an individual release.
   const firstConnection=!diagnostics && createFirstConnection({...connectionOptions,gateway,owner,tailnetHost});
   if (!windows && !diagnostics && owner && process.platform === 'darwin' && tailnetHost) {
-    remoteWorkspace ??= createRemoteWorkspace({directory:localPath('remote-workspace')});
+    remoteWorkspace ??= createRemoteWorkspace({directory:localPath('remote-workspace'),hermesDestination:owner.hermesDestination});
   }
   const shared={gateway,owner,workspace,startup,maintenance,records,tailnetHost,push,ios,diagnostics,windows,firstConnection,remoteWorkspace,
     backendId,windowsEvents,identify,devices,subscribe,subscribeList,uploads:{count:0}};

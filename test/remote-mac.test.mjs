@@ -45,6 +45,45 @@ function fixture(options = {}) {
   return { ...api, events, authorize: async () => { events.push('authorized') } }
 }
 
+const hermes = 'http://127.0.0.1:8642/'
+
+test('Hermes opens a new Chrome window with the URL passed only via argv', async () => {
+  for (const address of [hermes, hermes + '#/session_12-ab?profile=default']) {
+    const api = fixture({ onScript: source => {
+      assert.match(source, /tell application "Google Chrome"/)
+      assert.match(source, /make new window/)
+      assert.match(source, /set URL of active tab of w to item 7 of argv/)
+      assert.equal(source.includes(address), false)
+    } })
+    assert.deepEqual(await api.openHermes(address, api.authorize), await api.status())
+    assert.deepEqual(api.events, ['authorized', ['open', '0', ...phone.bounds.map(String), address]])
+  }
+})
+
+test('only openHermes accepts strictly scoped local URLs', async () => {
+  await assert.rejects(fixture({sessions:'active'}).openHermes(hermes, allow), { status: 409 })
+  await assert.rejects(fixture({url:'invalid'}).openHermes(hermes, allow), { status: 503 })
+  const api = fixture()
+  for (const address of [null, hermes.replace('http:', 'https:'), hermes.replace('127.0.0.1', 'localhost'),
+    hermes.replace('8642', '1023'), hermes.replace('8642', '65536'), hermes + '?query',
+    hermes + '#/../x?profile=default', hermes + '#/x?profile=other', hermes + '\n']) {
+    await assert.rejects(api.openHermes(address, api.authorize), { status: 400 })
+  }
+  await assert.rejects(api.run({ action: 'open', app: 'chrome', url: hermes }, api.authorize), { status: 400 })
+  assert.deepEqual(api.events, [])
+})
+
+test('Hermes shares the window lock, authorization and display checks', async () => {
+  const api = fixture()
+  await assert.rejects(api.openHermes(hermes, async () => {
+    await assert.rejects(api.run(open, allow), { status: 409 })
+    throw new Error('denied')
+  }), /denied/)
+  assert.deepEqual(api.events, [])
+  await assert.rejects(fixture({ hasScreen: false }).openHermes(hermes, allow), { status: 409 })
+  await assert.rejects(fixture({ actual: main.bounds }).openHermes(hermes, allow), { status: 409 })
+})
+
 test('prepare reuses existing geometry and accepts only a TailRemote HTTPS tailnet URL', async () => {
   const api = fixture()
   assert.deepEqual(await api.run(prepare, api.authorize), {

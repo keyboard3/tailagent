@@ -8,10 +8,12 @@ export type External = Exclude<Platform, 'codex'>
 export type Hub = {
   current: Ref<Platform>
   installed: Ref<External[]>
+  selectable?: Ref<External[]>
   ready: Ref<boolean>
   error: Ref<string>
   choose: (name: Platform, alias?: string) => void
   companion?: () => void
+  manage?: () => void
   rescan: () => void
 }
 export const platformKey: InjectionKey<Hub> = Symbol('platforms')

@@ -238,6 +238,9 @@ export function createDevices({owner,host,directory=tailnetDirectory(host),send=
     const channel=ctx.principal.key
     const incoming=['/devices/authorize','/devices/confirm','/devices/invoke','/devices/revoke'].includes(path)
     ensure(incoming===!!ctx.linkRequest)
+    // Reject direct-only Hermes operations before forwarding any request body to another host.
+    const operation=path==='/devices/invoke'?data?.body?.action:data?.action
+    ensure(!['providerSave','handoffPrepare','handoffSend','handoffLocate','providerList','accountUsage','subagents','notifications'].includes(operation),'请在执行机上直连 Hermes。',403)
     if(workspace)return sharedRoute(path,data,ctx)
     const via=/^\/via\/([\w-]{43})(\/[\w/-]+)$/.exec(path)
     const id=via?.[1]||data?.id

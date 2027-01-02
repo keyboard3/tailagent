@@ -12,13 +12,13 @@ import CombinedThreads from './CombinedThreads.vue'
 import ProjectRemove from './ProjectRemove.vue'
 import { deviceLabels, groupProjects, type SidebarProject } from './sidebarProjects'
 import { useProjectPreview } from './projectPreview'
-import { composerKeys, useSlowSend } from './composer'
+import { dismissKeyboard, composerKeys, useSlowSend } from './composer'
 import DeviceList from "./DeviceList.vue"
 import { deviceKey } from "./devices"
 import { computed, provide, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
-  Check, ChevronRight, Folder, Plus, ArrowUp, SquarePen, Pin, FileText, LoaderCircle, Menu,
-  Ellipsis, MessageSquare, Monitor, RefreshCw, Settings2, Square, X,
+  Check, ChevronRight, Folder, Plus, ArrowUp, SquarePen, Pin, FileText, LoaderCircle, Menu, PanelLeft,
+  Ellipsis, Forward, MessageSquare, Monitor, RefreshCw, Settings2, Square, X,
 } from 'lucide-vue-next'
 import { suggestionFor } from './suggestion'
 import PhoneQuestions from './PhoneQuestions.vue'
@@ -31,6 +31,7 @@ import PhoneNew from './PhoneNew.vue'
 import OwnerAttachments from './OwnerAttachments.vue'
 import { useOwnerAttachments } from './useOwnerAttachments'
 import PhoneAccount from './PhoneAccount.vue'
+import HermesSessionSearch, { matchingSessions } from './HermesSessionSearch.vue'
 import ContextUsage from './ContextUsage.vue'
 import PhonePicker from './PhonePicker.vue'
 import QuickSwitch from './QuickSwitch.vue'
@@ -56,6 +57,9 @@ import FilePreview from './FilePreview.vue'
 import { useFilePreview } from './useFilePreview'
 import FloatingLinkPreview from './FloatingLinkPreview.vue'
 import AnswerActions from './AnswerActions.vue'
+import HermesHandoff from './HermesHandoff.vue'
+import HandoffRecords from './HandoffRecords.vue'
+import { hermesHandoffKey, useHandoffHistory, type HandoffRecord, type HandoffSource } from './hermesHandoff'
 import CopyAnswer from './CopyAnswer.vue'
 import { projectLabel, questionReplies, questionReply, type QuestionChoice, titleOf, type Thread, type ThreadSettings, type Turn, type UnreadReply } from './thread'
 import { observeReply } from './observeReply'
@@ -183,6 +187,12 @@ const feed=inject(activityKey)
 const incoming=incomingRequest()
 let notice = takeNotice(props.scope)
 const requestedThread = notice?.id || activate('codex', props.scope)
+const hermesBridge = inject(hermesHandoffKey, undefined)
+let origin = !notice && requestedThread
+  ? hermesBridge?.takeOrigin(props.scope, props.generation, requestedThread) : undefined
+const highlightedOrigin = shallowRef<HandoffSource>()
+const earlierOrigin = shallowRef<HandoffSource>()
+let originTimer: number | undefined
 let pendingVisit = takeVisitTarget('codex', props.scope, requestedThread) ? requestedThread : ''
 const quickTarget = requestedThread || resumed?.id
 const jump=shallowRef(incoming && incoming.id===quickTarget && incoming.scope===props.scope ? incoming : undefined)
@@ -190,7 +200,13 @@ const creating = ref(!quickTarget && (!!props.initialNew || (!props.initialId &&
 const newPage=ref<InstanceType<typeof PhoneNew>>()
 const selectedId = ref(creating.value ? '' : quickTarget || props.initialId || restore('selected'))
 const previousId = ref(restore('previous'))
-const drawerOpen = ref(!notice && !jump.value && (resumed?.drawer??(!selectedId.value && !creating.value)))
+const drawerOpen = ref(!notice && !origin && !jump.value && (resumed?.drawer??(!selectedId.value && !creating.value)))
+watch(() => [selectedId.value, props.scope, props.generation], () => {
+  origin = undefined
+  earlierOrigin.value = undefined
+  highlightedOrigin.value = undefined
+  window.clearTimeout(originTimer)
+}, { flush: 'sync' })
 const detail = ref<Detail>()
 // Only transcript content survives navigation within this account and generation.
 // Control, receipts and actions always require a fresh detail response.
@@ -211,7 +227,7 @@ const combinedList = computed(() => shared && devices?.autoShared.value && (devi
 const canRemoveProjects = computed(() => shared && props.base === '/api/shared/workspace' && !devices?.current.value?.id)
 const labels = computed(() => deviceLabels(feed?.rows.value ?? []))
 const executionHost = computed(() => labels.value.get(devices?.current.value?.id ?? '') || props.hostAlias || props.host)
-const reviewTarget = ref(!shared && quickTarget && !jump.value && feed?.rows.value.some(row =>
+const reviewTarget = ref(!origin && !shared && quickTarget && !jump.value && feed?.rows.value.some(row =>
   row.platform === 'codex' && row.scope === props.scope && row.id === quickTarget && row.reviewPending) ? quickTarget : '')
 watch(selectedId, () => { needsReview.value = false; reviewTarget.value = '' }, {flush:'sync'})
 watch(() => [selectedId.value, detail.value?.review?.turnId] as const, ([id, turn], previous) => {
@@ -226,6 +242,12 @@ function saveReviewDraft(text: string) {
 const direct = shared || !props.base || props.base === '/api/owner'
 const attachmentsFor = useOwnerAttachments()
 const attachments = computed(() => attachmentsFor(selectedId.value))
+function handoffLeaveError() {
+  if (attachmentsFor.hasFiles()) return 'Codex 有未发送的附件，请先发送或移除附件，再打开 Hermes。'
+  if (restore('draft', selectedId.value) !== draft.value) return 'Codex 草稿尚未保存，请先保留草稿再打开 Hermes。'
+  if (action.value || desktopSends.value.size || pending.value || uncertain.value) return '请先核对 Codex 当前操作的结果。'
+  return ''
+}
 const hasContent = computed(() => !!draft.value.trim() || attachments.value.state.items.length > 0)
 const pending = ref(resumePending(selectedId.value))
 // Acknowledgements can arrive after navigation or a live echo.
@@ -261,7 +283,7 @@ const actionError = ref('')
 const checking = ref(false)
 const syncing = ref<string>()
 const newNotice = ref('')
-const followLatest = ref(true)
+const followLatest = ref(!origin)
 const diffWidth = ref(0)
 const viewportStyle = ref<Record<string, string>>()
 const timeline = ref<HTMLElement>()
@@ -291,6 +313,20 @@ const menuButton = ref<HTMLButtonElement>()
 const navigationTitle = ref<HTMLElement>()
 const narrow = window.matchMedia('(max-width: 700px)')
 const isNarrow = ref(narrow.matches)
+const sidebarHidden = ref(false)
+const accountPanel = ref<InstanceType<typeof PhoneAccount>>()
+const settingsVisible = computed(() => isNarrow.value ? drawerOpen.value : !sidebarHidden.value)
+function openSettings(event: Event) {
+  if ((event as CustomEvent).detail === 'codex') void openProviders()
+}
+async function openProviders() {
+  if (!settingsVisible.value) {
+    if (isNarrow.value) toggleDrawer()
+    else sidebarHidden.value = false
+  }
+  await nextTick()
+  accountPanel.value?.openSettings()
+}
 
 let destroyed = false
 let detailRead = 0
@@ -340,6 +376,9 @@ const expanded = ref(new Set(restore('expanded-projects').split(',').filter(Bool
 const projectPreview = useProjectPreview()
 const showAll = ref(false)
 const showPins = ref(false)
+const search = ref('')
+const searching = computed(() => !!search.value.trim() && !combinedList.value)
+watch(combinedList, () => { search.value = '' })
 const projectRows = computed(() => {
   const groups = showAll.value ? projects.value : projects.value.slice(0, 5)
   return groups.map(group => ({
@@ -380,6 +419,7 @@ function isThreadRunning(thread: Thread) {
   return !!thread.running
 }
 const groups = computed(() => {
+  if (searching.value) return [{ name: '搜索结果', rows: matchingSessions(threads.value, search.value) }]
   const running: Thread[] = [], unread: Thread[] = [], pinned: Thread[] = [], recent: Thread[] = []
   for (const thread of threads.value) {
     const current = thread.id === selectedId.value ? currentActivity.value : undefined
@@ -439,6 +479,41 @@ const ready = computed(() => !rechecking.value && !!detail.value && (shared || !
 const canSubmit = computed(() => !readOnlyPin.value && (!limitedPin.value || !activeId.value) && ready.value && !blocked.value && !uncertain.value && !pending.value)
 const writeAllowed = computed(() => canSubmit.value && !desktop.value)
 const settingsAllowed = computed(() => !limitedPin.value && writeAllowed.value && !activeId.value && !liveRequests.value.length)
+const handoffLabel = computed(() => hermesBridge?.base.current.value ? '交给默认基座 Hermes' : '交给 Hermes')
+const handoffPanel = ref<InstanceType<typeof HermesHandoff>>()
+const localThread = computed(() => !!hermesBridge && direct && !remoteShared && !devices?.current.value?.id &&
+  !!selectedId.value && !!detail.value && !creating.value && !foreignPin.value && !selected.value?.sharedPin && !detail.value.sharedPin)
+const { records: handoffs, capture: captureHandoff } = useHandoffHistory(
+  computed(() => props.scope), computed(() => localThread.value ? selectedId.value : '')
+)
+const hermesAllowed = computed(() => localThread.value && !!hermesBridge?.available.value && writeAllowed.value &&
+  !liveRequests.value.length && !detail.value?.pendingControl)
+function handoffText(item: Turn['items'][number]) {
+  return (item.kind === 'user' || item.kind === 'answer') && item.id !== activeMessage.value?.id &&
+    !item.automation && !item.questions?.length && !item.replies?.length && !!item.text.trim()
+}
+function previewHandoff(event: MouseEvent, turn: Turn, item: Turn['items'][number]) {
+  if (!hermesAllowed.value || !handoffText(item)) return
+  const thread = selectedId.value
+  const generation = props.generation
+  const original = item.text
+  const body = (event.currentTarget as HTMLElement).closest('.phone-message')?.querySelector(':scope > .markdown')
+  const selection = window.getSelection()
+  let text = original
+  let label = item.kind === 'user' ? '你的消息' : 'Codex 回复'
+  if (selection && !selection.isCollapsed) {
+    label = '选中文字'
+    text = selection.rangeCount === 1 && body?.contains(selection.getRangeAt(0).commonAncestorContainer) ? selection.toString() : ''
+  }
+  if (item.kind !== 'user' && item.kind !== 'answer') return
+  handoffPanel.value?.preview(text, label, {
+    turn: turn.id, item: item.id, kind: item.kind, mode: selection && !selection.isCollapsed ? 'selection' : 'whole'
+  }, () => {
+    const source = detail.value?.turns.find(row => row.id === turn.id)?.items.find(row => row.id === item.id)
+    return thread === selectedId.value && generation === props.generation && hermesAllowed.value &&
+      !!source && handoffText(source) && source.kind === item.kind && source.text === original
+  })
+}
 const showMacVerificationTemplate = computed(() => !shared && direct && props.host === 'Windows' &&
   detail.value?.macVerificationSupported === true && settingsAllowed.value)
 const hasMacVerificationTemplate = computed(() => draft.value.includes(macVerificationHeading))
@@ -470,9 +545,17 @@ const currentModel = computed(() => models.value.find(model => model.id === pick
 const modelAllowed = computed(() => shared
   ? writeAllowed.value && !liveRequests.value.length && (!!activeId.value || !!detail.value?.settings?.version)
   : settingsAllowed.value)
+const canSwitchModel = computed(() => !creating.value && !!selectedId.value && !limitedPin.value &&
+  !readOnlyPin.value && modelAllowed.value && models.value.some(model => model.efforts.length > 0))
+async function openModelPicker() {
+  if (!canSwitchModel.value) return
+  if (isNarrow.value && drawerOpen.value) closeDrawer()
+  await nextTick()
+  composerRegion.value?.querySelector<HTMLButtonElement>('.model-trigger:enabled')?.click()
+}
 const composerHint = computed(() => desktop.value
   ? (desktop.value.canSend && !activeId.value ? '给桌面 Codex 发文字消息…' : '暂时无法发送，可先写草稿…')
-  : shared && blocked.value ? '暂时无法发送，可先写草稿…' : activeId.value ? '追加给当前轮次…' : '给 Codex 发消息…')
+  : shared && blocked.value ? '暂时无法发送，可先写草稿…' : activeId.value ? '追加给当前轮次…' : '继续对话或输入新任务')
 const sendLabel = computed(() => limitedPin.value ? '发送消息' : desktop.value ? '发送文字到桌面' : activeId.value ? '追加给当前轮次' : '发送消息')
 const syncLabel = computed(() => {
   if (shared && props.busy) return '正在重新连接'
@@ -540,6 +623,28 @@ const transcriptRows = computed(() => renderedTurns.value.map(turn => {
   const footerAnswer = compactTools && last?.kind === 'answer' && last.text ? last : undefined
   return { turn, visibleItems, result, hasProcess, collapsed, compactTools, footerAnswer, finished: !shared && turn.id === finishedTurnId.value }
 }))
+
+// Group only against messages present in this rendering. Older clients,
+// paged-out turns and collapsed items share a separate history entry.
+const handoffGroups = computed(() => {
+  const byMessage = new Map<Turn['items'][number], HandoffRecord[]>()
+  const other: HandoffRecord[] = []
+  if (handoffs.value.length) {
+    const visible = new Map(transcriptRows.value.map(({ turn, visibleItems }) => [turn.id, visibleItems]))
+    for (const row of handoffs.value) {
+      const source = row.source
+      const item = source && visible.get(source.turn)?.find(i =>
+        i.id === source.item && i.kind === source.kind && !!i.text)
+      if (!item) other.push(row)
+      else {
+        const group = byMessage.get(item)
+        if (group) group.push(row)
+        else byMessage.set(item, [row])
+      }
+    }
+  }
+  return { byMessage, other }
+})
 watch([message, activity], () => { if (followLatest.value) void scrollLatest() })
 function checkOutput() {
   const sample = firstOutput
@@ -921,7 +1026,7 @@ function readDetail(refresh = false, passive = false) {
     return detailInFlight.result
   }
   const read = ++detailRead
-  const preview = desktopSupported.value && !notice && !jump.value && !answerHolds.value.length && (!detail.value || passive)
+  const preview = desktopSupported.value && !notice && !origin && !jump.value && !answerHolds.value.length && (!detail.value || passive)
   const result = readThread(id, read, preview)
   detailInFlight = { id, read, result }
   void result.finally(() => {
@@ -1010,8 +1115,18 @@ async function readThread(id: string, read: number, preview = false): Promise<bo
       if (current() && !found) target.fallback()
       return true
     }
+    if (origin && !jump.value) {
+      const source = origin
+      const current = () => !destroyed && read === detailRead && selectedId.value === id &&
+        origin === source && !jump.value && !notice
+      await locateOrigin(source, current, 3)
+      if (current()) origin = undefined
+      return true
+    }
     const target=jump.value
     if(target){
+      origin = undefined
+      earlierOrigin.value = undefined
       jump.value=undefined
       if(target.id!==id||target.scope!==props.scope||target.generation!==props.generation||
           !result.activeId||result.desktop||!result.requests.some(r=>r.id===target.requestId)){
@@ -1059,6 +1174,10 @@ async function readThread(id: string, read: number, preview = false): Promise<bo
       }
       if (shared) firstMessage.value = ''
       if (notice?.id === id) { notice.fallback(); notice = undefined }
+      if (origin) {
+        origin = undefined
+        actionError.value = '未找到原消息，请重新同步会话。'
+      }
       syncError.value = readableError(error, '无法同步会话。')
     }
     return false
@@ -1291,7 +1410,7 @@ function select(id: string, target?:RequestTarget, opened = false) {
 }
 async function scrollLatest() {
   await nextTick()
-  if (timeline.value) timeline.value.scrollTop = timeline.value.scrollHeight
+  if (timeline.value && !origin) timeline.value.scrollTop = timeline.value.scrollHeight
 }
 function updateFollow() {
   const element = timeline.value
@@ -1336,23 +1455,79 @@ async function locateNotice(target: Notice, result: Detail, current: () => boole
     }
     return false
   }
-  for (let page = 0; page <= 3; page++) {
+  const turn = await locateTurn(target.turnId, current)
+  if (!turn || !current()) return false
+  const node = target.kind === 'reply'
+    ? Array.from(turn.querySelectorAll<HTMLElement>('[data-message]')).find(el => el.dataset.message === target.itemId)
+    : turn.querySelector<HTMLElement>('.phone-turn-status') ?? turn
+  if (!node) return false
+  node.scrollIntoView({ block: 'center' })
+  return true
+}
+async function locateTurn(turnId: string, current: () => boolean, originLimit?: number) {
+  const cursors = new Set<string>()
+  for (let page = 0; page <= (originLimit ?? 3); page++) {
     await nextTick()
-    if (!current()) return false
+    if (!current()) return
     const turn = Array.from(timeline.value?.querySelectorAll<HTMLElement>('[data-turn-id]') ?? [])
-      .find(node => node.dataset.turnId === target.turnId)
-    if (turn) {
-      const node = target.kind === 'reply'
-        ? Array.from(turn.querySelectorAll<HTMLElement>('[data-message]')).find(el => el.dataset.message === target.itemId)
-        : turn.querySelector<HTMLElement>('.phone-turn-status') ?? turn
-      if (!node) return false
-      node.scrollIntoView({ block: 'center' })
-      return true
+      .find(node => node.dataset.turnId === turnId)
+    if (turn) return turn
+    const cursor = detail.value?.nextCursor
+    if (!cursor || page === (originLimit ?? 3)) break
+    if (originLimit !== undefined && cursors.has(cursor)) {
+      olderError.value = '早期记录分页重复，请重试。'
+      break
     }
-    if (!detail.value?.nextCursor || page === 3) break
+    cursors.add(cursor)
     await loadOlder()
+    if (originLimit !== undefined && olderError.value) break
   }
-  return false
+}
+function isOriginMessage(turn: Turn, item: Turn['items'][number]) {
+  const source = highlightedOrigin.value
+  return source?.turn === turn.id && source.item === item.id && source.kind === item.kind && !!item.text.trim()
+}
+async function continueOrigin() {
+  const source = earlierOrigin.value
+  if (!source || loadingOlder.value) return
+  const read = detailRead
+  const current = () => !destroyed && read === detailRead && earlierOrigin.value === source && !jump.value && !notice
+  await locateOrigin(source, current, 1)
+}
+async function locateOrigin(source: HandoffSource, current: () => boolean, limit: number) {
+  followLatest.value = false
+  const turn = await locateTurn(source.turn, current, limit)
+  if (!current()) return
+  if (!turn && detail.value?.nextCursor && localThread.value) {
+    earlierOrigin.value = source
+    return
+  }
+  const missing = '未找到原消息，请核对这段会话的记录。'
+  if (!turn || !localThread.value) {
+    earlierOrigin.value = undefined
+    actionError.value = missing
+    return
+  }
+  const original = detail.value?.turns.find(row => row.id === source.turn)?.items.find(item =>
+    item.id === source.item && item.kind === source.kind && item.text.trim())
+  if (!original) {
+    earlierOrigin.value = undefined
+    actionError.value = missing
+    return
+  }
+  highlightedOrigin.value = source
+  await nextTick()
+  const article = turn.querySelector<HTMLElement>('article[data-message][data-handoff-origin]')
+  const valid = current()
+  if (valid) earlierOrigin.value = undefined
+  if (!valid || !article || !article.isConnected) {
+    highlightedOrigin.value = undefined
+    if (valid) actionError.value = missing
+    return
+  }
+  article.focus({ preventScroll: true })
+  article.scrollIntoView({ block: 'center', behavior: 'instant' })
+  originTimer = window.setTimeout(() => { highlightedOrigin.value = undefined }, 3500)
 }
 async function focusRequest(id:string) {
   const thread=selectedId.value
@@ -1952,6 +2127,7 @@ function onKey(event: KeyboardEvent) {
 watch(() => props.initialId, id => { if (id) select(id) })
 
 onMounted(() => {
+  window.addEventListener('tailagent:open-settings', openSettings)
   if(props.startProject!==undefined)composeNew(props.startProject)
   if (creating.value) store('writing', 'new')
   if (selectedId.value) { store('selected', selectedId.value); store('writing', '') }
@@ -1985,6 +2161,8 @@ onMounted(() => {
   }, 1000)
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('tailagent:open-settings', openSettings)
+  window.clearTimeout(originTimer)
   clearTimeout(pinTimer)
   window.clearTimeout(alertTimer)
   if (shared && !remoteShared) navigator.serviceWorker?.removeEventListener('message', pushArrived)
@@ -2005,7 +2183,8 @@ onBeforeUnmount(() => {
 <template>
   <FilePreview v-if="previewKey" :key="previewKey" ref="filePreview" :request="requestPreview" />
   <div class="phone-workspace" :style="[viewportStyle, { '--diff-width': diffWidth + 'px' }]"
-    :class="{ 'phone-mobile-thread': mobileThread, 'phone-reading': immersive, 'phone-submitting': desktopSending || pending?.accepted }"
+    :class="{ 'phone-mobile-thread': mobileThread, 'phone-reading': immersive, 'phone-submitting': desktopSending || pending?.accepted,
+      'sidebar-hidden': sidebarHidden && !isNarrow }"
     @pointerdown.capture="chrome.onPointerDown" @focusin="chrome.onFocus" @focusout="chrome.onBlur"
     @compositionstart="chrome.onCompositionStart" @compositionend="chrome.onCompositionEnd" @keydown="onKey">
     <ConversationLinkDialog v-if="shared" ref="linkPanel" />
@@ -2017,6 +2196,9 @@ onBeforeUnmount(() => {
           <button type="button" :disabled="!!action || checking" @click="openReply(replyAlert)">新回复 · {{ titleOf(replyAlert) }}</button>
           <button type="button" aria-label="关闭新回复提醒" @click="alertKey = ''"><X :size="16" /></button>
         </div>
+        <button v-if="!isNarrow && sidebarHidden" class="phone-icon" type="button" aria-label="展开侧栏" @click="sidebarHidden = false">
+          <PanelLeft :size="17" />
+        </button>
         <button ref="menuButton" class="phone-icon phone-menu" type="button" aria-label="最近会话"
           aria-controls="phone-navigation" :aria-expanded="drawerOpen" @click="toggleDrawer">
           <X v-if="drawerOpen" :size="21" /><Menu v-else :size="21" />
@@ -2050,24 +2232,28 @@ onBeforeUnmount(() => {
     </div>
 
     <button v-if="drawerOpen" type="button" class="phone-scrim" aria-label="关闭会话列表" @click="closeDrawer"></button>
-    <aside id="phone-navigation" class="phone-navigation" :class="{ 'is-open': drawerOpen }" aria-label="最近会话">
+    <aside v-show="isNarrow || !sidebarHidden" id="phone-navigation" class="phone-navigation" :class="{ 'is-open': drawerOpen }" aria-label="最近会话">
       <div class="phone-navigation-top">
-        <div class="phone-navigation-title workspace-nav-title">
-          <h2 ref="navigationTitle" tabindex="-1">会话</h2>
+        <div ref="navigationTitle" tabindex="-1" class="phone-navigation-title workspace-nav-title">
+          <h2 v-if="shared && devices?.autoShared.value">会话</h2>
+          <PlatformMenu v-else :disabled="busy || !!action" />
           <button class="phone-icon" type="button" aria-label="刷新会话" title="刷新会话"
             :disabled="checking || !!action" @click="refreshSidebar()"><RefreshCw :size="17" /></button>
           <button v-if="shared && devices?.autoShared.value" class="phone-icon" type="button" aria-label="设备管理"
             title="设备管理" @click="devices.open()"><Settings2 :size="18" /></button>
+          <button v-if="!isNarrow" class="phone-icon" type="button" aria-label="收起侧栏" @click="sidebarHidden = true">
+            <PanelLeft :size="17" />
+          </button>
         </div>
         <div v-if="shared && devices?.autoShared.value" class="phone-switches">
           <DeviceList :disabled="busy || !!action" />
           <PlatformMenu compact :disabled="busy || !!action" />
         </div>
-        <PlatformMenu v-else :disabled="busy || !!action" />
         <button v-if="!combinedList" type="button" class="phone-new-action" :disabled="busy || !!action" @click="composeNew()">
           <SquarePen :size="17" />{{ busy ? '正在连接…' : action ? '正在提交…' : '新建会话' }}
         </button>
-        <CurrentThread v-if="selectedId" :title="selected ? titleOf(selected) : '未命名会话'"
+        <HermesSessionSearch v-if="!combinedList" v-model="search" />
+        <CurrentThread v-if="selectedId && !searching" :title="selected ? titleOf(selected) : '未命名会话'"
           :disabled="busy || !!action || checking" @open="selectOpened(selectedId)">
           <PinButton v-if="selected" :thread="selected" :busy="busy || !!pinning || !!action || checking"
             :aria-label="(selected.pinned ? '取消置顶当前会话：' : '置顶当前会话：') + titleOf(selected)"
@@ -2093,12 +2279,13 @@ onBeforeUnmount(() => {
             </button>
           </h3>
           <h3 v-else>{{ group.name }}</h3>
+          <p v-if="searching && !group.rows.length" class="phone-list-note" role="status">已加载的会话中没有匹配结果。</p>
           <template v-if="group.name === '项目'">
             <div v-for="p in projectRows" :key="p.key" class="phone-folder">
               <div class="phone-folder-bar">
                 <button class="phone-folder-toggle" type="button" :aria-expanded="expanded.has(p.key)" @click="toggleProject(p.key)">
-                  <ChevronRight :size="14" aria-hidden="true" /><Folder :size="16" aria-hidden="true" />
-                  <strong>{{ p.name }}</strong><small v-if="p.rows.length || !listCursor">{{ p.rows.length }}</small>
+                  <Folder :size="17" aria-hidden="true" />
+                  <strong>{{ p.name }}</strong><ChevronRight :size="14" aria-hidden="true" />
                 </button>
                 <button type="button" class="phone-icon phone-folder-add" :aria-label="'在 ' + p.name + ' 新建会话'"
                   :title="'在 ' + p.name + ' 新建会话'" :disabled="busy || !!action" @click="composeNew(p.key, p.rows)"><Plus :size="17" /></button>
@@ -2136,7 +2323,7 @@ onBeforeUnmount(() => {
               :unread="!!(thread.id === selectedId && currentActivity ? currentActivity.unreadReply : thread.unreadReply)"
               @select="selectOpened(thread.id)" @toggle-pin="togglePin(thread)" />
           </template>
-          <PinnedThreadRow v-else-if="group.name === '处理中'" v-for="thread in group.rows" :key="thread.id"
+          <PinnedThreadRow v-else-if="group.name === '处理中' || searching" v-for="thread in group.rows" :key="thread.id"
               :thread="thread" :selected="thread.id === selectedId" :disabled="!!action || checking"
               :busy="busy || !!pinning || !!action || checking" :waiting="pinning === thread.id"
               :running="isThreadRunning(thread)"
@@ -2165,7 +2352,8 @@ onBeforeUnmount(() => {
         </section>
         <button v-if="shared&&listCursor" type="button" class="phone-more" :disabled="busy||loadingListPage" @click="loadNextPage">加载更多会话</button>
       </nav>
-      <PhoneAccount :last-send="lastSend" :api="api" :visible="!isNarrow || drawerOpen" :thread="selectedId" :host="hostAlias || host"
+      <PhoneAccount ref="accountPanel" :last-send="lastSend" :api="api" :visible="settingsVisible" :thread="selectedId" :host="hostAlias || host"
+        :model="currentModel?.displayName || pickedModel" :can-switch="canSwitchModel" :disabled="busy || !!action" @model="openModelPicker"
         :shared="shared" :push-scope="shared ? scope : undefined" :push-generation="direct && !remoteShared ? generation : undefined" />
     </aside>
 
@@ -2184,7 +2372,13 @@ onBeforeUnmount(() => {
           @touchend.passive="chrome.onTouchEnd" @touchcancel.passive="chrome.onTouchCancel"
           @wheel.passive="chrome.onWheel" @click="chrome.onTimelineClick">
           <div class="phone-transcript" :class="{ 'shared-chat': shared }">
-            <button v-if="shared&&detail?.nextCursor" class="phone-secondary" :disabled="busy||loadingOlder" @click="loadOlder">
+            <div v-if="earlierOrigin" class="phone-note">
+              <p role="status">{{ olderError || '原消息可能在更早的记录中。' }}</p>
+              <button type="button" class="phone-secondary" :disabled="busy || loadingOlder" @click="continueOrigin">
+                {{ loadingOlder ? '正在读取…' : olderError ? '重试查找原消息' : '继续查找原消息' }}
+              </button>
+            </div>
+            <button v-else-if="shared&&detail?.nextCursor" class="phone-secondary" :disabled="busy||loadingOlder" @click="loadOlder">
               {{ loadingOlder ? '正在读取…' : olderError || '加载更早的消息' }}
             </button>
             <article v-if="firstMessage && !renderedTurns.length && !liveRequests.length" class="phone-message phone-message--user phone-local" aria-label="你的消息">
@@ -2206,6 +2400,8 @@ onBeforeUnmount(() => {
               <template v-for="item in visibleItems" :key="item.id">
               <PictureGallery>
               <article v-if="!shared || item.text || !item.questions?.length || item.questions.some(q => !replies.get(q.key)?.has(q.title)) || item.images?.length || item.files?.length || item.missingImages" class="phone-message" :data-message="item.id"
+                :data-handoff-origin="isOriginMessage(turn, item) ? '' : undefined"
+                :tabindex="isOriginMessage(turn, item) ? -1 : undefined"
                 :data-unread-reply="unreadTarget?.turnId === turn.id && unreadTarget?.itemId === item.id ? '' : undefined"
                 :class="['phone-message--' + item.kind, { 'phone-streaming': activeMessage?.id === item.id }]">
                 <p v-if="item.automation" class="phone-byline">自动化提醒</p>
@@ -2237,12 +2433,23 @@ onBeforeUnmount(() => {
                   :text="item.text" :disabled="!settingsAllowed || !!draft || !!attachments.state.items.length"
                   @resend="resend(turn, item.id, $event)" />
                 <AnswerActions v-if="shared && item.kind === 'answer' && item.text && !item.questions?.length" :text="item.text">
+                  <button v-if="hermesAllowed && handoffText(item)" type="button" class="hermes-handoff-trigger"
+                    :title="handoffLabel" :aria-label="handoffLabel" @mousedown.prevent @click.stop="previewHandoff($event, turn, item)">
+                    <Forward :size="15" aria-hidden="true" />{{ handoffLabel }}
+                  </button>
                   <details v-if="item === result && hasProcess" @keydown.esc="($event.currentTarget as HTMLDetailsElement).open = false"
                     @focusout="closeActions">
                     <summary aria-label="更多操作" title="更多操作"><Ellipsis :size="16" aria-hidden="true" /></summary>
                     <button type="button" @click="toggleProcess(turn.id, $event)">{{ collapsed ? '查看执行过程' : '收起执行过程' }}</button>
                   </details>
                 </AnswerActions>
+                <div v-else-if="hermesAllowed && handoffText(item)" class="hermes-message-actions">
+                  <CopyAnswer v-if="item.kind === 'answer' && item !== footerAnswer" :text="item.text" />
+                  <button type="button" class="hermes-handoff-trigger" :aria-label="handoffLabel" :title="handoffLabel"
+                    @mousedown.prevent @click.stop="previewHandoff($event, turn, item)">
+                    <Forward :size="15" aria-hidden="true" />{{ handoffLabel }}
+                  </button>
+                </div>
                 <CopyAnswer v-else-if="!shared && item.kind === 'answer' && item.text && item !== footerAnswer" :text="item.text" />
                 <ul v-if="item.files?.length" class="sent-files" aria-label="已发文件"
                   :class="{ 'sent-files--pictures': direct && item.files.some((_, index) => item.uploadPreviews?.[index]) }">
@@ -2256,6 +2463,7 @@ onBeforeUnmount(() => {
                     <li v-else class="sent-file"><FileText :size="15" />{{ file }}</li>
                   </template>
                 </ul>
+                <HandoffRecords v-if="handoffGroups.byMessage.has(item)" :key="selectedId" :rows="handoffGroups.byMessage.get(item)!" :leave-error="handoffLeaveError" />
               </article>
               </PictureGallery>
               <ChangePreview v-if="!collapsed && turn.id !== pendingReviewId && editsAt(turn,item.id)" :edits="editsAt(turn,item.id)!" />
@@ -2277,6 +2485,8 @@ onBeforeUnmount(() => {
               <p v-else-if="statusLabels[turn.status.toLowerCase()]" class="phone-turn-status">{{ statusLabels[turn.status.toLowerCase()] }}</p>
             </section>
 
+            <HandoffRecords v-if="handoffGroups.other.length" :key="'history-' + selectedId" :rows="handoffGroups.other" :leave-error="handoffLeaveError" legacy />
+            <HermesHandoff v-if="localThread" ref="handoffPanel" :key="selectedId" :capture="captureHandoff" />
             <article v-if="pending" class="phone-message phone-message--user phone-local" aria-label="你的消息">
               <div class="phone-user-bubble phone-echo">{{ [pending.draft, ...(pending.attachmentNames ?? [])].filter(Boolean).join('\n') }}</div>
               <span class="phone-byline" role="status">{{ pendingStatus }}</span>
@@ -2398,7 +2608,7 @@ onBeforeUnmount(() => {
                 :disabled="hasMacVerificationTemplate" @click="appendMacVerificationTemplate">Mac 验证模板</button>
               <span id="mac-verification-template-help">仅填入草稿，由主模型决定是否调用</span>
             </div>
-            <form class="phone-composer workspace-composer" @submit.prevent="send">
+            <form class="phone-composer workspace-composer" @submit.prevent="send(); dismissKeyboard($event)">
               <label v-if="!shared && detail?.reviewSupported && !desktop && !activeId && (hasContent || needsReview)" class="phone-review-option">
                 <input v-model="needsReview" type="checkbox" :disabled="!settingsAllowed" />完成后验收
               </label>
@@ -2408,8 +2618,7 @@ onBeforeUnmount(() => {
                   v-on="sendKeys" @input="rememberDraft(($event.target as HTMLTextAreaElement).value)"></textarea>
               </OwnerAttachments>
               <small v-if="shared && !limitedPin && detail && !detail.settings?.version && !activeId && !blocked" class="phone-note">暂未获取会话设置，可继续编辑草稿。请刷新会话后再调整设置。</small>
-              <small v-if="action==='settings'" class="phone-note" role="status">正在同步设置…</small>
-              <small v-else-if="nextSettings" class="phone-note" role="status">
+              <small v-if="nextSettings" class="phone-note" role="status">
                 <span v-if="nextSettings.changes.access">{{ accessLabel(nextSettings.changes.access) }} · </span>
                 <span v-if="nextSettings.changes.approval">{{ approvalLabel(nextSettings.changes.approval) }} · </span>
                 下轮生效，本轮追加沿用当前设置。
@@ -2424,8 +2633,11 @@ onBeforeUnmount(() => {
                   <PhonePicker :models="models" :model="pickedModel"
                     :permissions="permissions" @opening-permissions="permissionSnapshot = permissionKey" @permissions="savePermissions"
                     :effort="pickedEffort" :disabled="!modelAllowed"
-                    :has-model-action="canHandoff" @model="changeModel" @effort="changeEffort">
+                    has-model-action @model="changeModel" @effort="changeEffort">
                     <template #model-action="{ close }">
+                      <button type="button" class="phone-handoff" @click="close(); openProviders()">
+                        <Settings2 :size="18" aria-hidden="true" />管理模型与供应商
+                      </button>
                       <button v-if="desktopSupported && detail?.turns.length" type="button" class="phone-handoff"
                         :disabled="!canHandoff" @click="close(); perform('desktop', {})">
                         <Monitor :size="18" aria-hidden="true" />
@@ -2453,3 +2665,31 @@ onBeforeUnmount(() => {
     </main>
   </div>
 </template>
+
+<style scoped src="./codex-workspace.css"></style>
+<style scoped>
+.phone-message[data-handoff-origin] {
+  outline: 2px solid var(--muted);
+  outline-offset: 4px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+}
+.hermes-message-actions, .hermes-handoff-trigger { display: flex; align-items: center; gap: 6px; }
+.hermes-message-actions, .shared-actions:has(.hermes-handoff-trigger) {
+  flex-wrap: wrap; max-width: 100%;
+}
+.shared-actions:has(.hermes-handoff-trigger) { position: relative; }
+.shared-actions:has(.hermes-handoff-trigger) details { position: static; }
+.shared-actions:has(.hermes-handoff-trigger) details button { left: auto; right: 0; }
+.hermes-handoff-trigger {
+  justify-content: center; min-width: 32px; min-height: 32px; padding: 0 7px;
+  max-width: 100%; overflow-wrap: anywhere;
+  background: transparent; color: var(--muted); font: inherit; font-size: 12px;
+  border: 0; border-radius: 8px; cursor: pointer;
+}
+.hermes-handoff-trigger svg { flex-shrink: 0; }
+.hermes-handoff-trigger:hover, .hermes-handoff-trigger:focus-visible { background: var(--control-hover); color: var(--ink); }
+@media (pointer: coarse) {
+  .hermes-handoff-trigger { min-width: 44px; min-height: 44px; }
+}
+</style>

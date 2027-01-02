@@ -227,6 +227,113 @@ async function requestPush(send, subscription, payload, options) {
   }
 }
 
+// Hermes grants live only for the platform connection that authorized them.
+// A shared browser endpoint does not imply a grant for either assistant.
+function createHermesPush(send, options) {
+  const grants = new Map();
+  const configuring = new Map();
+  const released = new WeakSet();
+  const recent = new WeakMap();
+  const queueLimit = 8;
+  let active = 0;
+  let closed = false;
+
+  function prune() {
+    for (const [endpoint, grant] of grants) {
+      const { expirationTime } = grant.subscription;
+      if (grant.connection.dead || (expirationTime != null && expirationTime <= Date.now())) grants.delete(endpoint);
+    }
+  }
+
+  async function configure(connection, body, check) {
+    if (!objectWith(body, ['mode', 'subscription']) || !['enable', 'disable', 'status'].includes(body.mode))
+      throw failure(400, invalidInput);
+    const subscription = subscriptionFrom(body.subscription);
+    if (!subscription) throw failure(400, invalidInput);
+    const { endpoint, keys, expirationTime } = subscription;
+    // A slow authorization must not re-enable an endpoint after a later disable.
+    const change = body.mode !== 'status' && Symbol();
+    if (change) configuring.set(endpoint, change);
+    try {
+      await check();
+      if (change && configuring.get(endpoint) !== change) throw failure(409, '通知设置已变化。');
+    } finally {
+      if (change && configuring.get(endpoint) === change) configuring.delete(endpoint);
+    }
+    if (closed || connection.dead || released.has(connection)) throw failure(409, 'Hermes 连接已失效。');
+    prune();
+    const current = grants.get(endpoint);
+    if (current && (current.subscription.keys.auth !== keys.auth || current.subscription.keys.p256dh !== keys.p256dh))
+      throw failure(409, 'Web Push 订阅密钥不匹配。');
+    if (body.mode === 'disable') {
+      if (current?.connection === connection) grants.delete(endpoint);
+      return { enabled: false };
+    }
+    if (body.mode === 'status') {
+      if (current?.connection !== connection) return { enabled: false };
+      // A fresh request cannot renew a previous control generation's grant.
+      try { await current.check(); }
+      catch { if (grants.get(endpoint) === current) grants.delete(endpoint); return { enabled: false }; }
+      prune();
+      return { enabled: grants.get(endpoint) === current };
+    }
+    if (expirationTime != null && expirationTime <= Date.now()) return { enabled: false };
+    if (!current && grants.size >= deviceLimit) throw failure(429, 'Web Push 订阅设备已达上限。');
+    grants.set(endpoint, { connection, subscription, check, pending: 0, tail: Promise.resolve() });
+    return { enabled: true };
+  }
+
+  async function deliver(grant, payload) {
+    const { subscription, connection } = grant;
+    const { endpoint } = subscription;
+    const current = () => grants.get(endpoint) === grant;
+    if (!current()) return;
+    try { await grant.check(); }
+    catch {
+      if (current()) grants.delete(endpoint);
+      return;
+    }
+    prune();
+    if (!current() || connection.dead || active >= deviceLimit) return;
+    active++;
+    try {
+      const { statusCode } = await requestPush(send, subscription, payload, options);
+      if (current() && (statusCode === 404 || statusCode === 410)) grants.delete(endpoint);
+    } finally { active--; }
+  }
+
+  async function notify(connection, { id, kind, epoch, threadId }) {
+    if (closed || released.has(connection) || connection.dead || epoch !== connection.epoch ||
+        !uuid.test(epoch) || typeof threadId !== 'string' || !scopePattern.test(threadId) ||
+        !['waiting', 'completed', 'failed'].includes(kind) || typeof id !== 'string' || !id || id.length > 1024) return;
+    const seen = recent.get(connection) ?? new Set();
+    if (seen.has(id)) return;
+    seen.add(id);
+    if (seen.size > recentLimit) seen.delete(seen.values().next().value);
+    recent.set(connection, seen);
+    prune();
+    const payload = JSON.stringify({ kind: 'hermes', destination: `hermes/${epoch}/${threadId}`, eventId: randomUUID() });
+    const tasks = [];
+    for (const grant of grants.values()) {
+      if (grant.connection !== connection || grant.pending >= queueLimit) continue;
+      grant.pending++;
+      grant.tail = grant.tail.then(() => deliver(grant, payload)).finally(() => grant.pending--);
+      tasks.push(grant.tail);
+    }
+    await Promise.allSettled(tasks);
+  }
+
+  return {
+    publicKey: options.vapidDetails.publicKey, configure, notify,
+    release(connection) {
+      released.add(connection);
+      recent.delete(connection);
+      for (const [endpoint, grant] of grants) if (grant.connection === connection) grants.delete(endpoint);
+    },
+    close() { closed = true; grants.clear(); }
+  };
+}
+
 export async function createPush({ gateway, owner, workspace, root, subject, send = sendNotification, interval = 10_000 }) {
   if (!isAbsolute(root)) throw new Error(storageError);
   const directoryPath = resolve(root);
@@ -680,10 +787,11 @@ export async function createPush({ gateway, owner, workspace, root, subject, sen
     await Promise.allSettled(targets.map(d => deliver(d.subscription, pins.length ? new Map(latest) : latest, now, scope, session)));
   }
 
+  const hermes = createHermesPush(send, options);
   schedule();
   return {
-    publicKey: vapid.publicKey, handle,
+    publicKey: vapid.publicKey, handle, hermes,
     ...(shared && { sharedScope: async () => (await sharedSession()).scope }),
-    close() { closed = true; schedule(); }
+    close() { closed = true; hermes.close(); schedule(); }
   };
 }

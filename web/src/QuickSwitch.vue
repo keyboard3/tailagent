@@ -46,6 +46,11 @@ watch(()=>props.ready&&feed?.rows.value.find(r=>r.ended&&r.device===here.value&&
   row=>{if(row)feed?.seen(row)},{immediate:true})
 const time=(v=0)=>v<1e12?v*1000:v
 function status(r:ActivityRow){
+  if(r.attention==='waitingHermes'){
+    if(r.waitKind==='clarify')return '待回答问题'
+    if(r.waitKind==='approval')return '待审批'
+    if(r.waitKind==='mixed')return '待答和审批'
+  }
   if(r.attention)return waitingLabels[r.attention]
   if(r.reviewPending===true)return '待验收'
   if(r.running)return (r.phase||'运行中')+(r.tools?' · '+r.tools+' 个工具':'')

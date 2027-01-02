@@ -3,7 +3,7 @@ import ProjectSearch, { matchingProjects } from './ProjectSearch.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowUp, Check, ChevronDown, Folder, LoaderCircle, RefreshCw, X } from 'lucide-vue-next'
 import PhonePicker from './PhonePicker.vue'
-import { composerKeys } from './composer'
+import { dismissKeyboard, composerKeys } from './composer'
 import OwnerAttachments from './OwnerAttachments.vue'
 import type { OwnerAttachmentDraft } from './useOwnerAttachments'
 import { ArrowLeft, FolderOpen, MessageCircle, ChevronRight } from 'lucide-vue-next'
@@ -261,7 +261,7 @@ defineExpose({canReload:()=>!useDefaultPermissions.value&&!working.value&&!loadi
           <button v-if="pending && !saving" type="button" class="phone-secondary" @click="check">核对结果</button>
           <button v-if="shared && pending && !saving" type="button" class="phone-secondary" @click="recoverDraft">已手动核对，恢复草稿</button>
         </div>
-        <form class="phone-composer" @submit.prevent="submit">
+        <form class="phone-composer" @submit.prevent="submit(); dismissKeyboard($event)">
           <label v-if="!shared&&reviewSupported" class="phone-review-option">
             <input v-model="needsReview" type="checkbox" :disabled="locked" />完成后验收
           </label>

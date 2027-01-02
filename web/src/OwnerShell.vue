@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import ConnectionView from './ConnectionView.vue'
 import PlatformMenu from './PlatformMenu.vue'
-import { activate, aim, navigate, receive, splitCodex, forgetDevice } from './recent'
+import AgentManagement from './AgentManagement.vue'
+import { useManagementDialog } from './useManagementDialog'
+import { agentConnections } from './agentConnections'
+import { deviceKey } from './devices'
+import { useCollaborationBase } from './collaborationBase'
+import { createHermesHandoff, hermesHandoffKey, inspectHermes, type HandoffSource } from './hermesHandoff'
+import { activate, aim, aimThread, navigate, receive, splitCodex, forgetDevice } from './recent'
 import PlatformWorkspace from './PlatformWorkspace.vue'
 import { names, platformKey, localGet, localSet, type Platform, type External } from './platform'
 import { activityKey } from './activity'
@@ -106,11 +112,79 @@ const installed = ref<External[]>([])
 const platformScope = ref('')
 const discoveryError = ref('')
 const discovered = ref(false)
+const devices = inject(deviceKey)
+const { dialog: manager, visible: managing, show: showManager, close: closeManager } = useManagementDialog()
+const supported: External[] = ['hermes', 'deepseek', 'antigravity', windows ? 'dshphone' : 'antigravitydesktop']
+const canManage = computed(() => !device && !disconnected.value && state.value &&
+  !state.value.delegated && state.value.role !== 'read' && !state.value.changing &&
+  (state.value.platforms || (split.value && (state.value.mode === 'desktop' || canEnterWorkspace(state.value)))))
+const detecting = ref(false)
+const detectionError = ref('')
+const openingAgent = ref(false)
+const openError = ref('')
+const connections = agentConnections(supported, api)
+const selectable = computed(() => installed.value.filter(name => !connections.matching('blocked').includes(name)))
+watch([canManage, () => state.value?.generation, () => state.value?.scope, split], () => {
+  connections.reset()
+  if (managing.value) void closeManager()
+})
+function manage() {
+  if (!canManage.value) return
+  if (split.value) {
+    // Keep the workspace in its tab. No conversation handoff on inspection.
+    const target = new URL('/#platforms', location.origin)
+    target.port = '10444'
+    window.open(target, '_blank', 'noopener,noreferrer')
+    return
+  }
+  showManager()
+  void detect()
+}
+async function detect() {
+  if (detecting.value || !canManage.value || !managing.value) return
+  detecting.value = true
+  detectionError.value = ''
+  openError.value = ''
+  try {
+    await scan(true)
+  } finally {
+    detecting.value = false
+  }
+}
+async function openManaged(name: Platform) {
+  if (!managing.value || busy.value || detecting.value || openingAgent.value || !canManage.value) return
+  const identity = state.value?.generation
+  const scope = platformScope.value
+  const source = manager.value
+  const valid = () => !destroyed && canManage.value && state.value?.generation === identity &&
+    platformScope.value === scope && !busy.value && (name === 'codex' || selectable.value.includes(name))
+  if (!valid()) return
+  openingAgent.value = true
+  openError.value = ''
+  try {
+    // A failed open must leave the source workspace and its unsent files mounted.
+    const result = name === 'codex' ? undefined : await api('/platforms/' + name, { action: 'connect' })
+    if (name !== 'codex' && !result?.epoch) throw Error('未能确认助手连接，请重试。')
+    if (!valid() || !source || source !== manager.value) return
+    await closeManager()
+    if (!valid()) return
+    if (name !== 'codex') connections.handoff(name, result)
+    if (devices?.autoShared.value) {
+      devices.all.value = false
+      devices.filter.value = name
+    }
+    choose(name)
+  } catch (cause) {
+    if (source === manager.value) openError.value = cause instanceof Error ? cause.message : '打开失败，请重试。'
+  } finally {
+    openingAgent.value = false
+  }
+}
 let scanId = 0
 let restored = false
 const {wake:checkWeb,message:updateMessage}=useWorkspaceUpdates(device?.id||'',
   ()=>!!state.value&&(canEnterWorkspace(state.value)||!!device||platform.value!=='codex'||reconnect.value),
-  ()=>!busy.value&&!disconnected.value&&!state.value?.changing&&!waiting.value&&!dialogOpen.value,
+  ()=>!busy.value&&!disconnected.value&&!state.value?.changing&&!waiting.value&&!dialogOpen.value&&!managing.value,
   ()=>reconnect.value&&state.value?.mode==='desktop'&&platform.value==='codex')
 function choose(name: Platform, alias = '') {
   resume.value=undefined
@@ -126,11 +200,13 @@ function choose(name: Platform, alias = '') {
   if(name==='codex'&&shared.value)void refresh(true)
   if (platformScope.value) localSet('tailagent:active:' + platformScope.value, name)
 }
-async function scan() {
-  const id = ++scanId
+async function scan(inspect = false) {
+  const id = inspect ? scanId : ++scanId
   const current = state.value
-  discovered.value = false
-  discoveryError.value = ''
+  if (!inspect) {
+    discovered.value = false
+    discoveryError.value = ''
+  }
   if (split.value && current && (current.mode === 'desktop' || canEnterWorkspace(current))) {
     installed.value = ['hermes', 'deepseek', 'antigravity']
     discovered.value = true
@@ -148,6 +224,14 @@ async function scan() {
   try {
     const result = await api('/platforms')
     if (id !== scanId || destroyed) return
+    if (inspect && (!managing.value || !canManage.value)) return
+    if (!result.scope || !Array.isArray(result.installed)) throw Error('Invalid discovery response')
+    if (inspect && platformScope.value && platformScope.value !== namespace(result.scope)) {
+      connections.reset()
+      detectionError.value = '访问身份已变化，请刷新工作台。'
+      return
+    }
+    if (platformScope.value !== namespace(result.scope)) connections.reset()
     platformScope.value = namespace(result.scope)
     activate('hermes', platformScope.value, false)
     activate('dshphone', platformScope.value, false)
@@ -156,6 +240,11 @@ async function scan() {
     activate('antigravitydesktop', platformScope.value, false)
     installed.value = result.installed.filter((p: string) => p === 'hermes' || p === 'deepseek' || p === 'antigravity' || p === 'antigravitydesktop' || p === 'dshphone')
     discovered.value = true
+    connections.forgetMissing(installed.value)
+    if (inspect) {
+      discoveryError.value = ''
+      return
+    }
     const saved=resume.value
     const destination=saved?.view==='codex'||saved?.view==='read'?'codex':
       saved?.scope===platformScope.value?saved.view:undefined
@@ -179,7 +268,10 @@ async function scan() {
     }
     if (platform.value !== 'codex' && !installed.value.includes(platform.value)) choose('codex')
   } catch {
-    if (id === scanId) discoveryError.value = '暂时无法读取本机平台，请重新检测。'
+    if (id === scanId) {
+      if (inspect) detectionError.value = '暂时无法检测这台电脑上的助手。请重新检测或返回会话。'
+      else discoveryError.value = '暂时无法读取本机平台，请重新检测。'
+    }
   }
 }
 watch(() => [state.value?.generation, state.value?.platforms, canEnterWorkspace(state.value), state.value?.mode].join(':'), async () => {
@@ -195,6 +287,8 @@ watch(()=>[state.value?.generation,state.value?.role,state.value?.mode],()=>{
 })
 function companion(){void navigate('platforms')}
 provide(platformKey, { current: platform, installed, ready: discovered, error: discoveryError, choose,
+  selectable,
+  get manage() { return canManage.value && (discovered.value || discoveryError.value) ? manage : undefined },
   rescan:()=>split.value?companion():scan(), get companion(){return split.value?companion:undefined} })
 
 const waiting=computed(()=>state.value?.mode==='waiting')
@@ -206,6 +300,61 @@ provide('remoteWorkspaceAvailable', computed(() => direct.value && state.value?.
 const pendingControl=computed(()=>busy.value||disconnected.value||!!state.value?.changing)
 const held=computed(()=>isPhone.value||state.value?.mode==='blocked')
 const label=computed(()=>device?.name ?? state.value?.host ?? (windows?'Windows':'Mac'))
+const directHermes=computed(()=>!!canManage.value&&!destroyed&&!device&&!split.value&&!busy.value&&
+  !!state.value?.platforms&&!!platformScope.value&&selectable.value.includes('hermes'))
+const collaboration=useCollaborationBase(platformScope,
+  computed(()=>directHermes.value&&managing.value&&!detecting.value&&!openingAgent.value&&!detectionError.value),
+  ()=>JSON.stringify([destroyed,platformScope.value,state.value?.generation,state.value?.scope,scanId]),
+  valid=>inspectHermes(api,valid))
+// Return navigation belongs to this verified visit only. Never index messages
+// across workspaces or carry the origin in a URL or a request to Hermes.
+type Origin={scope:string;generation:string;thread:string;source?:HandoffSource}
+let pendingOrigin:Origin|undefined
+const handoffReturn=ref<{id:string;epoch:string;message:boolean;go:()=>void}>()
+watch([platform,platformScope,shared,split,canManage,()=>state.value?.scope,()=>state.value?.generation,
+  ()=>workspace.value?.scope,()=>workspace.value?.generation],()=>{
+  handoffReturn.value=undefined
+  pendingOrigin=undefined
+},{flush:'sync'})
+provide(hermesHandoffKey,createHermesHandoff({
+  base:collaboration,
+  available:computed(()=>directHermes.value&&platform.value==='codex'&&(!shared.value||sharedReady.value)),
+  host:computed(()=>[props.localAlias||label.value,location.hostname].join(' · ')),
+  identity:()=>JSON.stringify([destroyed,platform.value,phoneSelected.value,platformScope.value,state.value?.generation,state.value?.scope,
+    workspace.value?.scope,workspace.value?.generation]),
+  scope:()=>platformScope.value,
+  api,
+  takeOrigin(scope,generation,id){
+    const origin=pendingOrigin
+    pendingOrigin=undefined
+    if(origin?.scope===scope&&origin.generation===generation&&origin.thread===id)return origin.source
+  },
+  activate(id,listing,source){
+    const workspaceState=shared.value?workspace.value:state.value
+    const thread=phoneSelected.value
+    if(!thread||!workspaceState?.scope||!workspaceState.generation)throw Error()
+    const origin:Origin={scope:workspaceState.scope,generation:workspaceState.generation,thread,source}
+    connections.handoff('hermes',listing)
+    if(devices?.autoShared.value){
+      devices.all.value=false
+      devices.filter.value='hermes'
+    }
+    choose('hermes')
+    // choose clears any previous jump. Set the exact target before Vue mounts.
+    aimThread('hermes',platformScope.value,id)
+    const go=()=>{
+      if(destroyed||platform.value!=='hermes'||handoffReturn.value?.go!==go||!canManage.value||busy.value)return
+      if(devices?.autoShared.value){
+        devices.all.value=false
+        devices.filter.value='codex'
+      }
+      choose('codex')
+      aimThread('codex',origin.scope,origin.thread)
+      pendingOrigin=origin
+    }
+    handoffReturn.value={id,epoch:listing.epoch,message:!!source,go}
+  }
+}))
 const canRelease=computed(()=>state.value?.local||state.value?.paired||state.value?.trusted)
 const canRetry=computed(()=>!!(failed.value&&(direct.value||state.value?.trusted)&&(state.value?.paired||state.value?.delegated)))
 const canCancel=computed(()=>canRelease.value&&state.value?.cancellable===true)
@@ -322,6 +471,7 @@ async function workspaceApi(path:string,body?:Record<string,unknown>){
 }
 async function api(path:string,body?:Record<string,unknown>,generation?:string):Promise<any>{
   const headers:Record<string,string>={'X-Mobile-Request':'1'}
+  const observe = !device && !generation ? connections.observe(path, body) : undefined
   if(generation||state.value)headers['X-Owner-Generation']=generation||state.value!.generation
   let requestBody: BodyInit | undefined
   if(body){
@@ -348,6 +498,7 @@ async function api(path:string,body?:Record<string,unknown>,generation?:string):
     if(generation && (workspace.value?.generation!==generation||(listScope && workspace.value.scope!==listScope)))throw Error('工作区已切换。')
     if((path==='/status'||generation)&&(res.status===403||res.status===401))workspace.value=undefined
     const data=await res.json()
+    observe?.(res.status, data)
     if(!res.ok){
       if(generation&&res.status===409){
         sharedReady.value=false
@@ -524,8 +675,19 @@ onMounted(async()=>{
   document.addEventListener('visibilitychange',visibility)
 })
 onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updatedTimer);document.removeEventListener('visibilitychange',visibility)})
+async function openSettings(){
+  const name=platform.value
+  await closeManager()
+  window.dispatchEvent(new CustomEvent('tailagent:open-settings',{detail:name}))
+}
 </script>
 <template>
+  <dialog v-if="managing" ref="manager" class="agent-management-dialog" aria-label="智能体管理" @cancel.prevent="closeManager">
+    <AgentManagement :collaboration="collaboration" :host="localAlias || state?.host || '本机'" :current="platform" :supported="supported"
+      :detected="detectionError ? [] : installed" :connected="connections.matching('connected')" :failed="connections.matching('failed')"
+      :blocked="connections.matching('blocked')" :scanning="detecting" :error="detectionError" :open-error="openError" :opening="openingAgent" can-return
+      :can-open="!!canManage && !busy && !openingAgent" :has-settings="(platform!=='codex' ? !!(platformScope && state?.platforms) : !!(shared && workspace || state?.scope && canEnterWorkspace(state)))" @settings="openSettings" @back="closeManager" @refresh="detect" @open="openManaged" />
+  </dialog>
   <ConnectionView v-if="openingJump" title="正在打开会话"/>
   <main v-else-if="device&&!shared&&!state" class="control-landing">
     <Monitor :size="27"/><h1>{{device.name}}</h1>
@@ -534,8 +696,9 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
   </main>
   <ConnectionView v-else-if="!shared && state?.restoring" title="正在恢复 Web 主控" message="正在核对账号和会话归属，桌面任务会继续运行。"/>
   <PlatformWorkspace v-else-if="platform !== 'codex' && platformScope && state?.platforms" :key="platform + platformScope"
+    :handoff-return="handoffReturn"
     :generation="state.generation"
-    :start-new="newAgent===platform" @agent-started="emit('agent-started')" :name="platform" :scope="platformScope" :api="api" :resume="resume" :remote="!!device" />
+    :start-new="newAgent===platform" @agent-started="emit('agent-started')" :name="platform" :scope="platformScope" :api="connections.workspaceApi" :resume="resume" :remote="!!device" />
   <PhoneWorkspace v-else-if="shared && workspace" :key="workspace.generation+':'+workspace.scope"
     :host="device?.name || workspace.host || label" :host-alias="device ? props.device?.alias : props.localAlias"
     :scope="workspace.scope" :generation="workspace.generation" :base="sharedBase"

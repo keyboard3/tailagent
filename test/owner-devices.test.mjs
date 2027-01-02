@@ -23,6 +23,11 @@ for(const os of ['Mac','Windows'])test(`Mac primary to ${os}: authorize, read an
   assert.equal((await via('/status',undefined,{Cookie:''})).code,403)
   assert.equal((await connect('control')).code,200)
   assert.equal((await via('/status')).data.role,'control')
+  for(const action of ['providerList','providerSave','handoffPrepare','handoffSend','handoffLocate']){
+    const denied=await via('/platforms/hermes',{action})
+    assert.equal(denied.code,403)
+    assert.match(denied.data.message,/直连 Hermes/)
+  }
   assert.equal((await main.call('/devices/forget',{id:peer.id})).code,200)
   assert.equal((await via('/status')).code,403)
 })

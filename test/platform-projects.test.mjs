@@ -28,7 +28,7 @@ async function fixture(t, createPlatforms, platform, early, setConfigOption, des
         close: async () => {},
         async request(method, params) {
           if (desktop && method === 'catalog') return {rows: []}
-          if (desktop && method === 'model') return setConfigOption(params)
+          if (desktop && (method === 'model' || method === 'read')) return setConfigOption(params, method)
           if (method === 'session/set_config_option' && setConfigOption) return setConfigOption(params, emit)
           assert.equal(method, desktop ? 'new' : 'session/new')
           creations.push(params)
@@ -41,9 +41,9 @@ async function fixture(t, createPlatforms, platform, early, setConfigOption, des
           const cwd = params.cwd ?? join(home, 'default')
           return {
             sessionId, revision: 1, messages: [], running: false,
-            ...early?.(),
             project: basename(cwd), projectKey: createHash('sha256').update(cwd).digest('hex'),
-            info: {model: 'vendor/model', provider: 'provider', totalTokens: 42}
+            info: {model: 'vendor/model', provider: 'provider', totalTokens: 42},
+            ...early?.(cwd)
           }
         }
       }
@@ -91,8 +91,11 @@ for (const [label, createPlatforms] of Object.entries({relay, companion})) {
       assert.equal(added.project, 'existing')
       assert.equal(fresh.project, '新项目')
       assert.notEqual(added.projectKey, fresh.projectKey)
+      assert.equal(fallback.projectSelection, undefined)
       assert.ok(!JSON.stringify([created, added, fresh, fallback]).includes(home))
       if (platform === 'hermes') {
+        assert.equal(added.projectSelection, 'confirmed')
+        assert.equal(fresh.projectSelection, 'confirmed')
         assert.ok(!Object.hasOwn(creations[2], 'cwd'))
         assert.equal(fallback.project, 'default')
         for (const [result, cwd] of [[added, existing], [fresh, newPath], [fallback, join(home, 'default')]]) {
@@ -100,9 +103,12 @@ for (const [label, createPlatforms] of Object.entries({relay, companion})) {
           assert.deepEqual(result.info, {model: 'vendor/model', provider: 'provider', totalTokens: 42})
         }
         const {rows} = await act({action: 'connect', reuse: true})
+        assert.ok(rows.every(row=>!Object.hasOwn(row,'projectSelection')))
         assert.deepEqual(rows.map(row => [row.project, row.projectKey]),
           [added, fresh, fallback].map(row => [row.project, row.projectKey]))
       } else {
+        assert.equal(added.projectSelection, undefined)
+        assert.equal(fresh.projectSelection, undefined)
         assert.deepEqual(creations[2], {cwd: join(workspace, platform), mcpServers: []})
         assert.equal(fallback.project, platform)
       }
@@ -126,6 +132,32 @@ for (const [label, createPlatforms] of Object.entries({relay, companion})) {
       assert.deepEqual(creations, [])
     })
   }
+
+  test(label + ' Hermes ACP records a directory request only on explicit creation', async t => {
+    const {act, project, existing, creations, read, home} =
+      await fixture(t, createPlatforms, 'hermes', undefined, undefined, false)
+    const selected=await act({action:'new', projectKey:project.key})
+    assert.deepEqual(creations,[{cwd:existing,mcpServers:[]}])
+    assert.equal(selected.projectSelection,'requested')
+    assert.ok(!JSON.stringify(selected).includes(home))
+    assert.equal((await read(selected.id)).projectSelection,undefined)
+    assert.equal((await act({action:'new'})).projectSelection,undefined)
+  })
+
+  test(label + ' Hermes refuses mismatched or absent workspace evidence without retrying creation', async t => {
+    const responses=[
+      {projectKey:undefined,projectSelection:'confirmed'},
+      {projectKey:'0'.repeat(64)},
+      {project:'/private/work/existing'}
+    ]
+    const {act, project, creations} = await fixture(t, createPlatforms, 'hermes', ()=>responses.shift())
+    for(let n=1;n<=3;n++){
+      await assert.rejects(act({action:'new',projectKey:project.key}),
+        {publicMessage:'未能确认 Hermes 工作目录，请检查会话列表。'})
+      assert.equal(creations.length,n)
+    }
+    assert.deepEqual((await act({action:'connect',reuse:true})).rows,[])
+  })
 
   test(label + ' ACP correlates metadata before the create response to the exact new session', async t => {
     const {act}=await fixture(t,createPlatforms,'deepseek',(emit,id)=>{
@@ -225,6 +257,20 @@ for (const [label, createPlatforms] of Object.entries({relay, companion})) {
     assert.equal(next.effortValue,'high')
     const switched=await operate(first.id,{action:'model',revision:next.revision,value:'other'})
     assert.equal(switched.effortOptions,undefined)
+  })
+
+  test(label+' Hermes refreshes the full model state after a conflicting switch without repeating it',async t=>{
+    const calls=[]
+    const {act,operate,read}=await fixture(t,createPlatforms,'hermes',()=>({modelOptions:[{value:'demo/pro',label:'Pro'}]}),(params,method)=>{
+      calls.push(method)
+      if(method==='model')return {conflict:true}
+      assert.equal(params.revision,undefined)
+      return {sessionId:params.sid,revision:2,running:false,messages:[],modelValue:'demo/other'}
+    })
+    const first=await act({action:'new'})
+    await assert.rejects(operate(first.id,{action:'model',revision:first.revision,value:'demo/pro'}),{statusCode:409})
+    assert.equal((await read(first.id,first.revision)).modelValue,'demo/other')
+    assert.deepEqual(calls,['model','read'])
   })
 
   test(label+' Hermes desktop forwards only current choices and explicit confirmation',async t=>{

@@ -11,10 +11,12 @@ import {createPlatforms as companion} from '../platform-companion/src/platforms.
 import {mobileServer} from '../src/http.mjs'
 import {createCompanion} from '../platform-companion/src/server.mjs'
 import {createUploadStore} from '../src/uploads.mjs'
+import {rememberAttachmentReceipt,projectAttachmentReceipts} from '../src/platform-upload.mjs'
 import {withFiles} from '../src/attachment-text.mjs'
 
 const id='a'.repeat(43)
 const session='/platforms/hermes/'+id
+const direct={authorize:async()=>{}}
 const payload={action:'send',epoch:randomUUID(),revision:1,text:'附件'}
 const doc=new File(['hello'],'你好.txt',{type:'text/plain'})
 const png=new File([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+yRZsAAAAASUVORK5CYII=','base64')],'tiny.png',{type:'image/png'})
@@ -70,7 +72,7 @@ for(const standalone of [false,true]){
     }
     for(const path of ['/platforms/hermes',session+'/2','/via/host'+session])
       assert.ok((await send(form(),path)).status>=400)
-    for(const extra of [{images:[{path:'/local/file'}]},{files:[]},{revision:1.5},{text:null}]){
+    for(const extra of [{images:[{path:'/local/file'}]},{files:[]},{revision:1.5},{text:null},{attachmentKey:randomUUID()}]){
       assert.ok((await send(form({...payload,...extra}))).status>=400)
     }
     assert.equal((await send(form(payload,Array(7).fill(doc)))).status,413)
@@ -85,11 +87,10 @@ for(const standalone of [false,true]){
   })
 }
 
-async function openPlatform(t,createPlatforms,platform,{native=true,submit,prompts={image:native}}={}){
+async function openPlatform(t,createPlatforms,platform,{native=true,submit,prompts={image:native},desktop=platform==='hermes',history}={}){
   // Windows validates every parent ACL, including ancestors of the system temp folder.
   const tempParent=process.platform==='win32'?homedir():tmpdir()
   const root=await mkdtemp(join(await realpath(tempParent),'platform-files-'))
-  const desktop=platform==='hermes'
   const sent=[],saved=[]
   const store=createUploadStore({root:join(root,'uploads')})
   const uploadStore={
@@ -104,15 +105,16 @@ async function openPlatform(t,createPlatforms,platform,{native=true,submit,promp
       sessionCapabilities:{list:{}},promptCapabilities:prompts}}),
     close:async()=>{},
     request:async(method,args)=>{
-      if(method==='catalog')return {rows:[{sessionId:'one',title:'Example'}]}
+      if(method==='catalog')return {rows:[{sessionId:'one',title:'Example'},{sessionId:'two',title:'Other'}]}
       if(method==='session/list')return {sessions:[{sessionId:'one',cwd:root}]}
-      if(method==='open')return {sessionId:'one',messages:[],running:false,revision:1}
+      if(method==='open'||method==='read'||method==='older')
+        return {sessionId:args.sid,messages:history?.(args,sent)??[],running:false,revision:1}
       if(method==='session/load')return {}
       if(method==='imageCapability')return {native}
       if(method==='send'||method==='session/prompt'){
         sent.push(args)
         if(submit)return submit()
-        if(desktop)return {sessionId:'one',messages:[{role:'user',text:args.text}],revision:2}
+        if(desktop)return {sessionId:'one',messages:[{role:'user',text:args.text}],revision:2,submittedAdmission:'accepted'}
         return {stopReason:'end_turn'}
       }
       assert.fail(method)
@@ -127,10 +129,78 @@ async function openPlatform(t,createPlatforms,platform,{native=true,submit,promp
   const view=await api.request(path,{action:'open',epoch},'owner')
   assert.equal(view.attachments,true)
   const data={epoch,revision:view.revision,text:'',action:'send',files:[png]}
-  return {api,path,data,sent,saved,desktop}
+  return {api,path,data,sent,saved,desktop,other:base+'/'+rows[1]?.id}
 }
 
+test('Hermes keeps only the latest 128 receipts in the current connection and checks the canonical session',()=>{
+  const p={desktop:true,rows:new Map([[id,{}]]),sessions:new Map([[id,{canonical:'original'}]])}
+  const items=[{name:png.name,mode:'image'}]
+  const messages=Array.from({length:129},()=>{
+    const attachmentKey=randomUUID()
+    rememberAttachmentReceipt(p,id,'original',attachmentKey,items)
+    return {role:'user',text:'same',attachmentKey}
+  })
+  const view={id,messages}
+  const projected=projectAttachmentReceipts(p,view)
+  assert.equal(projected[0].attachmentReceipt,undefined)
+  assert.equal(projected.filter(m=>m.attachmentReceipt).length,128)
+  p.sessions.get(id).canonical='different'
+  assert.ok(projectAttachmentReceipts(p,view).every(m=>!m.attachmentReceipt))
+  p.sessions.get(id).canonical='original'
+  assert.ok(projectAttachmentReceipts({...p,attachmentReceipts:new Map()},view).every(m=>!m.attachmentReceipt))
+})
+
 for(const [name,createPlatforms] of Object.entries({main,companion})){
+  test(name+' limits Hermes receipts to authorized, unique user rows in the original session',async t=>{
+    let messages=[]
+    const {api,path,data,sent,other}=await openPlatform(t,createPlatforms,'hermes',{history:()=>messages})
+    const result=await api.request(path,{...data,files:[png,doc,png],attachmentKey:'untrusted'},'owner',async()=>{},direct)
+    const key=sent[0].attachmentKey
+    assert.match(key,/^[\da-f-]{36}$/)
+    const receipt={key,items:[{name:png.name,mode:'image'},{name:doc.name,mode:'path'},{name:png.name,mode:'image'}]}
+    assert.deepEqual(result.attachmentReceipt,receipt)
+    const user={role:'user',text:'same text',attachmentKey:key}
+    messages=[{role:'user',text:user.text},user]
+    const read=(target=path,body=undefined,access=direct)=>api.request(target,body,'owner',undefined,access)
+    for(const body of [undefined,{action:'older',epoch:data.epoch,cursor:'next'}]){
+      const page=await read(path,body)
+      assert.equal(page.attachmentReceipt,undefined)
+      assert.equal(page.messages[0].attachmentReceipt,undefined)
+      assert.deepEqual(page.messages[1].attachmentReceipt,receipt)
+      assert.ok(!JSON.stringify(page).includes('attachmentKey'))
+    }
+    for(const page of [await read(other,{action:'open',epoch:data.epoch}),await read(path,undefined,{proxy:true}),await read(path,undefined,{})])
+      assert.ok(!JSON.stringify(page).includes(key))
+    await assert.rejects(read(path,undefined,{authorize:async()=>{throw Error('revoked')}}),/revoked/)
+    for(const rows of [[user,user],[{...user,role:'answer'}],[{...user,text:''}],[{...user,attachmentKey:randomUUID()}]]){
+      messages=rows
+      const page=await read()
+      assert.ok(!JSON.stringify(page.messages).includes('attachment'))
+    }
+  })
+
+  test(name+' suppresses Hermes gateway receipts when admission is missing or uncertain',async t=>{
+    for(const status of [{},{submittedAdmission:' '},{submittedAdmission:'accepted',unconfirmed:true},
+      {submittedAdmission:'accepted',stop:'not_sent'},{submittedAdmission:'accepted',stop:'unknown'}]){
+      const submit=()=>({sessionId:'one',messages:[],revision:2,...status})
+      const {api,path,data}=await openPlatform(t,createPlatforms,'hermes',{submit})
+      const result=await api.request(path,data,'owner',async()=>{},direct)
+      assert.equal(result.attachmentReceipt,undefined)
+    }
+  })
+
+  test(name+' Hermes ACP reports the attempted transport only on send',async t=>{
+    const {api,path,data,sent}=await openPlatform(t,createPlatforms,'hermes',{desktop:false})
+    const result=await api.request(path,{...data,files:[doc,png]},'owner',async()=>{},direct)
+    assert.match(result.attachmentReceipt.key,/^[\da-f-]{36}$/)
+    assert.deepEqual(result.attachmentReceipt.items,[{name:doc.name,mode:'path'},{name:png.name,mode:'image'}])
+    assert.equal(sent[0].attachmentKey,undefined)
+    await new Promise(r=>setImmediate(r))
+    const view=await api.request(path,undefined,'owner',undefined,direct)
+    assert.equal(view.attachmentReceipt,undefined)
+    assert.equal(view.messages[0].attachmentReceipt,undefined)
+  })
+
   for(const platform of ['hermes','deepseek']){
     const label=name+' '+platform
     test(label+' checks file bytes, permission and revision before native image dispatch',async t=>{
@@ -176,7 +246,7 @@ for(const [name,createPlatforms] of Object.entries({main,companion})){
         const result=await api.request(path,{...data,text:payload.text,files,images:[{path:'/untrusted'}]},'owner',async()=>{
           assert.equal(sent.length,0)
           assert.equal(await readFile(saved[0].path,'utf8'),'hello')
-        })
+        },direct)
         assert.equal(sent.length,1)
         const local=native?[doc]:files
         assert.deepEqual(saved.map(a=>a.name),local.map(file=>file.name))
@@ -195,6 +265,9 @@ for(const [name,createPlatforms] of Object.entries({main,companion})){
         }
         assert.ok(!JSON.stringify(sent[0]).includes('/untrusted'))
         assert.equal(result.messages[0].text,display)
+        if(desktop)assert.deepEqual(result.attachmentReceipt,{key:sent[0].attachmentKey,
+          items:[{name:doc.name,mode:'path'},{name:png.name,mode:native?'image':'path'}]})
+        else assert.equal(result.attachmentReceipt,undefined)
       })
     }
 
@@ -216,7 +289,7 @@ for(const [name,createPlatforms] of Object.entries({main,companion})){
           throw Object.assign(Error('not sent'),{dispatched:false})
         }
         const {api,path,data,sent,saved,desktop}=await openPlatform(t,createPlatforms,platform,{submit})
-        const request=api.request(path,{...data,files:[doc]},'owner')
+        const request=api.request(path,{...data,files:[doc]},'owner',async()=>{},direct)
         if(desktop)await assert.rejects(request)
         else{
           let view=await request

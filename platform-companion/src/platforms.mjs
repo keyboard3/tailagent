@@ -1,8 +1,15 @@
+import {inspection,inspectHermes} from '../../src/hermes-inspection.mjs'
+import {providerRequest,validProviderRequest,manageProviders} from '../../src/hermes-providers.mjs'
+import {hermesNotice,hermesWaitKind,rememberDesktopActivity,projectHermesQuestion,recoverHermesTarget,
+  validHermesAnswer,answerHermesQuestion,validHermesSteer,projectHermesSteer,steerHermes} from '../../src/hermes-activity.mjs'
 import {filePreview} from '../../src/file-preview.mjs'
 import {createUploadStore} from './uploads.mjs'
-import {requestPermission,clearPermissions,decidePermission} from '../../src/acp-permissions.mjs'
+import {requestPermission,clearPermissions,decidePermission,requestHermesPermission,
+  hermesPermissionUpdate,permissionNotice} from '../../src/acp-permissions.mjs'
 import {peerText} from './attachment-text.mjs'
-import {preparePlatformInput} from './platform-upload.mjs'
+import {createHermesImages} from './hermes-images.mjs'
+import {imageArchive,imageActions,validateImageAction,withoutHermesImagePaths} from './hermes-image-access.mjs'
+import {preparePlatformInput,rememberAttachmentReceipt,projectAttachmentReceipts} from './platform-upload.mjs'
 import {createHash,randomUUID} from 'node:crypto'
 import {isAbsolute,basename,join} from 'node:path'
 import {homedir} from 'node:os'
@@ -25,10 +32,6 @@ const summary=s=>({id:s.id,title:s.title,project:basename(s.cwd),projectKey:key(
   updatedAt:s.updatedAt,running:!!s.run,unreadReply:s.unreadReply})
 const publicPhases=new Set(['正在处理','正在思考','正在回答','正在使用工具','正在停止','等待在 Hermes 中确认',
   '正在运行命令','正在搜索网页','正在读取文件','正在编辑文件','正在搜索文件','正在委派任务','正在查看图片','正在调用工具'])
-function rememberDesktopActivity(p,id,{revision,running,phase,tools}){
-  if(typeof running!=='boolean'||!Number.isSafeInteger(revision)||revision<(p.activity.get(id)?.revision??0))return
-  p.activity.set(id,{revision,running,phase,tools})
-}
 function overviewRow(p,row){
   const session=p.sessions.get(row.sessionId)
   const current=!p.desktop&&session?.id===row.id?session:row
@@ -39,6 +42,7 @@ function overviewRow(p,row){
   return {id:row.id,title:current.title,unreadReply:p.desktop?p.sessions.get(row.id)?.unreadReply:current.unreadReply,project:p.desktop?row.project:basename(current.cwd),running,
     updatedAt:Number.isFinite(current.updatedAt)?current.updatedAt:undefined,
     pinned:typeof row.pinned==='boolean'?row.pinned:undefined,
+    ...(!row.channel&&activity?.waitKind&&{attention:'waitingHermes',waitKind:activity.waitKind}),
     phase:running?(publicPhases.has(phase)?phase:'正在处理'):undefined,
     tools:running&&Number.isInteger(tools)&&tools>=0&&tools<=4096?tools:undefined}
 }
@@ -62,7 +66,8 @@ function waitForUpdate(s){
     }
   })
 }
-const snapshot=s=>({...summary(s),info:s.info,messages:s.messages,revision:s.revision,notice:s.notice,
+const snapshot=s=>({...summary(s),info:s.info,messages:s.messages,revision:s.revision,notice:permissionNotice(s),
+  ...(s.hermesControls?.size && {waiting:true}),
   ...(s.permissions?.length&&{permission:s.permissions[0].view}),
   ...(s.modelConfig&&{modelOptions:[...s.modelConfig.choices.values()],
     modelValue:s.modelConfig.choices.has(s.modelConfig.value)?s.modelConfig.value:undefined}),
@@ -123,7 +128,7 @@ function update(s,u){
   advance(s)
 }
 
-export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=createOwnerClient,makeHistory=createDeepSeekHistory,workspace=root,home=homedir(),projectRoots,uploadStore=createUploadStore()}={}){
+export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=createOwnerClient,makeHistory=createDeepSeekHistory,workspace=root,home=homedir(),projectRoots,uploadStore=createUploadStore(),imageStore=createHermesImages()}={}){
   const instances=new Map(),paused=new Set()
   let closed=false,config,discovery,expires=0
   async function installed(force){
@@ -145,19 +150,24 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
         onExit(){if(p.client===bridge)p.dead=true}
       })
       try{
-        await bridge.start()
+        const hello=await bridge.start()
         p.client=bridge
         p.desktop=true
+        if(name==='hermes'&&hello?.imageArchive===true)
+          p.archive=await imageArchive(p,imageStore).catch(()=>undefined)
         return p
       }catch{
         void bridge.close().catch(()=>{})
         p.fallback=true
+        p.fallbackReason='gateway'
       }
     }
     const client=makeClient({...entry,cwd,
       onEvent(method,data){
         if(method!=='session/update')return
         const s=p.sessions.get(data?.sessionId)
+        if(s?.hermesControls&&['tool_call','tool_call_update'].includes(data.update?.sessionUpdate)&&
+           hermesPermissionUpdate(s,data.update))return
         if(!s&&p.opening&&valid(data?.sessionId)&&p.opening.length<32&&
            ['config_option_update','usage_update'].includes(data.update?.sessionUpdate)){
           p.opening.push({id:data.sessionId,update:data.update})
@@ -169,6 +179,7 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
       },
       onRequest(method,data){
         if(method!=='session/request_permission')return
+        if(name==='hermes')return requestHermesPermission(p.dead?undefined:p.sessions.get(data?.sessionId),data)
         if(name==='antigravity'){
           const s=p.sessions.get(data?.sessionId)
           if(s){
@@ -272,7 +283,7 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
     const base={epoch:p.epoch,more:!!p.cursor}
     if(p.desktop)return {...base,replay:true,desktop:true,
       rows:[...p.rows.values()].map(({sessionId,...row})=>({...row,unreadReply:p.sessions.get(row.id)?.unreadReply}))}
-    return {...base,replay:p.replay,rows:visibleRows(p).map(summary),fallback:p.fallback}
+    return {...base,replay:p.replay,rows:visibleRows(p).map(summary),fallback:p.fallback,fallbackReason:p.fallbackReason}
   }
   function markChannel(p,row,channel){
     if(channel&&!p.channels.has(row.id))p.channels.set(row.id,channel)
@@ -374,7 +385,7 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
       }
     })().catch(()=>{}).finally(()=>{p.polling=false})
   }
-  async function desktopView(p,id,version,data,recheck,cwd){
+  async function desktopView(p,id,version,data,recheck,cwd,access){
     const what=data?.action??'read'
     const row=p.rows.get(id)
     if(row?.channel&&!['read','open','older'].includes(what))fail('外部渠道会话仅支持查看，请在原渠道操作。',403)
@@ -384,6 +395,7 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
     if(!row?.channel&&!s&&!['new','open'].includes(what))fail('请重新打开会话。')
     if(!row?.channel&&!s&&p.sessions.size>=20)fail('已打开 20 条会话，请在 Web 任务结束后断开再连接。')
     const selecting=what==='model'||what==='effort'
+    if((selecting||what==='send')&&p.activity.get(id)?.waitKind)fail('请先在 Hermes 中处理待办并刷新会话。')
     if(selecting){
       if(s.run||s.unknown||s.revision!==data.revision)fail('请刷新核对会话状态。')
       if(!s[what+'Options']?.some(option=>option.value===data.value))fail('当前选项不可用，请刷新会话。',400)
@@ -405,7 +417,8 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
       s.refresh=true
     }
     const input=what==='send'?await preparePlatformInput(p,id,data,recheck,uploadStore):undefined
-    if(what==='send'&&(s.run||p.dead||s.unknown||s.revision!==data.revision)){
+    const attachmentKey=input?.receipt?randomUUID():undefined
+    if(what==='send'&&(s.run||p.dead||s.unknown||p.activity.get(id)?.waitKind||s.revision!==data.revision)){
       await input.discard?.()
       fail('会话状态已变化，未发送。')
     }
@@ -413,6 +426,7 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
     try{
       result=await p.client.request(what,{...(cwd?{cwd}:{}),sid:row?.sessionId,revision:s?.refresh&&what==='read'?undefined:data?.revision??Number(version),text:input?.text,
         ...(input?.images?.length?{images:input.images}:{}),
+        ...(attachmentKey&&{attachmentKey}),
         ...(selecting&&{value:data.value,confirm:data.confirm===true}),
         expected:what==='cancel'?s.admission:undefined})
     }catch(e){
@@ -430,6 +444,7 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
     }
     if(input&&(result.conflict||result.refusal))await input.discard?.()
     if(what==='cancel'&&(result.conflict||result.refusal))s.cancelling=false
+    if(selecting&&result.conflict)s.refresh=true
     if(result.conflict)fail('Hermes 状态已变化，请刷新后再操作。')
     if(selecting&&valid(result.confirmationRequired))return {confirmationRequired:result.confirmationRequired}
     if(selecting&&result.refusal){
@@ -449,10 +464,25 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
       }[result.refusal]
       fail((reason||'Hermes 未受理。')+' 草稿已保留，请重新核对。')
     }
-    if(result.unchanged)return result
-    const {sessionId,canonicalSessionId,owned,admission,submittedAdmission,completedAdmission,terminalAdmission,unconfirmed,cancelAccepted,...view}=result
+    if(result.unchanged)return {unchanged:true}
+    const {sessionId,canonicalSessionId,owned,admission,submittedAdmission,completedAdmission,terminalAdmission,unconfirmed,cancelAccepted,question,steerId,...view}=result
+    delete view.projectSelection
+    delete view.attachmentReceipt
+    delete view.imageSubmission
+    delete view.imageDigests
+    delete view.imageWarning
+    const waitKind=hermesWaitKind(view)
+    if(waitKind)view.waitKind=waitKind
+    else delete view.waitKind
     if(what==='new'){
       if(!valid(sessionId))fail('未能确认新会话。')
+      if(cwd){
+        // The gateway checks the actual cwd and local backend before returning its digest.
+        const digest=createHash('sha256').update(cwd).digest('hex')
+        const name=Array.from(basename(cwd)).slice(0,80).join('')
+        if(view.projectKey!==digest||view.project!==name)fail('未能确认 Hermes 工作目录，请检查会话列表。')
+        view.projectSelection='confirmed'
+      }
       id=key(p.name,'gateway',sessionId)
       if(p.rows.has(id))fail('请刷新核对会话。')
       p.rows.set(id,{id,title:'新会话',project:view.project||'Hermes',projectKey:view.projectKey,sessionId})
@@ -475,17 +505,32 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
     s.modelOptions=view.modelOptions
     s.effortOptions=view.effortOptions
     trackAdmission(p,s,result,what==='send')
+    projectHermesQuestion(p,id,view,question,liveAccess(access))
+    projectHermesSteer(p,id,view,result,liveAccess(access))
     s.refresh=false
     if(s.cancelling)view.phase=s.cancelling==='unknown'?'停止结果待核对':'正在停止'
     if(!view.running&&Array.isArray(view.activity))
       view.activity=view.activity.map(tool=>tool.state==='running'?{...tool,state:'failed'}:tool)
     if(what==='send'&&s.created&&s.row.title==='新会话')s.row.title=input.display.trim().slice(0,55)
+    if(attachmentKey&&liveAccess(access)&&valid(submittedAdmission)&&submittedAdmission.trim()&&
+       !s.unknown&&!view.stop&&(!owned||admission===submittedAdmission)){
+      rememberAttachmentReceipt(p,id,s.canonical,attachmentKey,input.receipt)
+      view.attachmentReceipt={key:attachmentKey,items:input.receipt}
+      if(access.images?.(p)){
+        try{
+          await p.archive.save(id,view.attachmentReceipt,data.files,input,result,access.authorize)
+        }catch{
+          // The upstream has accepted the turn. A local copy failure must never trigger replay.
+          view.imageWarning='Hermes 已受理，本次图片未能保存为回看副本。无需重发。'
+        }
+      }
+    }
     const activeRow=p.rows.get(id)
     if(!activeRow)fail('请刷新 Hermes 会话列表。',404)
     return {id,title:activeRow.title,project:activeRow.project,projectKey:activeRow.projectKey,updatedAt:activeRow.updatedAt,
       pinned:activeRow.pinned,...view,desktop:true,runId:s.cancelling?undefined:s.runId,
       unreadReply:s.unreadAdmission===completedAdmission&&visibleAnswer(view)?s.unreadReply:undefined,
-      stop:s.unknown?'unknown':view.stop,notice:s.cancelling==='unknown'?'请重新打开会话核对停止结果。':s.unknown?'提交结果待核对，未自动重发。':view.waiting?'请在 Hermes 桌面端处理待确认事项。':''}
+      stop:s.unknown?'unknown':view.stop,notice:s.cancelling==='unknown'?'请重新打开会话核对停止结果。':s.unknown?'提交结果待核对，未自动重发。':hermesNotice(view)}
   }
   async function preview(p,row){
     const history=await p.history.read(row).catch(()=>null)
@@ -527,6 +572,7 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
     }
     const s={...row,revision:prior?.revision??1,messages:[],tools:new Map(),length:0,
       partial:!row.created&&!p.replay,notice:'',replaying:!row.created}
+    if(p.name==='hermes')s.hermesControls=new Map()
     p.sessions.set(s.sessionId,s)
     try{
       if(!row.created){
@@ -554,7 +600,7 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
   function checkText(data){
     if(typeof data.text!=='string'||(!data.text.trim()&&!data.files?.length)||data.text.length>60000)fail('请输入消息或选择附件，正文最多 60000 个字符。',400)
   }
-  async function send(p,s,data,recheck){
+  async function send(p,s,data,recheck,access){
     checkText(data)
     if(s.run||data.revision!==s.revision||s.stop==='unknown')fail('会话状态已变化，请核对后再发送。')
     const input=await preparePlatformInput(p,s.id,data,recheck,uploadStore)
@@ -571,6 +617,8 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
       .then(result=>{
         if(!result?.stopReason)throw Error()
         s.stop=result.stopReason
+        // Hermes need not send a card-close update after an unsupported RPC.
+        s.hermesControls?.clear()
         if(!['end_turn','cancelled'].includes(s.stop))s.notice='本轮提前结束，请在原平台核对。'
       }).catch(async error=>{
         if(error?.dispatched===false){
@@ -592,7 +640,11 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
         clearPermissions(s)
         s.run=false;s.runId=undefined;advance(s)
       })
-    return snapshot(s)
+    const view=snapshot(s)
+    // ACP returns the attempted transport before the prompt settles.
+    if(p.name==='hermes'&&input.receipt&&liveAccess(access))
+      view.attachmentReceipt={key:randomUUID(),items:input.receipt}
+    return view
   }
   async function selectConfig(p,s,data){
     const field=data.action==='model'?'modelConfig':'effortConfig'
@@ -624,6 +676,8 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
       fail('平台未确认所选设置，请刷新核对。',503)
     return snapshot(s)
   }
+  // Desktop and archived transcripts are returned without an attached ACP session.
+  // Keep only recently displayed answers, scoped to the current connection.
   const displayed=new WeakMap()
   function rememberAnswers(p,result,older){
     if(!p?.rows.has(result.id)||result.channel)return
@@ -661,7 +715,15 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
     return result
   }
   async function request(path,data,principal,recheck,access={}){
-    const result=await dispatch(path,data,principal,recheck,access)
+    // Loopback can reuse an older slot for chat, but never inherit that slot's image access.
+    const direct=liveAccess(access)&&typeof principal==='string'&&/^[\w-]{43}$/.test(principal)
+    const images=p=>direct&&p?.archive&&p.scope===key('platforms',home,principal)&&!closed&&!p.dead&&
+      instances.get('hermes')?.p===p&&!instances.get('hermes').retiring
+    const result=await dispatch(path,data,principal,recheck,{...access,images})
+    if(path==='/platforms/hermes'||path==='/platforms/hermes/activity'){
+      const p=instances.get('hermes')?.p
+      if(result?.epoch&&result.epoch===p?.epoch&&images(p))result.imageArchive=true
+    }
     if(result?.epoch&&Array.isArray(result.rows))result.capabilities=capabilities(result,access)
     if(result?.capabilities&&liveAccess(access)&&/^\/platforms\/antigravity(?:\/|$)/.test(path))
       result.capabilities.liveUpdates=true
@@ -670,11 +732,34 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
     }
     if(result?.id&&Array.isArray(result.messages)){
       rememberAnswers(instances.get(path.split('/')[2])?.p,result,data?.action==='older')
+      if(access.proxy&&path.startsWith('/platforms/hermes/')&&!result.desktop){
+        if(result.permission){
+          delete result.permission
+          result.phase='正在处理'
+        }
+        if(result.notice)result.notice='请在直连的主控端查看会话状态。'
+      }
       if(data?.action!=='older'&&!result.channel)result.attachments=true
       // Project only the browser copy. Replayed text and history signatures
       // must retain their original values for the next revision check.
+      if(path.startsWith('/platforms/hermes/')){
+        const slot=instances.get('hermes'),p=slot?.p
+        const authorized=liveAccess(access)
+        if(authorized&&(result.attachmentReceipt||result.messages.some(m=>m.attachmentKey)))
+          await access.authorize()
+        const current=authorized&&!closed&&!slot?.retiring&&instances.get('hermes')===slot&&slot?.p===p&&!p?.dead
+        if(!current||data?.action!=='send'||!data.files)delete result.attachmentReceipt
+        const proofs=result.messages.map(m=>m.imageProof)
+        result.messages=projectAttachmentReceipts(current?p:undefined,result)
+        if(current&&images(p)&&!result.channel&&proofs.some(Boolean)){
+          await p.archive.project(result.id,result.messages,proofs,async()=>{
+            await access.authorize()
+            if(!images(p))fail('请重新打开会话。',403)
+          }).catch(()=>{}) // Stale or unavailable copies never block reading the transcript.
+        }
+      }
       result.messages=result.messages.map(m=>m.role==='user'&&typeof m.text==='string'
-        ?{...m,text:peerText(m.text)}:m)
+        ?{...m,text:peerText(path.startsWith('/platforms/hermes/')?withoutHermesImagePaths(m.text):m.text)}:m)
     }
     return result
   }
@@ -710,9 +795,34 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
     if(!match||!found[match[1]])fail('未发现该平台。',404)
     const [,name,id,version]=match
     const action=data?.action
+    if(inspection(action)){
+      if(name!=='hermes'||!id||version!==undefined||typeof data.epoch!=='string'||Object.keys(data).length!==2)
+        fail('无效的 Hermes 查询。',400)
+      if(!liveAccess(access)||typeof principal!=='string'||!/^[\w-]{43}$/.test(principal))
+        fail('请使用同账号直连入口。',403)
+    }
+    if(providerRequest(data)){
+      if(path!=='/platforms/hermes'||!validProviderRequest(data))fail('无效的供应商请求。',400)
+      if(!liveAccess(access)||typeof principal!=='string'||!/^[\w-]{43}$/.test(principal))
+        fail('请使用同账号直连入口。',403)
+    }
+    if(imageActions.has(action)){
+      validateImageAction(name,id,version,data)
+      if(!liveAccess(access))fail('请使用目标主机的直接入口。',403)
+    }
+    if(action==='steer'){
+      if(name!=='hermes'||!id||version!==undefined||!validHermesSteer(data))fail('无效的追加指令。',400)
+      if(!liveAccess(access))fail('请使用目标主机的直接入口。',403)
+    }
+    if(action==='answer'){
+      if(name!=='hermes'||!id||version!==undefined||!validHermesAnswer(data))fail('无效的澄清答复。',400)
+      if(!liveAccess(access))fail('请使用目标主机的直接入口。',403)
+    }
     if(data?.files!==undefined&&(action!=='send'||!id||version!==undefined))fail('附件只能随消息发送。',400)
     const automatic=action==='ensure'
     const connecting=automatic||action==='connect'
+    const target=action==='connect'&&name==='hermes'&&!access.proxy&&
+      typeof data.target==='string'&&/^[A-Za-z0-9_-]{43}$/.test(data.target)?data.target:undefined
     const folder=['browse','create','add'].includes(action)
     if((connecting||folder||action==='new')&&id)fail('无效的平台操作。',400)
     if(access.proxy&&(automatic||folder||data?.projectKey!==undefined))fail('请使用目标主机的直接入口。',403)
@@ -728,6 +838,11 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
     if(slot?.local&&access.proxy)fail('请在目标主机直接访问此连接。',403)
     if(!slot)fail('请重新连接当前平台。',403)
     if(slot.scope!==scope)fail('该平台已在另一设备上连接，请先在原设备断开。',403)
+    if(inspection(action)){
+      const p=slot.p
+      return inspectHermes(p,id,action,access.authorize,()=>!!p?.desktop&&p.epoch===data.epoch&&
+        p.scope===key('platforms',home,principal)&&!closed&&!slot.retiring&&!p.dead&&instances.get(name)===slot&&slot.p===p)
+    }
     if(action==='quota'){
       if(id||name!=='antigravity'||
          Object.keys(data).some(k=>k!=='action'&&k!=='epoch'))fail('无效的平台操作。',400)
@@ -750,13 +865,15 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
     if(connecting&&slot.starting){
       await slot.starting
       if(slot!==instances.get(name)||slot.p?.dead)fail('连接已变化，请重新打开。')
-      return listing(slot.p)
+      if(!target||!slot.p.desktop)return listing(slot.p)
     }
     if(poll){
       if(!slot.p||slot.p.dead)fail('平台连接已断开，请重新连接。',503)
       refresh(slot)
       return listing(slot.p)
     }
+    if(slot.busy&&action==='answer')return {answerStatus:slot.answering?'unknown':'busy'}
+    if(slot.busy&&action==='steer')return {steerStatus:slot.steering===data.steerId?'unknown':'busy'}
     if(slot.busy)fail('上一项操作仍在进行。')
     // A detail GET immediately follows each list poll. Only mutations invalidate
     // the pending catalog, otherwise a slow gateway never updates other rows.
@@ -771,6 +888,10 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
             const first=await list(fresh,false)
             slot.p=fresh
             paused.delete(pauseKey)
+            if(target&&fresh.desktop){
+              await recoverHermesTarget(fresh,target,catalog)
+              return listing(fresh)
+            }
             return first
           }catch(error){void fresh.client.close().catch(()=>{});throw error}
         })()
@@ -778,6 +899,10 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
       }
       const p=slot.p
       if(!p||p.dead)fail('平台连接已断开，请重新连接。',503)
+      if(target&&p.desktop){
+        await recoverHermesTarget(p,target,catalog)
+        return listing(p)
+      }
       if(automatic||(action==='connect'&&data.reuse===true))return listing(p)
       if(action==='connect'){
         try{return await list(p,false)}catch(error){
@@ -788,8 +913,32 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
           throw error
         }
       }
+      if(action==='steer'){
+        if(!p.desktop||p.rows.get(id)?.channel)fail('当前会话不支持追加指令。',403)
+        return await steerHermes(slot,id,data,access)
+      }
+      if(action==='answer'){
+        if(!p.desktop||p.rows.get(id)?.channel)fail('当前会话不支持直接答复。',403)
+        slot.answering=true
+        try{return await answerHermesQuestion(slot,id,data,access)}finally{slot.answering=false}
+      }
       if(data!==undefined&&data.epoch!==p.epoch)fail('连接已更新，请刷新后再操作。')
       if(data!==undefined&&typeof data.action!=='string')fail('缺少操作名称。',400)
+      if(providerRequest(data)){
+        const check=()=>{
+          if(!p.desktop||p.scope!==key('platforms',home,principal)||closed||slot.retiring||p.dead||
+              instances.get(name)!==slot||slot.p!==p||p.epoch!==data.epoch)fail('请重新直连 Hermes 桌面网关。',403)
+        }
+        check()
+        return await manageProviders(p,data,async()=>{await access.authorize();check()})
+      }
+      if(imageActions.has(action)){
+        if(!access.images(p))fail('请从同账号直连 Hermes 桌面网关。',403)
+        return await p.archive.action(id,data,async()=>{
+          await access.authorize()
+          if(!access.images(p)||p.epoch!==data.epoch)fail('图片访问权限已变化。',403)
+        })
+      }
       let cwd
       if(folder||data?.projectKey!==undefined){
         if(!capabilities(p,access).projects)fail('请在目标主机的直接入口选择项目。',403)
@@ -823,9 +972,12 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
       if(p.desktop){
         if(data!==undefined&&(!['new','open','older','send','cancel','model','effort'].includes(action)||(action==='new')!==!id||version!==undefined))
           fail('当前操作不可用。',400)
-        return await desktopView(p,id,version,data,recheck,cwd)
+        return await desktopView(p,id,version,data,recheck,cwd,access)
       }
-      if(action==='new')return await open(p,undefined,undefined,cwd)
+      if(action==='new'){
+        const view=await open(p,undefined,undefined,cwd)
+        return name==='hermes'&&cwd?{...view,projectSelection:'requested'}:view
+      }
       const row=p.rows.get(id)
       if(!row)fail('该会话不在当前平台列表中。',404)
       if(p.history&&!p.sessions.has(row.sessionId)){
@@ -862,7 +1014,7 @@ export function createPlatforms({discover=discoverPlatforms,runAgy,makeClient=cr
         return snapshot(s)
       }
       if((action==='model'||action==='effort')&&version===undefined)return await selectConfig(p,s,data)
-      if(action==='send')return await send(p,s,data,recheck)
+      if(action==='send')return await send(p,s,data,recheck,access)
       if(action==='cancel'&&s.run&&!s.cancelling&&data.runId===s.runId){
         clearPermissions(s)
         s.cancelling=true;s.phase='正在停止';advance(s)

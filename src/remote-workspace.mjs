@@ -16,7 +16,7 @@ function landscapeSize({width,height}) {
   return size
 }
 
-export function createRemoteWorkspace({directory, mac = createRemoteMac(), grants = createRemoteGrants({directory}), takeover = createTakeover({directory})}) {
+export function createRemoteWorkspace({directory, hermesDestination, mac = createRemoteMac(), grants = createRemoteGrants({directory}), takeover = createTakeover({directory})}) {
   return async function workspace(body, {local, principal, ip, cancelled}) {
     let device
     async function verify(live) {
@@ -59,6 +59,18 @@ export function createRemoteWorkspace({directory, mac = createRemoteMac(), grant
       return view(await mac.status())
     }
     if(takeover.active) throw fail(409,'请先恢复桌面。')
+    if(action==='hermes'){
+      if(local||device?.self||!hermesDestination)throw fail(403,'请从另一台直连设备打开 Hermes。')
+      if(Object.keys(body).length!==4||typeof id!=='string'||!/^[-\w]{43}$/.test(id)||
+          typeof body.epoch!=='string'||typeof body.ticket!=='string')throw fail(400,'无效的 Hermes 会话。')
+      const url=await hermesDestination(body,principal)
+      return view(await mac.openHermes(url,async()=>{
+        await authorize()
+        if(takeover.active||url!==await hermesDestination(body,principal))throw fail(409,'工作区已变化，请重试。')
+        await authorize()
+        if(takeover.active)throw fail(409,'请先恢复桌面。')
+      }))
+    }
     if(action==='takeover'||action==='landscape'){
       if(local||device?.self) throw fail(403,'请从另一台设备接管这台 Mac。')
       const wide=action==='landscape'

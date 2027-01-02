@@ -1,5 +1,12 @@
 import { ref, watch } from 'vue'
 
+// Blur only after submit: moving the button on pointer down can cancel the tap.
+export function dismissKeyboard(event: SubmitEvent) {
+  const field = document.activeElement
+  if (field instanceof HTMLTextAreaElement && field.form === event.currentTarget &&
+      window.matchMedia('(pointer: coarse)').matches) field.blur()
+}
+
 export function composerKeys() {
   let composing = false
   let endedAt = -Infinity

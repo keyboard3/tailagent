@@ -9,6 +9,48 @@ const threadId = randomUUID();
 const turn = { id: randomUUID(), status: 'inProgress', items: [] };
 const params = { threadId, turnId: turn.id, command: 'printf hello', cwd: '/tmp' };
 const approval = { id: 22, method: 'item/commandExecution/requestApproval', params };
+const cua = { id: 'cua-1', method: 'mcpServer/elicitation/request', params: {
+  threadId, turnId: turn.id, serverName: 'cua_repl', mode: 'form', message: 'Allow access?',
+  requestedSchema: { type: 'object', properties: {} },
+  _meta: { connector_id: 'computer-use', codex_approval_kind: 'mcp_tool_call',
+    tool_name: 'click', tool_params: { app: 'Safari' }, persist: ['session', 'always'] }
+} };
+
+test('shared Computer Use decisions are one-shot, scoped and never persisted', async () => {
+  for (const accept of [true, false]) {
+    const state = createSharedEvents(), replies = [];
+    state.receive(cua, reply => replies.push(reply));
+    const [view] = state.list(threadId, turn);
+    assert.match(view.detail, /Safari/);
+    const data = { key: view.key, turnId: turn.id, accept, mcpAction: accept ? 'accept' : 'cancel' };
+    await assert.rejects(state.answer(randomUUID(), turn, data));
+    await state.answer(threadId, turn, data);
+    assert.deepEqual(replies, [{ action: accept ? 'accept' : 'cancel', content: null,
+      _meta: accept ? null : { codex_approval_cancellation_reason: 'user' } }]);
+    await assert.rejects(state.answer(threadId, turn, data));
+  }
+});
+
+test('unrelated, device-bound, input-bearing and resolved requests cannot be approved', async () => {
+  const state = createSharedEvents();
+  for (const patch of [{ serverName: 'other' }, { mode: 'openai/userVerification' }, { environmentId: 'remote' },
+    ...[{ connector_id: 'other' }, { tool_name: '' }, { approval_presentation: {} }, { approve_disabled: true },
+      { execution_bound: true }, { 'openai/browser_client_confirmation': true }, { tool_params: { app: 'Finder' } },
+      { tool_params: { app: 'Safari', extra: 'PRIVATE_FIXTURE' } }].map(meta => ({ _meta: { ...cua.params._meta, ...meta } })),
+    { requestedSchema: { type: 'object', properties: { password: { type: 'string' } } } },
+    { _meta: { ...cua.params._meta, tool_params: {} } }, { message: 'x'.repeat(66000) }]) {
+    state.receive({ ...cua, params: { ...cua.params, ...patch } });
+    const [view] = state.list(threadId, turn);
+    assert.equal(view.desktopOnly, true);
+    assert.doesNotMatch(JSON.stringify(view), /PRIVATE_FIXTURE|Finder/);
+    await assert.rejects(state.answer(threadId, turn, { key: view.key, turnId: turn.id, accept: true, mcpAction: 'accept' }));
+    state.reset();
+  }
+  state.receive(cua);
+  const [view] = state.list(threadId, turn);
+  state.receive({ method: 'serverRequest/resolved', params: { threadId, requestId: cua.id } });
+  await assert.rejects(state.answer(threadId, turn, { key: view.key, turnId: turn.id, accept: true, mcpAction: 'accept' }));
+});
 const models = async () => ({ models: [{ id: 'a', efforts: ['low', 'high'] }] });
 
 const mcp = { id: 80, method: 'mcpServer/elicitation/request', params: {

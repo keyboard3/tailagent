@@ -70,6 +70,7 @@ try {
       if (path === '/api/shared/status') return await route.fulfill({json:{
         available,startup
       }})
+      if (path === '/api/push' && req.method() === 'GET') return await route.fulfill({json:{available:false}})
       const prefix = '/api/shared/workspace'
       assert.ok(path.startsWith(prefix),path)
       const target = path.slice(prefix.length)
@@ -322,6 +323,20 @@ try {
   available = true
   await page.locator('.owner-toast').waitFor({state:'hidden'})
   await page.locator('.phone-menu').first().click()
+  const settingsTrigger = page.getByRole('button',{name:'设置与账号',exact:true})
+  await settingsTrigger.click()
+  const panel=page.getByRole('dialog',{name:'设置与账号',exact:true})
+  await panel.getByRole('button',{name:'账号与用量',exact:true}).click()
+  const account=page.getByRole('dialog',{name:'Codex 账号与用量'})
+  await account.getByText('Codex 官方额度').waitFor()
+  await account.getByRole('button',{name:'关闭账号与用量'}).click()
+  await settingsTrigger.click()
+  await panel.getByRole('button',{name:'模型与供应商',exact:true}).click()
+  const providers=page.getByRole('dialog',{name:'模型与供应商',exact:true})
+  await providers.getByText(/请在 Codex 原生客户端/).waitFor()
+  assert.equal(await providers.locator('input[type="password"]').count(),0)
+  await providers.getByRole('button',{name:'返回',exact:true}).click()
+  await panel.getByRole('button',{name:'返回',exact:true}).click()
   await page.locator('.phone-new-action').click()
   await page.getByLabel('新会话草稿').fill('创建测试会话')
   const settings=page.locator('.new-intro').getByRole('group',{name:'会话设置'})
