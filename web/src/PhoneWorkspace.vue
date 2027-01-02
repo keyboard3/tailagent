@@ -80,6 +80,7 @@ type PhoneRequest = {
   canAccept?: boolean
   canAcceptForSession?: boolean
   cancelOnly?: boolean
+  elicitation?: boolean
   collaboration?: boolean
   title: string
   detail: string
@@ -1921,12 +1922,13 @@ function chooseAnswer(request: PhoneRequest, question: Question, option: string)
   answers.value[key] = option
   if (hasAnswers(request) && !manualAnswer(request)) respond(request, true)
 }
-function respond(request: PhoneRequest, accept: boolean, forSession = false) {
+function respond(request: PhoneRequest, accept: boolean, forSession = false, cancel = false) {
   if (!mayRespond(request,accept)||!activeId.value) return
   if (accept && !forSession && request.canAccept===false) return
   if (request.kind === 'question' && !hasAnswers(request)) return
   if (forSession && (!direct || !accept || !request.canAcceptForSession)) return
   const payload: Record<string, unknown> = { requestId: request.id, accept, turnId: activeId.value,
+    ...(request.elicitation ? { mcpAction: cancel ? 'cancel' : accept ? 'accept' : 'decline' } : {}),
     ...(forSession ? { forSession: true } : {}) }
   if (request.kind === 'question') {
     payload.answers = Object.fromEntries((request.questions ?? []).map(question =>
@@ -2528,9 +2530,10 @@ onBeforeUnmount(() => {
                 <p v-if="request.desktopOnly">请在电脑上的 Codex 中处理。</p>
                 <template v-else-if="request.kind === 'approval'">
                   <div class="phone-request-actions">
-                    <button class="phone-secondary" type="button" :disabled="!mayRespond(request,false)" @click="respond(request, false)">{{ request.cancelOnly ? '取消执行' : '拒绝' }}</button>
+                    <button v-if="request.elicitation" class="phone-secondary" type="button" :disabled="!mayRespond(request,false)" @click="respond(request, false, false, true)">取消</button>
+                    <button v-if="!request.elicitation || !request.cancelOnly" class="phone-secondary" type="button" :disabled="!mayRespond(request,false)" @click="respond(request, false)">{{ request.cancelOnly ? '取消执行' : '拒绝' }}</button>
                     <button v-if="direct && request.canAcceptForSession" class="phone-secondary" type="button" :disabled="!mayRespond(request)" @click="respond(request, true, true)">本次会话允许</button>
-                    <button v-if="request.canAccept !== false" class="phone-primary" type="button" :disabled="!mayRespond(request)" @click="respond(request, true)">{{ request.collaboration ? '允许本次协作' : '批准' }}</button>
+                    <button v-if="request.canAccept !== false" class="phone-primary" type="button" :disabled="!mayRespond(request)" @click="respond(request, true)">{{ request.collaboration ? '允许本次协作' : request.elicitation ? '允许本次' : '批准' }}</button>
                   </div>
                 </template>
                 <form v-else class="phone-answer" @submit.prevent="respond(request, true)">
