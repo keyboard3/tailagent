@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { ArrowLeft, Monitor, RefreshCw } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import type { CollaborationBase } from './collaborationBase'
+import { ArrowLeft, Boxes, ChevronRight, Monitor, RefreshCw } from 'lucide-vue-next'
 import AgentIcon from './AgentIcon.vue'
-import { agentDescriptions, agentGroups } from './agentCatalog'
+import { agentGroups } from './agentCatalog'
 import { names, type External, type Platform } from './platform'
 
 const props = withDefaults(defineProps<{
@@ -20,8 +21,54 @@ const props = withDefaults(defineProps<{
   canReturn: boolean
   backLabel?: string
   canOpen?: boolean
+  hasSettings?: boolean
+  collaboration?: CollaborationBase
 }>(), { canOpen: true })
-const emit = defineEmits<{ back: []; refresh: []; open: [name: Platform] }>()
+const emit = defineEmits<{ back: []; refresh: []; open: [name: Platform]; settings: [] }>()
+
+const defaultBase = computed(() => props.collaboration?.current.value)
+const canInspect = computed(() => props.collaboration?.available.value && !props.scanning && !props.opening)
+const candidate = shallowRef<Awaited<ReturnType<CollaborationBase['inspect']>>>()
+const inspecting = ref(false)
+const baseError = ref('')
+let revision = 0
+
+function resetInspection() {
+  revision++
+  inspecting.value = false
+  candidate.value = undefined
+  baseError.value = ''
+}
+
+watch([() => props.collaboration, () => props.current, () => props.host, canInspect, defaultBase],
+  resetInspection, { flush: 'sync' })
+onBeforeUnmount(resetInspection)
+
+async function inspectBase() {
+  if (!canInspect.value || inspecting.value || !props.collaboration) return
+  resetInspection()
+  const request = revision
+  inspecting.value = true
+  try {
+    const result = await props.collaboration.inspect()
+    if (request === revision) candidate.value = result
+  } catch (error) {
+    if (request === revision) baseError.value = (error as Error).message
+  } finally {
+    if (request === revision) inspecting.value = false
+  }
+}
+
+function saveBase(clear: boolean) {
+  if (!props.collaboration || (!clear && (!candidate.value || !canInspect.value))) return
+  try {
+    props.collaboration.save(clear ? undefined : candidate.value)
+    resetInspection()
+  } catch (error) {
+    resetInspection()
+    baseError.value = (error as Error).message
+  }
+}
 
 function agentRow(name: Platform) {
   const current = props.current === name
@@ -31,64 +78,106 @@ function agentRow(name: Platform) {
   const failed = detected && !blocked && !connected && props.failed.includes(name)
   const missing = name !== 'codex' && !current && !detected && !props.scanning && !props.error
   let status = ''
-  if (blocked) status = '访问受限'
+  if (current) status = '当前助手'
+  else if (blocked) status = '访问受限'
   else if (connected) status = '已连接'
   else if (failed) status = '连接失败'
-  else if (detected) status = '已检测到'
+  else if (detected) status = '已安装'
   else if (missing) status = '未检测到'
   const canOpen = !current && (name === 'codex' || (detected && !blocked && !props.scanning))
-  return { name, current, failed, missing, status, canOpen }
+  return { name, current, detected, failed, missing, status, canOpen }
 }
 
-const groups = computed(() => agentGroups.map(({ title, agents }) => {
+const catalog = computed(() => agentGroups.map(({ title, agents }) => {
   const rows = agents.filter(name => {
-    if (name === 'codex') return true
+    if (name === 'codex' || props.current === name) return true
     if (name === 'dshphone') return props.supported.includes(name) && props.detected.includes(name)
-    return props.current === name || props.supported.includes(name)
+    return props.supported.includes(name)
   }).map(agentRow)
   return { title, rows }
-}).filter(group => group.rows.length))
+}))
+const groups = computed(() => catalog.value.map(({ title, rows }) => ({
+  title, rows: rows.filter(row => row.name === 'codex' || row.current || row.detected)
+})).filter(group => group.rows.length))
+const missing = computed(() => catalog.value.flatMap(group => group.rows.filter(row => row.missing)))
 </script>
 
 <template>
   <div class="agent-management">
     <div class="settings">
-      <button v-if="canReturn" class="back" @click="emit('back')">
-        <ArrowLeft :size="16" />{{ backLabel || '返回会话' }}
-      </button>
       <header>
-        <div>
-          <h1>智能体管理</h1>
-          <div class="host"><Monitor :size="15" />{{ host || '本机' }}</div>
-        </div>
-        <button :disabled="scanning || opening" @click="emit('refresh')">
-          <RefreshCw :size="14" />{{ scanning ? '检测中' : '重新检测' }}
+        <button v-if="canReturn" class="back" :aria-label="backLabel || '返回会话'" @click="resetInspection(); emit('back')">
+          <ArrowLeft :size="19" />
         </button>
+        <h1>智能体管理</h1>
       </header>
+      <div class="device">
+        <div class="host"><Monitor :size="15" />{{ host || '本机' }}</div>
+        <button :disabled="scanning || opening" @click="resetInspection(); emit('refresh')">
+          {{ scanning ? '检测中' : '重新检测' }}<RefreshCw :size="14" />
+        </button>
+      </div>
       <p v-if="!scanning && (error || openError)" class="issue" role="alert">{{ error || openError }}</p>
       <p v-if="opening" role="status">正在打开助手…</p>
       <p v-else-if="!scanning && !canOpen" role="status">当前无法切换助手</p>
       <section v-for="group in groups" :key="group.title">
         <h2>{{ group.title }}</h2>
-        <div v-for="row in group.rows" :key="row.name" class="agent-row"
-          :class="{ missing: row.missing }" :data-agent="row.name">
+        <div v-for="row in group.rows" :key="row.name" class="agent-row" :data-agent="row.name">
           <span class="icon"><AgentIcon :name="row.name" /></span>
           <div class="identity">
-            <div class="name">
-              {{ row.name === 'hermes' ? 'Hermes Agent' : names[row.name] }}
-              <span v-if="row.current" class="current">当前助手</span>
-            </div>
-            <span class="description">{{ agentDescriptions[row.name] }}</span>
+            <div class="name">{{ names[row.name] }}</div>
+            <span v-if="row.status" class="status" :class="{ issue: row.failed }">{{ row.status }}</span>
           </div>
-          <span class="status" :class="{ issue: row.failed }">{{ row.status }}</span>
           <div class="action">
-            <button v-if="row.current && canReturn" class="primary" @click="emit('back')">返回会话</button>
-            <button v-else-if="row.canOpen" :disabled="!canOpen" @click="emit('open', row.name)">
+            <button v-if="row.current && canReturn" @click="resetInspection(); emit('back')">返回会话</button>
+            <button v-else-if="row.canOpen" :disabled="!canOpen" @click="resetInspection(); emit('open', row.name)">
               {{ row.failed ? '打开重试' : '打开' }}
             </button>
           </div>
         </div>
+        <button v-if="hasSettings && group.rows.some(row => row.current)" type="button"
+          class="model-settings" :disabled="opening" @click="resetInspection(); emit('settings')">
+          <Boxes :size="17" />模型与供应商<ChevronRight :size="16" />
+        </button>
       </section>
+      <section v-if="collaboration && (collaboration.available.value || defaultBase)" class="base">
+        <h2>协作基座</h2>
+        <p>仅在此浏览器生效，只影响新交接。每次交接仍需确认。</p>
+        <div v-if="defaultBase">
+          默认 Hermes · {{ defaultBase.profile }}
+        </div>
+        <p v-if="!collaboration.available.value">当前无法核对 Hermes 配置</p>
+        <div v-if="candidate" role="status">
+          已核对 Hermes · {{ candidate.profile }}
+        </div>
+        <p v-if="candidate && defaultBase && candidate.profile === defaultBase.profile">
+          {{ candidate.destination === defaultBase.destination ? '已是默认基座。' : '配置名称相同，但目标已变化。请确认是否替换。' }}
+        </p>
+        <p v-if="baseError" class="issue" role="alert">{{ baseError }}</p>
+        <div class="base-actions">
+          <button v-if="candidate" :disabled="candidate.destination === defaultBase?.destination && candidate.profile === defaultBase?.profile" data-testid="base-save" class="primary" @click="saveBase(false)">
+            {{ defaultBase ? '替换默认基座' : '设为默认基座' }}
+          </button>
+          <button v-else-if="collaboration.available.value" data-testid="base-inspect"
+            :disabled="!canInspect || inspecting" @click="inspectBase">
+            {{ inspecting ? '核对中…' : '核对 Hermes 配置' }}
+          </button>
+          <button v-if="candidate || inspecting" @click="resetInspection">取消</button>
+          <button v-if="defaultBase" data-testid="base-clear" @click="saveBase(true)">清除默认</button>
+        </div>
+      </section>
+      <details v-if="missing.length" class="missing">
+        <summary>
+          <ChevronRight :size="16" aria-hidden="true" />
+          未检测到的助手 <span>{{ missing.length }}</span>
+        </summary>
+        <div v-for="row in missing" :key="row.name" class="agent-row" :data-agent="row.name">
+          <span class="icon"><AgentIcon :name="row.name" /></span>
+          <div class="name">{{ names[row.name] }}</div>
+          <span class="status">{{ row.status }}</span>
+        </div>
+      </details>
+      <p class="note">切换助手后会进入它自己的会话。不会自动转发当前对话。</p>
     </div>
   </div>
 </template>
@@ -121,94 +210,103 @@ const groups = computed(() => agentGroups.map(({ title, agents }) => {
   --issue: #ffa5a8;
 }
 .settings {
-  max-width: 784px;
+  --pad: clamp(18px, 5cqw, 40px);
+  max-width: 720px;
   margin: auto;
-  padding: clamp(24px, 6vh, 60px) clamp(18px, 5cqw, 40px) 48px;
+  padding: env(safe-area-inset-top) max(var(--pad), env(safe-area-inset-right))
+    max(24px, env(safe-area-inset-bottom)) max(var(--pad), env(safe-area-inset-left));
   overflow-wrap: anywhere;
 }
-header, .host, button, .name {
+header, .host, button, .device {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
-header { justify-content: space-between; gap: 16px; }
+header {
+  min-height: 60px;
+  border-bottom: 1px solid var(--divider);
+}
+.device { margin-top: 10px; justify-content: space-between; }
 h1, h2 { margin: 0; font-weight: 600; }
-h1 { font-size: 26px; letter-spacing: -.025em; }
-h2 { font-size: 15px; padding-bottom: 10px; border-bottom: 1px solid var(--divider); }
-section { margin-top: 34px; }
-.host, .description, .status, p { color: var(--secondary); font-size: 13px; }
-.host { margin-top: 6px; }
+h1 { font-size: 17px; }
+h2 { font-size: 15px; }
+section { margin-top: 28px; }
+.device, .status, p { color: var(--secondary); font-size: 13px; }
+.host { min-width: 0; }
 .host svg { flex: none; }
 button {
   flex: none;
   justify-content: center;
-  min-height: 32px;
+  min-height: 38px;
   padding: 5px 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--page);
+  border-radius: 20px;
+  background: transparent;
   color: var(--text);
   font: inherit;
   font-size: 13px;
   font-weight: 500;
 }
-button:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 button:disabled { opacity: .55; }
 button:enabled:hover { background: var(--hover); }
-.back { margin: 0 0 24px -8px; padding-inline: 8px; border: 0; color: var(--secondary); }
-.primary { background: var(--text); color: var(--page); border-color: transparent; }
-.primary:enabled:hover { background: var(--text); opacity: .85; }
+.back, .device button { padding: 0 8px; border: 0; min-height: 44px; margin-inline: -8px; color: inherit; }
+.back { min-width: 40px; border-radius: 10px; }
 .agent-row {
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) auto 84px;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 14px;
-  padding: 16px 0;
+  gap: 13px;
+  min-height: 80px;
+  padding: 14px 0;
   border-bottom: 1px solid var(--divider);
 }
 .icon { display: grid; place-items: center; }
-.icon :deep(.agent-icon) { width: 24px; height: 24px; }
-.name { flex-wrap: wrap; font-weight: 500; }
-.current { font-size: 11px; padding: 1px 6px; background: var(--hover); border-radius: 5px; }
-.description { display: block; margin-top: 2px; }
-.action { display: flex; justify-content: flex-end; }
-.action:empty { display: none; }
-.action button { min-width: 64px; }
+.icon :deep(.agent-icon) { width: 25px; height: 25px; }
+.name { font-size: 15px; font-weight: 500; }
+.status { display: block; margin-top: 3px; }
+.action button { min-width: 54px; }
 .issue { color: var(--issue); }
-.missing { color: var(--secondary); }
-.missing .icon { opacity: .55; filter: grayscale(1); }
-@media (max-width: 767px), (pointer: coarse) {
-  .settings {
-    padding: calc(env(safe-area-inset-top) + 10px) max(18px, env(safe-area-inset-right))
-      calc(env(safe-area-inset-bottom) + 24px) max(18px, env(safe-area-inset-left));
-  }
-  button { min-height: 44px; font-size: 14px; border-radius: 12px; }
-  .back { margin-bottom: 10px; }
-  header { gap: 8px; }
-  header:first-child { padding-top: 16px; }
-  header > div { min-width: 0; }
-  h1 { font-size: 24px; }
-  h2 { font-size: 14px; color: var(--secondary); }
-  section { margin-top: 24px; }
-  .action button { min-width: 68px; }
+.missing { margin-top: 12px; color: var(--secondary); }
+.missing summary {
+  display: flex; align-items: center; gap: 8px; min-height: 44px;
+  cursor: pointer; list-style: none; font-weight: 500;
 }
+.missing summary::-webkit-details-marker { display: none; }
+.missing summary:hover { color: var(--text); }
+.missing summary:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.missing[open] summary svg { transform: rotate(90deg); }
+.missing .agent-row { min-height: 56px; padding-block: 8px; }
+.missing .status { margin: 0; }
+.missing .icon { opacity: .55; filter: grayscale(1); }
+.model-settings {
+  width: 100%;
+  min-height: 55px;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--divider);
+  justify-content: flex-start;
+  padding-inline: 3px;
+  gap: 15px;
+  font-size: 14px;
+  font-weight: 400;
+}
+.model-settings svg:last-child { margin-inline-start: auto; color: var(--secondary); }
+.note { margin: 18px 0 0; line-height: 1.75; }
+.base { border-bottom: 1px solid var(--divider); padding-bottom: 16px; }
+.base p { margin: 6px 0; }
+.base-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.base-actions .primary { background: var(--text); color: var(--page); }
+.base-actions .primary:enabled:hover { background: var(--text); opacity: .85; }
 @container (max-width: 560px) {
-  .agent-row { grid-template-columns: 28px minmax(0, 1fr) auto; gap: 3px 10px; padding: 14px 0; }
-  .icon { align-self: start; padding-top: 1px; }
-  .name { font-size: 15px; font-weight: 600; gap: 5px; }
-  .current { display: none; }
-  .description { line-height: 1.4; }
-  .status { grid-column: 2; font-size: 12px; }
-  .status:empty { display: none; }
-  .action { grid-area: 1 / 3 / 3; }
-  .action button { padding-inline: 10px; }
-  .agent-row:has(.action:empty) .identity { grid-column: 2 / -1; }
+  header { margin-inline: calc(-1 * var(--pad)); padding-inline: var(--pad); }
+  .agent-row { gap: 12px; }
+  section { margin-top: 18px; }
 }
 @container (max-width: 359px) {
-  .settings { padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right)); }
-  .agent-row { column-gap: 7px; }
+  .settings { --pad: 14px; }
+  .agent-row { gap: 7px; }
   .name { font-size: 14px; }
-  h1 { font-size: 21px; }
-  .action button { padding-inline: 8px; }
+  .action button { padding-inline: 9px; }
 }
 </style>

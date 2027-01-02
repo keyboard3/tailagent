@@ -104,6 +104,7 @@ async function scene(mobile,desktop,companion=false,retry=false){
     assert.equal(loads,desktop?(retry?2:1):0)
     if(mobile)await button('会话列表').click()
     assert.equal(queries,0)
+    await button('设置与账号').click()
     await button('账号与用量').click()
     const panel=page.locator('dialog.platform-panel[open]')
     await panel.getByText('Antigravity CLI 账号额度',{exact:true}).waitFor()

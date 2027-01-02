@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -120,6 +120,7 @@ test('rejects unsafe IDs, symbolic links and non-private store directories', asy
   await assert.rejects(store.save(thread, client, [textFile]), status(500));
   await rm(root);
   await mkdir(root, { mode: 0o755 });
+  await chmod(root, 0o755); // Ensure a restrictive umask cannot make this fixture private.
   await assert.rejects(store.save(thread, client, [textFile]), status(500));
   await rm(root, { recursive: true });
   await mkdir(root, { mode: 0o700 });

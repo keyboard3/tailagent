@@ -1,0 +1,74 @@
+.platform-menu {
+  --menu-border: light-dark(#e3e3e3, #404040);
+  --menu-hover: light-dark(#f4f4f4, #303030);
+  --menu-active: light-dark(#ededed, #363636);
+  --menu-surface: light-dark(#fff, #242424);
+  position: relative;
+  z-index: 5;
+  flex: none;
+  margin: 4px 12px 8px;
+  min-width: 0;
+  color: light-dark(#202020, #efefef);
+}
+.platform-menu button {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 44px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  padding: 0 12px;
+  width: 100%;
+  font-size: 14px;
+  color: inherit;
+  text-align: start;
+}
+.platform-menu button:enabled:hover { background: var(--menu-hover); }
+.platform-menu button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.platform-menu button:disabled { opacity: .55; }
+.platform-current strong {
+  font-size: 16px;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.platform-current svg { flex: none; }
+.platform-current svg:last-child { color: var(--muted); }
+.platform-current .turned { transform: rotate(180deg); }
+.platform-choices {
+  position: absolute;
+  top: calc(100% + 4px);
+  inset-inline: 0;
+  padding: 7px;
+  border-radius: 16px;
+  border: 1px solid var(--menu-border);
+  background: var(--menu-surface);
+  box-shadow: 0 12px 36px #0002, 0 2px 8px #0001;
+  max-height: 70dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.group-title, .platform-choices p { padding: 8px 11px; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.platform-choices p { margin: 0; }
+.platform-choices button span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.platform-choices button[aria-pressed=true] { background: var(--menu-active); }
+.platform-choices button svg:last-child { color: var(--muted); }
+.platform-choices .manage { position: relative; margin-top: 12px; }
+.platform-choices .manage::before {
+  content: "";
+  position: absolute;
+  inset: -6px 6px auto;
+  height: 1px;
+  background: var(--menu-border);
+}
+.platform-menu.compact { position: static; margin: 0; flex: 1; z-index: auto; }
+.compact .platform-current { gap: 7px; padding-inline: 10px; background: var(--menu-surface); border: 1px solid var(--menu-border); }
+.compact .platform-current strong { flex: 1; font-size: 14px; }
+.compact .platform-current[aria-expanded=true] { border-color: var(--muted); }
+.compact .platform-choices { z-index: 5; top: calc(100% + 7px); }
+@media (min-width: 768px) {
+  .platform-choices button { min-height: 38px; }
+  .platform-current { min-height: 40px; }
+}

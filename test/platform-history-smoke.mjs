@@ -12,7 +12,7 @@ async function scene(companion,mobile){
   const page=await browser.newPage({...mobile?devices['Pixel 7']:{viewport:{width:1280,height:850}},serviceWorkers:'block'})
   page.setDefaultTimeout(6500)
   page.on('pageerror',err=>errors.push(err))
-  const asset=createWebAssets({dist:fileURLToPath(new URL(companion?'../platform-companion/dist/':'../dist/',import.meta.url))})
+  const asset=createWebAssets({dist:(!companion&&process.env.PLATFORM_EXPERIENCE_SMOKE_DIST)||fileURLToPath(new URL(companion?'../platform-companion/dist/':'../dist/',import.meta.url))})
   const rows=Array.from({length:9},(_,i)=>({id:String(i).repeat(43),project:'demo',
     projectKey:(i===8?'BBBBBB':'AAAAAA').repeat(6),title:'原始会话 '+i,updatedAt:1750000010-i,running:false}))
   const api=companion?'/api/platforms':'/api/owner/platforms'
@@ -71,6 +71,14 @@ async function scene(companion,mobile){
     await groups.first().waitFor()
     assert.equal(await groups.count(),2)
     assert.notEqual(await groups.first().innerText(),await groups.last().innerText())
+    assert.equal(await items.count(),7)
+    const search=page.getByLabel('搜索会话',{exact:true})
+    assert.equal(await search.count(),0)
+    await enter('搜索会话')
+    await search.fill('原始会话 8')
+    assert.equal(await items.count(),1)
+    await enter('清空搜索')
+    await enter('关闭搜索')
     assert.equal(await items.count(),7)
     await page.locator('.ext-more').click()
     assert.equal(await items.count(),9)

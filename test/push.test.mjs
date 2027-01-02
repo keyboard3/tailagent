@@ -139,7 +139,7 @@ test('validates requests, bounds devices, and keeps push state private', async t
     assert.equal((await stat(root)).mode & 0o777, 0o700);
     assert.equal((await stat(join(root, 'state.json'))).mode & 0o777, 0o600);
   }
-  assert.deepEqual(Object.keys(service).sort(), ['close', 'handle', 'publicKey']);
+  assert.deepEqual(Object.keys(service).sort(), ['close', 'handle', 'hermes', 'publicKey']);
   assert.equal(service.publicKey.length, 87);
   const request = { action: 'subscribe', subscription: device };
   for (const endpoint of [

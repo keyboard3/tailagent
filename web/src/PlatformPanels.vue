@@ -6,6 +6,7 @@ export type ProjectRequest = {action:'browse'|'add'; key?:string}
 </script>
 
 <script setup lang="ts">
+import HermesUsage from './HermesUsage.vue'
 import AgyQuota from './AgyQuota.vue'
 import ProjectSearch, { matchingProjects } from './ProjectSearch.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
@@ -15,6 +16,8 @@ type Project = {key:string; name:string}
 type FolderChoice = Project & {root:boolean}
 const props = defineProps<{
   panel?:'projects'|'account'; platform:string; source:string; account?:boolean
+  transport?:Capabilities['transport']; modelHint?:string
+  usageKey?:string; requestUsage?:()=>Promise<any>
   requestQuota?:()=>Promise<any>
   session?:{title:string; info?:SessionInfo}; disabled:boolean
   request:(body:ProjectRequest)=>Promise<{folders?:FolderChoice[]; limited?:boolean; project?:Project}>
@@ -33,8 +36,25 @@ const visibleFolders = computed(() => matchingProjects(folders.value,search.valu
 const recent = ref<(Project & {parent:string})[]>([])
 const filtered = computed(() => matchingProjects(recent.value,search.value))
 const selected = ref<Project>()
+const hermes = computed(()=>props.platform==='Hermes')
 const title = computed(()=>props.panel==='account' ? props.platform+' 账号与用量' :
-  mode.value?'添加已有项目':'选择项目')
+  mode.value?'添加已有项目':hermes.value?'选择工作目录':'选择项目')
+
+// Keep duplicate root labels stable across searches and repeated browsing in this connection.
+const rootLabels = new Map<string,string>()
+function labelRoots(roots:FolderChoice[]){
+  for(const dir of roots){
+    if(rootLabels.has(dir.key))continue
+    const sameName=roots.filter(root=>root.name===dir.name)
+    if(sameName.length<2)continue
+    const number=1+sameName.filter(root=>rootLabels.has(root.key)).length
+    rootLabels.set(dir.key,'同名根目录 '+number)
+  }
+}
+function folderLabel(dir:FolderChoice){
+  const label=rootLabels.get(dir.key)
+  return label?dir.name+'（'+label+'）':dir.name
+}
 
 function reset(){
   mode.value = false
@@ -66,6 +86,7 @@ async function browse(path:FolderChoice[]=[]){
     const result=await props.request({action:'browse',...(key?{key}:{})})
     if(!Array.isArray(result.folders)||!result.folders.every(dir=>validProject(dir)&&typeof dir.root==='boolean'))
       throw Error('未收到完整的目录列表，请重试。')
+    if(hermes.value&&!path.length)labelRoots(result.folders)
     mode.value = true
     trail.value=path
     folders.value=result.folders
@@ -81,11 +102,13 @@ async function register(){
   error.value=''
   try{
     const {project}=await props.request({action:'add',key:dir.key})
-    if(!validProject(project))throw Error('未能确认项目，请重新浏览目录。')
+    if(!validProject(project)||(hermes.value&&project.name!==dir.name))
+      throw Error('未能确认项目，请重新浏览目录。')
     const parents=trail.value.slice(0,-1)
-    const parent=parents.map(p=>p.name).join(' / ')
+    const parent=parents.map(folderLabel).join(' / ')
     selected.value=project
-    recent.value=[{...project,parent},...recent.value.filter(p=>p.key!==project.key)].slice(0,12)
+    recent.value=[{...project,parent},...recent.value.filter(p=>p.key!==project.key&&
+      !(hermes.value&&p.name===project.name&&p.parent===parent))].slice(0,12)
     reset()
   }catch(e){
     error.value=e instanceof Error?e.message:'未能确认项目，请重新浏览目录。'
@@ -129,6 +152,7 @@ const info = computed(()=>{
             <div><dt>来源</dt><dd>{{ source }}</dd></div>
           </dl>
           <AgyQuota v-if="requestQuota" :request="requestQuota" />
+          <HermesUsage v-else-if="requestUsage" :key="usageKey" :request="requestUsage" :disabled="disabled" />
           <p v-else-if="!account">当前连接未提供账号身份和剩余额度，请在 {{ platform }} 中查看。</p>
           <h3>当前会话</h3>
           <p v-if="!session">打开会话后可查看平台提供的模型和用量。</p>
@@ -143,16 +167,23 @@ const info = computed(()=>{
             </dl>
             <p v-else>这段会话还没有可显示的模型或用量信息。</p>
           </template>
+          <p v-if="modelHint">{{ modelHint }}</p>
         </template>
         <template v-else>
           <p v-if="error" role="alert">{{ error }}</p>
+          <template v-if="hermes">
+            <p>仅用于新会话。本次连接内可复用，30 分钟未使用后需重新选择。</p>
+            <p v-if="transport==='acp'">ACP 会收到目录请求，实际工作目录需在 Hermes 中核对。</p>
+          </template>
           <template v-if="mode">
-            <p>{{ trail.map(dir=>dir.name).join(' / ') || '选择电脑上的目录' }}</p>
+            <p>{{ trail.map(folderLabel).join(' / ') || (hermes?'选择开发目录，再进入要使用的子目录。':'选择电脑上的目录') }}</p>
             <button v-if="here && !here.root && !search.trim()" type="button" class="confirm"
               :disabled="busy||disabled" @click="register">将此文件夹添加为项目</button>
             <button v-for="dir in visibleFolders" :key="dir.key" type="button" class="row" :disabled="busy||disabled"
               @click="browse([...trail,dir])">
-              <Folder :size="18"/><span dir="auto">{{ dir.name }}</span><ChevronRight :size="16"/>
+              <Folder :size="18"/>
+              <span dir="auto">{{ dir.name }}<small v-if="rootLabels.has(dir.key)">{{ rootLabels.get(dir.key) }}</small></span>
+              <ChevronRight :size="16"/>
             </button>
             <p v-if="search.trim() && !visibleFolders.length" role="status">没有匹配的文件夹</p>
             <p v-else-if="!folders.length">{{ here?'没有更多子目录':'没有可浏览的开发目录，请在电脑上配置 TAILAGENT_PROJECT_ROOTS。' }}</p>
@@ -163,7 +194,7 @@ const info = computed(()=>{
               <FolderOpen :size="18"/><span>添加已有项目</span><ChevronRight :size="16"/>
             </button>
             <p v-if="search.trim() && !filtered.length" role="status">没有匹配的项目</p>
-            <h3 v-if="filtered.length">本次连接已选项目</h3>
+            <h3 v-if="filtered.length">{{ hermes?'本次连接已选工作目录':'本次连接已选项目' }}</h3>
             <button v-for="project in filtered" :key="project.key" type="button" class="row"
               :aria-pressed="selected?.key===project.key" :disabled="busy||disabled" @click="selected=project">
               <Folder :size="18"/><span dir="auto">{{ project.name }}<small>{{ project.parent }}</small></span>

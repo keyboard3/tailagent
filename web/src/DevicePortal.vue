@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { noticeKey, parseNotice } from './notificationLink'
+import { noticeKey, parseNotice, hermesNoticeKey, parseHermesNotice, type HermesNotice } from './notificationLink'
 import { prepareShared, type SharedArrival } from './sharedNavigation'
 import { computed, shallowRef, watch, reactive, ref, nextTick, provide, onMounted, onBeforeUnmount } from 'vue'
 import { Check, Laptop, Monitor, RefreshCw, X, ChevronRight } from 'lucide-vue-next'
@@ -38,7 +38,21 @@ provide(noticeKey, scope => {
   if (pending.target.scope !== scope) { void nextTick(fallback); return }
   return { ...pending.target, fallback }
 })
+let hermesTarget:{target:HermesNotice;version:number}|undefined
+provide(hermesNoticeKey,()=>{
+  const pending=hermesTarget
+  hermesTarget=undefined
+  if(pending?.version===jumpVersion.value)return pending.target
+})
 function openNotice(value: unknown){
+  const hermes=parseHermesNotice(value)
+  if(hermes){
+    cancelSwitch()
+    inbox.value?.close()
+    switchTo(undefined,'hermes')
+    hermesTarget={target:hermes,version:jumpVersion.value}
+    return
+  }
   const target = parseNotice(value)
   if (!target) { openInbox(true); return }
   cancelSwitch()

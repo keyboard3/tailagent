@@ -157,7 +157,7 @@ export function useImmersiveConversation({ active, blocked, timeline, header, fo
   })
 
   return {
-    immersive, reveal, reset, onTouchStart, onTouchMove, onTouchEnd, onTouchCancel, onWheel, onTimelineClick,
+    immersive, reveal, reset, updateInsets, onTouchStart, onTouchMove, onTouchEnd, onTouchCancel, onWheel, onTimelineClick,
     onPointerDown, onFocus, onBlur, onCompositionStart, onCompositionEnd,
   }
 }

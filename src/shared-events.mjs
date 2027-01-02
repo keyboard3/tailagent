@@ -4,11 +4,31 @@ import { settingView } from './shared-controls.mjs';
 import { randomUUID } from 'node:crypto';
 import { cuaToolInfo } from './shared-steps.mjs';
 
-const methods = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval',
+const elicitation = 'mcpServer/elicitation/request';
+const cuaServers = new Set(['computer-use', 'cua_repl', 'node_repl']);
+const methods = new Set([elicitation, 'item/commandExecution/requestApproval', 'item/fileChange/requestApproval',
   'item/permissions/requestApproval', 'item/tool/requestUserInput']);
 const invalid = message => Object.assign(new Error(message), { statusCode: 409 });
 
 function describe({ method, params: p }, turn) {
+  if (method === elicitation) {
+    const meta = p._meta;
+    const schema = p.requestedSchema;
+    const app = meta.tool_params?.app;
+    // Only plain confirmations. Never grant persistence or answer device challenges.
+    if (p.mode !== 'form' || schema?.type !== 'object' || !schema.properties ||
+        Array.isArray(schema.properties) || typeof schema.properties !== 'object' ||
+        Object.keys(schema.properties).length || (schema.required != null &&
+        (!Array.isArray(schema.required) || schema.required.length)) ||
+        meta.codex_approval_kind !== 'mcp_tool_call' || p.environmentId != null ||
+        typeof app !== 'string' || !app.trim() || typeof meta.tool_name !== 'string' ||
+        !meta.tool_name.trim() || typeof p.message !== 'string' || !p.message.trim() ||
+        meta.approval_presentation || meta.approve_disabled || meta.execution_bound ||
+        meta['openai/browser_client_confirmation']) return;
+    return { kind: 'approval', title: '允许 Computer Use 本次操作？', canAccept: true,
+      detail: [p.message, `来源：${p.serverName}`, `工具：${meta.tool_name}`,
+        JSON.stringify(meta.tool_params, null, 2)].join('\n') };
+  }
   const reason = typeof p.reason === 'string' ? p.reason : '';
   if (method === 'item/tool/requestUserInput') {
     if (!Array.isArray(p.questions) || !p.questions.length || !p.questions.every(q =>
@@ -87,6 +107,7 @@ export function createSharedEvents() {
           (method === 'serverRequest/resolved' && p.requestId === m.id)) requests.delete(key);
       if (id != null && m.id === id) return;
     }
+    if (method === elicitation && (!cuaServers.has(p.serverName) || p._meta?.connector_id !== 'computer-use')) return;
     if (id != null && p.turnId && methods.has(method) && requests.size < 128) {
       requests.set(randomUUID(), { message, reply });
       live.refresh(threadId);
@@ -152,7 +173,9 @@ export function createSharedEvents() {
     } else {
       if (typeof data.accept !== 'boolean' || data.accept && !view.canAccept) throw invalid('请选择允许或拒绝。');
       const deny = params.availableDecisions && !params.availableDecisions.includes('decline') ? 'cancel' : 'decline';
-      result = method === 'item/permissions/requestApproval'
+      result = method === elicitation
+        ? { action: data.accept ? 'accept' : 'decline', content: data.accept ? {} : null, _meta: null }
+        : method === 'item/permissions/requestApproval'
         ? { permissions: data.accept ? params.permissions : {}, scope: 'turn' }
         : { decision: data.accept ? 'accept' : deny };
     }

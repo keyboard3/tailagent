@@ -99,6 +99,16 @@ export function createOwnerMode({sharedWorkspace=false,host=createOwnerHost(),ga
   async function recheckIdentity(ctx){
     if(ctx.principal?.key)check(await ctx.principal.recheck?.(),'请重新验证身份。',403)
   }
+  // A subscription may outlive its HTTP request. Keep only identity evidence.
+  function notificationGuard({local,principal,platformKey,generation:expected},identity){
+    const subject={local,principal}
+    return async()=>{
+      check(local ? !!identity&&identity===await platformKey?.(true)
+                  : !!principal?.key&&await principal.recheck?.(),'通知身份已变化。',403)
+      check(expected===generation&&!closing&&!transitioning&&!job&&(mode==='desktop'||workspace(subject)),
+        '通知授权已变化。',403)
+    }
+  }
   function status(ctx){
     const {local,principal}=ctx
     const mine=paired(ctx),trusted=!!principal?.key
@@ -419,7 +429,8 @@ export function createOwnerMode({sharedWorkspace=false,host=createOwnerHost(),ga
         const download=data?.action==='download'
         if(download)check(!proxy&&ctx.download&&/^\/platforms\/dshphone\/[\w-]{43}$/.test(path),'请从主机直连入口下载。',403)
         const result=await platforms.request(path,data,identity||'local',data?.files?recheckFiles:undefined,
-          {local:ctx.local===true,proxy,download,authorize:proxy?undefined:authorize})
+          {local:ctx.local===true,proxy,download,authorize:proxy?undefined:authorize,
+            notifyAuthorize:proxy?undefined:notificationGuard(ctx,identity)})
         if(download)return await ctx.download(result,authorize)
         return result
       }
@@ -668,7 +679,7 @@ export function createOwnerMode({sharedWorkspace=false,host=createOwnerHost(),ga
       const platformPoll=data===undefined&&/^[/]platforms[/](hermes|deepseek|antigravity|antigravitydesktop|dshphone)[/]activity$/.test(path)
       const agyDesktop=/^\/platforms\/antigravitydesktop(?:\/[\w-]{43}(?:\/\d{1,16})?)?$/.test(path)&&
         (data===undefined||['connect','open','disconnect'].includes(data?.action))
-      const external=control&&!Object.hasOwn(data??{},'files')&&(platformPoll||agyDesktop||/^\/platforms(?:\/(?:hermes|deepseek|antigravity|dshphone)(?:\/[\w-]{43}(?:\/\d{1,12})?)?)?$/.test(path))
+      const external=control&&!['notifications','accountUsage','subagents','providerList','providerSave','handoffPrepare','handoffSend','handoffLocate'].includes(data?.action)&&!Object.hasOwn(data??{},'files')&&(platformPoll||agyDesktop||/^\/platforms(?:\/(?:hermes|deepseek|antigravity|dshphone)(?:\/[\w-]{43}(?:\/\d{1,12})?)?)?$/.test(path))
       check(allowed||external,'此操作超出副端授权范围。',403)
       const result=await request(path,data,target)
       check(permitted(),'授权已变化，请在副端核对操作结果。',403)
@@ -676,6 +687,19 @@ export function createOwnerMode({sharedWorkspace=false,host=createOwnerHost(),ga
     }
     return Object.assign(handle,{permitted})
   }
-  return {request,legacy,close,grantDevice,restore,pushScope,pushRequests,
+  async function hermesDestination(body,principal){
+    const before=generation
+    const verify=()=>check(principal?.key&&before===generation&&!closing&&!transitioning&&!job&&
+      (mode==='desktop'||workspace({principal})),'当前设备无法打开 Hermes。',403)
+    verify()
+    activeCalls++
+    try{
+      const url=await platforms.hermesDestination(body,principal.key)
+      verify()
+      return url
+    }finally{activeCalls--}
+  }
+  return {request,legacy,close,grantDevice,restore,pushScope,pushRequests,hermesDestination,
+    setHermesPush:value=>platforms.setHermesPush(value),
     get connectionReady(){return Boolean(pushReady())},get mode(){return mode}}
 }

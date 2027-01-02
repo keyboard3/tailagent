@@ -193,6 +193,11 @@ onBeforeUnmount(()=>{
   wide.removeEventListener('change',resize)
   window.removeEventListener('pageshow',resume)
 })
+async function openSettings(){
+  const name=current.value
+  await close()
+  window.dispatchEvent(new CustomEvent('tailagent:open-settings',{detail:name}))
+}
 </script>
 
 <template>
@@ -226,7 +231,7 @@ onBeforeUnmount(()=>{
   </main>
   <dialog v-if="visible" ref="dialog" class="agent-management-dialog" aria-label="智能体管理" @cancel.prevent="close">
     <AgentManagement v-bind="management" :current="home ? undefined : current" can-return :back-label="home ? '返回列表' : '返回会话'"
-      @back="close" @open="openAgent" @refresh="scan(false,true)" />
+      :has-settings="!home && current!=='codex'" @settings="openSettings" @back="close" @open="openAgent" @refresh="scan(false,true)" />
   </dialog>
 </template>
 <style scoped>

@@ -91,6 +91,11 @@ async function scene(action, width, outcome) {
     await folder.getByRole('button', { name: /收起/ }).click()
     await check(titles.slice(0, 5))
     assert.equal(await page.locator('.phone-navigation input').count(), 0)
+    await page.getByRole('button', { name: '搜索会话', exact: true }).click()
+    await page.getByRole('searchbox', { name: '搜索会话' }).fill(titles[6])
+    assert.deepEqual(await page.locator('[data-group="搜索结果"] .phone-thread strong').allTextContents(), [titles[6]])
+    await page.getByRole('searchbox', { name: '搜索会话' }).press('Escape')
+    await check(titles.slice(0, 5))
     assert.equal(calls.length, 0)
     return page.close()
   }
@@ -106,10 +111,20 @@ async function scene(action, width, outcome) {
     await summary.click()
     assert.match(await page.locator('.tool-activity ul').textContent(), /已结束 2.*进行中 1.*修改文件.*未成功 1/)
   }
-  assert.equal(await send.evaluate(el => el.offsetWidth), 32)
+  assert.equal(await send.evaluate(el => el.offsetWidth), creating ? 32 : 34)
   const plus = page.getByRole('button', { name: '添加附件', exact: true })
   assert.equal(await plus.evaluate(el => el.offsetWidth), 32)
-  if (width > 700) {
+  if (!creating) {
+    const [field,add,submit]=await Promise.all([draft.boundingBox(),plus.boundingBox(),send.boundingBox()])
+    const center=rect=>rect.y+rect.height/2
+    assert.ok(width <= 700
+      ? add.x + add.width <= field.x && Math.abs(center(add)-center(field)) <= 2 && field.y+field.height <= submit.y
+      : field.y+field.height<=add.y && Math.abs(center(add)-center(submit))<=2,
+      JSON.stringify({action,field,add,submit}))
+    if (width > 700) assert.ok(field.x <= add.x)
+    assert.ok(add.x+add.width<=submit.x && submit.x+submit.width<=field.x+field.width)
+    assert.ok(field.height>=43)
+  } else if (width > 700) {
     const [field,add,submit]=await Promise.all([draft.boundingBox(),plus.boundingBox(),send.boundingBox()])
     const center=rect=>rect.y+rect.height/2
     assert.ok(Math.abs(center(add)-center(field))<=2 && Math.abs(center(submit)-center(field))<=2,

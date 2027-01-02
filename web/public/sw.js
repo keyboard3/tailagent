@@ -1,5 +1,6 @@
 // Network requests always go directly to the application. Never cache thread data.
 const threadIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
+const hermesDestination = /^hermes\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/[\w-]{43}$/
 const inboxTitles = new Map([
   ['waitingAnswer', '有待回答的问题'],
   ['waitingApproval', '有待审批的请求'],
@@ -20,6 +21,14 @@ async function windows() {
 self.addEventListener('push', event => {
   let data
   try { data = event.data?.json() } catch { return }
+  if (data?.kind === 'hermes') {
+    if (typeof data.destination !== 'string' || !hermesDestination.test(data.destination)) return
+    event.waitUntil(self.registration.showNotification('Hermes 有新动态', {
+      body: '打开 TailAgent 查看最新状态。', icon: '/icon-192.png?v=2',
+      tag: data.destination, data: { destination: data.destination },
+    }))
+    return
+  }
   if (data?.kind === 'test') {
     event.waitUntil(self.registration.showNotification('TailAgent 测试通知', {
       body: '这台设备可以接收通知。', icon: '/icon-192.png?v=2', tag: 'tailagent-test',
@@ -84,7 +93,7 @@ self.addEventListener('notificationclick', event => {
   const direct = typeof destination === 'string' && /^[\w.:/-]{1,512}$/.test(destination)
   const inbox = eventId !== undefined
   const id = inbox ? eventId : threadId
-  if (typeof id !== 'string' || !threadIdPattern.test(id)) return
+  if (!(direct && hermesDestination.test(destination)) && (typeof id !== 'string' || !threadIdPattern.test(id))) return
   event.waitUntil((async () => {
     const [client] = await windows()
     if (client) {

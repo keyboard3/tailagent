@@ -56,7 +56,7 @@ Tap a request marked **手机可处理** to refresh the conversation and focus t
 
 If a request has expired, tap **核对请求** before acting on its replacement. If an acknowledgement is missing, this tab blocks repeat submissions while the same request is pending. **核对请求** refreshes the status without resending your response. Check the original conversation for the outcome.
 
-The inbox covers accessible threads. Codex under web control reports requests from the current turn. Desktop coverage depends on the runtime status the host reports. A waiting signal from the Hermes desktop gateway directs you to Hermes for confirmation. ACP connections do not infer pending requests. The panel flags offline authorized hosts and unavailable status feeds. Opening the inbox never grants control or approves requests.
+The inbox covers accessible threads. Codex under web control reports requests from the current turn. Desktop coverage depends on the runtime status the host reports. Quick Switch distinguishes questions, approvals and combined waits when the Hermes desktop gateway identifies them. Open Hermes to respond. Older gateways may only report a generic wait. ACP connections do not infer pending requests. The panel flags offline authorized hosts and unavailable status feeds. Opening the inbox never grants control or approves requests.
 
 ### Suggestions and questions
 
@@ -74,7 +74,11 @@ Only the latest turn can be reviewed. Finish the review before starting another 
 
 ## Windows and Mac notifications
 
-Notifications are off by default. Connect directly to the host over HTTPS and install the app on your phone’s home screen. In desktop mode, enable notifications in **本地设置** (local settings). Under web control, open **账号与用量** (account and usage) in the sidebar and enable inbox alerts. Allow the OS prompt. Enable each mode separately. After an account change or a Windows service restart, enable notifications again if prompted. Turning them off unsubscribes this device from the site.
+**Hermes** notifications have a separate switch on the main site. Connect directly to the desktop gateway with the same account over HTTPS. Open **设置与账号 → 通知 → 开启通知** in Hermes. On mobile, launch from the home screen if required. Disabling Hermes notifications leaves Codex subscriptions alone.
+
+The lock screen shows only a generic alert for new requests, completions or failures from attached conversations. Opening it rechecks the connection and conversation. Re-enable after disconnecting, restarting the service or pairing again. Delivery is best effort, with no backfill or retries.
+
+**Codex** notifications are off by default. Connect directly to the host over HTTPS and install the app on your phone’s home screen. In desktop mode, enable notifications in **本地设置** (local settings). Under web control, open **设置与账号 → 账号与用量** (account and usage) in the sidebar and enable inbox alerts. Allow the OS prompt. Enable each mode separately. After an account change or a Windows service restart, enable notifications again if prompted. Turning them off unsubscribes this device from the site.
 
 - On iOS 16.4 or later, use the installed Home Screen app and enable badges. Android launchers generally show a notification dot rather than a number. Dismissing the system notification may remove that dot independently of the in-app unread list.
 - The subscribed host checks about every ten seconds. Web control deduplicates requests by their current-turn request ID. Desktop mode keeps reply alerts and sends one reminder per thread and type of uninterrupted wait. A new wait can trigger another reminder after the previous one clears. Requests that start and end between polls may be missed.
@@ -95,6 +99,14 @@ Open the target computer’s page directly and use **＋** or paste to attach im
 
 TailAgent uses native image input when available. Documents such as PDFs and Word files, and images on connections without native image input, are saved in the target computer’s private `.local/uploads/` directory. The platform receives their absolute paths in the conversation. Reading them depends on the agent’s tools and permissions. Files may remain on disk after submission or when the outcome is uncertain. Check the original conversation before retrying.
 
+On a direct Hermes connection, each attachment shows whether it used native image input or a local path. The desktop gateway reports acceptance. ACP reports only the attempted method. Neither confirms the model read the file. If ACP later reports a failed or uncertain send, you can restore the latest attempt into an empty draft. Check the original conversation before retrying.
+
+You can enlarge recent images and save files on the sending page. Reloading clears this page cache. Connect directly to the same host and Hermes desktop gateway with the same Tailscale account to reopen or save an image from its message. The host keeps copies of new images sent through TailAgent after the gateway confirms acceptance. This feature excludes documents, ACP and connections through another host.
+
+Viewing a copy requires a complete turn receipt and a matching user message. Merged or rewritten messages, missing native image references or changes in access can prevent viewing. TailAgent never fetches images from paths in old messages. If saving a copy fails, you do not need to resend an accepted message.
+
+Use **设置与账号 → 高级设置 → 管理图片副本** in the Hermes sidebar to select batches by time, count and size, then confirm deletion. The host stores private copies in `.local/hermes-images/` with limits of 1 GiB and 10,000 files including metadata. External deletion or archiving does not automatically remove copies. Removing copies leaves Hermes messages, files on the sending page and original uploads intact.
+
 In the Codex web workspace, local and verified same-account browsers can enlarge verified uploads and assistant pictures. Browsers connected through another host cannot retrieve these images.
 
 To share an assistant screenshot, save it directly in the host installation’s `.local/previews/<thread UUID>/` and reference its absolute path in a Markdown link or image. Wrap paths containing spaces in angle brackets. PNG, JPEG, GIF and WebP files up to 8 MiB are supported. Other local links in Web control mode retain the copy-path action. This preview feature never imports them automatically.
@@ -105,13 +117,43 @@ Open the sidebar and select the current platform to see available assistants. Di
 
 The **全部会话** overview uses cached lists. Loopback and verified same-account Tailscale browsers share connections. Connections started offline stay local. Once online, disconnect and refresh the platform to share it.
 
-In Hermes or DeepSeek Harness, use **选择项目** to select or create a folder on the execution host before starting a conversation. Selections expire after 30 minutes of inactivity. **新建会话** uses the default working directory. Browsers connected through another host retain their original Codex scope and cannot manage third-party directories.
+Connect directly to the execution host and open **选择工作目录** in Hermes or **选择项目** in DeepSeek Harness. Add an existing folder and start a new conversation there. Selections expire after 30 minutes of inactivity. **新建会话** uses the default directory. Existing conversations keep their original directories. Browsers connected through another host retain their original Codex scope and cannot manage third-party directories.
+
+The Hermes desktop gateway shows **工作目录已确认** after verifying the local working directory. Over ACP, check the actual directory in Hermes after TailAgent requests it.
+
+Choose a model below the composer. During a run, **下轮预选** queues your selection for the next send. If Hermes reports a different setting, TailAgent keeps your draft and stops before sending. Select **重新核对** to check the session again. If no alternative is available, select the question mark next to the model for details. If prompted, sign in again in Hermes on the computer and reopen the session.
+
+Open **设置与账号 → 模型与供应商** at the bottom of the sidebar. You can also enter from the current assistant in agent management or from the model menu.
+
+Connect directly over HTTPS to the Hermes host with the same account. For supported desktop gateway providers, select **添加密钥** or **管理**. Check the host and profile, then enter the API key. Hermes may rotate shared credentials. Avoid concurrent edits. TailAgent neither stores a separate copy nor displays existing secrets.
+
+Each provider list permits one save and expires after five minutes. Select **刷新后管理** to refresh it and check the provider again before editing another key. Saving does not verify access, check credit or switch the current model. If the result is unknown, check Hermes before retrying. Follow the host instructions for subscriptions, managed installs, ACP, proxies or unsupported providers.
+
+For an open, non-channel session on a direct Hermes desktop gateway connection, choose **设置与账号 → 账号与用量 → 查询额度**. Hermes may contact the provider for this session’s current or next turn and query Nous. Missing data does not imply a zero balance. This does not validate a newly entered key.
+
+Use **查看子任务** in the Hermes conversation header to inspect and refresh up to 32 attributed child tasks. An empty list does not establish completion. This view provides no controls to stop or reassign work.
+
+Optionally, open **切换平台 → 智能体管理 → 协作基座** on the main site. Choose **核对 Hermes 配置**, check the host and profile, then set the default for this browser and host. Only the local Hermes desktop gateway currently qualifies. After switching profiles in Hermes, verify again and choose **替换默认基座**. Choose **清除默认** to resume manual handoffs. Switching assistants or changing the default sends nothing. Earlier tasks remain linked to their original destination.
+
+On the main site, connect directly to Codex and the Hermes desktop gateway on the same computer. In a writable Codex conversation, select text within a message and choose **交给 Hermes**. With no selection, the preview contains the entire message. Check the host, profile and editable text, especially on phones where the browser may clear the selection. Rewrite text containing `@` or starting with `/` or `!` to avoid native references or commands.
+
+Confirmation sends only the reviewed text to a new Hermes session using its default directory and permissions. Attachments, other messages and Codex permissions stay behind. Results stay in Hermes until you share them yourself.
+
+Open the handoff count below a message to see the time, profile, input method and receipt status. **已受理** means Hermes accepted the task. Choose **查看进度** to inspect the original target session. If opening fails, **重新打开** retries navigation only. If the receipt is uncertain, check Hermes before sending again.
+
+After opening Hermes from a handoff record, choose **返回 Codex 原消息** at the end of the conversation. TailAgent briefly highlights the source without sending the result to Codex. It can load up to three earlier pages. Choose **继续查找原消息** for older pages or retry a failed lookup. If switching is blocked, check for unsaved drafts or attachments. Older records without a message ID return to the conversation only. This shortcut is specific to the current visit and connection. After a reload, reopen the handoff from its record.
+
+This browser keeps up to 40 records per source conversation without storing the task text in the records. **其他交接记录** at the end of the conversation includes older records and those whose source message is hidden or unloaded. If saving fails before dispatch, the task stays unsent until you explicitly choose **仍然发送**. The temporary record lasts only for this page. If saving the final receipt fails after dispatch, reloading may leave only the pending status.
 
 **账号与用量** shows available model, provider and usage fields. Context usage and session tokens are distinct from account balances. Third-party billing and account switching are unavailable.
 
 - [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/acp-app/README.md) groups sessions by project and shows six per group by default. Native ACP replay takes priority. When ACP only supports resuming, TailAgent can preview titles, timestamps and visible dialogue from local v3/v4 logs. Both the session ID and working directory must match the current ACP listing. A successful preview defers resuming the session until you send a message.
 - Compressed history requires built-in Node.js Zstandard decompression. Previews keep up to 400 recent messages and 800,000 UTF-16 code units, excluding reasoning and raw tool records. On Node.js 20 or with oversized or unverifiable logs, only resume may be available. Titles for large logs may update after opening.
-- [Hermes](https://hermesagent.com/docs/developer-guide/acp-internals) supports loading earlier messages through its local desktop gateway. Expand groups of tool calls to see categories and known statuses. Tool arguments and outputs stay off the page. In ACP fallback mode the session list and replay depend on ACP capabilities.
+- [Hermes](https://hermesagent.com/docs/developer-guide/programmatic-integration) shows the current connection under **设置与账号 → 高级设置**. The desktop gateway supports earlier messages and expandable tool summaries. Your chat draft stays in place while you handle pending requests. ACP may show less history or fewer pending requests. If a prompt directs you back to Hermes, check it there. Dismissing a card does not confirm an answer.
+  In the Hermes session list, search loaded titles and projects. Select **更多会话** to expand the search. When reconnecting directly to the desktop gateway, TailAgent checks up to three additional pages for the same session ID. When reopening a session, it can load up to three pages of earlier messages to verify your reading position. If history has changed or is incomplete, follow the prompt to find your place manually.
+  On a direct Hermes desktop gateway connection, **补充** appears when TailAgent can verify that a task submitted through this connection is executing. Enter text, tap **补充**, then confirm. Hermes may redirect work, pause an automatic goal and withdraw its scheduled wake-ups, or handle the text in a later turn of the same task. Acknowledgement confirms receipt only. During a voice chat, a standalone stop phrase may end the voice chat without reaching the task. Supplements exclude attachments and next-turn model selections. If delivery is uncertain, check Hermes before selecting **已核对**. This does not resend the text.
+  In a direct Hermes desktop gateway session, select one option or enter a free-form answer and press **提交回答**. Leaving the page does not skip the question. Check Hermes if delivery is uncertain. Handle multiple selections, batches and approvals in Hermes.
+  On a phone authorized for the Mac’s remote workspace, **前往 Hermes 处理** opens the native session under the default profile in Chrome on the virtual display and takes you to TailRemote. **打开 Hermes** opens the app when only the instance is known. Otherwise use the remote workspace to find the window. Sign in to Hermes in Chrome and check the session and request before acting. Returning refreshes the status and leaves the window open on the Mac.
 
 Active sessions appear first, followed by verified unread replies from the current connection. Seeing a reply clears its marker. You can stop a run here only if TailAgent can verify that this instance started it. Reconnecting refreshes status without resending messages.
 

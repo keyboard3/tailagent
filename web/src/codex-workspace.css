@@ -1,0 +1,81 @@
+.sidebar-hidden { --workspace-sidebar: 0px; }
+.phone-navigation-top { flex: none; }
+.phone-navigation-title { min-height: 62px; padding: 6px 12px; }
+.phone-navigation-title :deep(.platform-menu) { flex: 1; margin: 0; }
+.phone-navigation-title :deep(.platform-choices) { min-width: min(210px, 70vw); }
+.phone-navigation-title .phone-icon { width: 34px; }
+.phone-new-action { min-height: 40px; font-weight: 450; gap: 12px; margin-block: 0; padding: 0 12px; }
+.phone-navigation-top :deep(.search-trigger) { align-items: center; }
+.phone-navigation-top :deep(.current-thread) { border: 0; background: transparent; }
+.phone-thread-list:not(.combined-list) { padding-inline: 12px; }
+.phone-group + .phone-group { border-top: 0; margin-top: 24px; }
+.phone-group h3 { margin: 14px 12px 6px; font-weight: 500; }
+.phone-group :deep(.phone-thread), .phone-folder-toggle, .phone-folder-thread {
+  min-height: 39px;
+  padding-block: 6px;
+  border-radius: 9px;
+  font-size: 14px;
+}
+.phone-folder-bar { gap: 0; }
+.phone-folder-toggle { gap: 12px; padding-inline: 12px 4px; }
+.phone-folder-toggle[aria-expanded=true] svg:first-child { transform: none; }
+.phone-folder-toggle[aria-expanded=true] svg:last-child { transform: rotate(90deg); }
+.phone-folder-toggle svg:first-child { color: var(--ink); }
+.phone-folder-add { width: 32px; min-height: 39px; }
+.phone-folder-list { margin: 0; border: 0; padding: 0; }
+.phone-folder-thread { padding-inline: 38px 12px; }
+.phone-folder-thread time, .phone-group :deep(.phone-thread time) { font-size: 12px; }
+.phone-folder-thread[aria-current] span { font-weight: 550; }
+.phone-folder-thread:hover, .phone-folder-toggle:hover { background: var(--control-hover); }
+.phone-main .phone-composer-wrap { width: min(100%, 784px); }
+.phone-main .workspace-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 0;
+  padding: 7px 11px 8px;
+  border-radius: 23px;
+}
+.workspace-composer:has(.attachment-picker) { grid-template-columns: 36px minmax(0, 1fr); }
+.workspace-composer :deep(.owner-attachments), .workspace-composer :deep(.owner-input) { display: contents; }
+.workspace-composer :deep(.owner-attachments > :is(p,ul)), .workspace-composer textarea, .phone-review-option {
+  grid-column: 1 / -1;
+}
+.workspace-composer .owner-input textarea {
+  min-height: 49px;
+  padding: 8px 7px 12px;
+  font-size: 16px;
+  line-height: 24px;
+}
+.workspace-composer :deep(.attachment-picker) { grid-column: 1; order: 1; }
+.workspace-composer :deep(.attachment-toggle) { margin-top: 0; color: var(--ink); }
+.workspace-composer .phone-tools { display: flex; order: 1; min-height: 36px; }
+.phone-tools .phone-model-options {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+}
+.phone-model-options :deep(.quick-trigger::before) { background: transparent; }
+.phone-model-options :deep(.quick-trigger[aria-expanded=true]::before) { background: var(--control-active); }
+.phone-model-options :deep(.context-usage) { margin-inline-start: auto; }
+.phone-tools .phone-stop { width: 32px; min-height: 34px; }
+.phone-tools .phone-send { width: 34px; height: 34px; }
+@media (width <= 700px) {
+  .workspace-composer :deep(.owner-input) { display: flex; align-items: center; grid-column: 1 / -1; }
+  .workspace-composer :deep(.attachment-picker) { order: 0; }
+  .workspace-composer .phone-tools, .workspace-composer .phone-note { grid-column: 1 / -1; }
+  .phone-navigation { background: var(--base); }
+  .phone-new-action, .phone-navigation-top :deep(.search-trigger),
+  .phone-group :deep(.phone-thread), .phone-folder-toggle, .phone-folder-thread { min-height: 44px; }
+  .phone-main .phone-composer-wrap { padding-inline: 10px; }
+  .phone-main .workspace-composer { padding: 6px 10px 8px; }
+  .workspace-composer .owner-input textarea { min-height: 43px; }
+  .phone-model-options { gap: 2px; }
+  .phone-model-options :deep(.quick-trigger) { width: 32px; flex-basis: 32px; }
+}
+@media (width <= 360px) {
+  .phone-model-options :deep(.effort-trigger) { flex-shrink: 1; }
+  .phone-model-options :deep(.picker-trigger) { padding-inline: 2px; }
+}

@@ -11,8 +11,8 @@ const limit=400000
 const uploadLimit=20*1024**2+128*1024
 const activity=/^\/api\/platforms\/(hermes|deepseek|antigravity)\/activity$/
 const route=/^\/api\/platforms(?:\/(hermes|deepseek|antigravity)(?:\/([\w-]{43})(?:\/(\d{1,12}))?)?)?$/
-const actions=new Set(['connect','ensure','more','new','disconnect','browse','add','create','quota'])
-const sessionActions=new Set(['open','older','read','send','cancel','model','effort','permission'])
+const actions=new Set(['connect','ensure','more','new','disconnect','browse','add','create','quota','imageInventory','imageRemove','providerList','providerSave'])
+const sessionActions=new Set(['open','older','read','send','cancel','model','effort','permission','answer','steer','accountUsage','subagents','imageRead'])
 
 export function createCompanion({host,identify=createServeIdentity(host),platforms=createPlatforms(),assets=createWebAssets({dist:fileURLToPath(new URL('../dist/',import.meta.url)),windows:true})}){
   if(!/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:10444$/.test(host))throw Error('Invalid private host')
@@ -85,6 +85,7 @@ export function createCompanion({host,identify=createServeIdentity(host),platfor
         }
         if(!data||typeof data!=='object'||Array.isArray(data))return deny()
         if(!preview&&!(match[2]?sessionActions:actions).has(data.action))return deny()
+        if(['answer','steer','accountUsage','subagents','imageRead','imageInventory','imageRemove','providerList','providerSave'].includes(data.action)&&(preview||match[1]!=='hermes'))return deny()
       }
       const recheck=async()=>{
         if((await identify(req,true))?.key!==who.key)

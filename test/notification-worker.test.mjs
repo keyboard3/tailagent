@@ -123,3 +123,32 @@ test('worker keeps reply and inbox notifications private and routes clicks only 
     tabs.push(client)
   }
 })
+
+test('Hermes notifications contain no task details and open only a valid connection destination',async()=>{
+  const origin='https://fixture.invalid'
+  const listeners={},notes=[],opened=[],messages=[]
+  const tabs=[]
+  const self={location:{origin},registration:{showNotification:(title,options)=>notes.push({title,options})},
+    clients:{matchAll:async()=>tabs,openWindow:url=>opened.push(url)},addEventListener:(key,fn)=>listeners[key]=fn}
+  runInNewContext(worker,{self,URL})
+  const fire=async(key,params)=>{
+    let done
+    listeners[key]({...params,waitUntil:promise=>{done=promise}})
+    await done
+  }
+  const send=destination=>fire('push',{data:{json:()=>({kind:'hermes',destination,details:{title:'private',text:'private'}})}})
+  const click=data=>fire('notificationclick',{notification:{data,close(){}}})
+  const destination='hermes/'+randomUUID()+'/'+'t'.repeat(43)
+  await send(destination+'/other')
+  await send('https://example.org/')
+  assert.equal(notes.length,0)
+  await send(destination)
+  assert.equal(notes.length,1)
+  assert.ok(!JSON.stringify(notes).includes('private'))
+  await click(notes[0].options.data)
+  assert.deepEqual(opened,[origin+'/#notice='+destination])
+  tabs.push({url:origin+'/',focus:()=>{},postMessage:value=>messages.push(value)})
+  await click(notes[0].options.data)
+  assert.equal(messages[0].destination,destination)
+  assert.equal(messages[0].type,'open-notice')
+})

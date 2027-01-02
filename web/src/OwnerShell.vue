@@ -5,7 +5,9 @@ import AgentManagement from './AgentManagement.vue'
 import { useManagementDialog } from './useManagementDialog'
 import { agentConnections } from './agentConnections'
 import { deviceKey } from './devices'
-import { activate, aim, navigate, receive, splitCodex, forgetDevice } from './recent'
+import { useCollaborationBase } from './collaborationBase'
+import { createHermesHandoff, hermesHandoffKey, inspectHermes, type HandoffSource } from './hermesHandoff'
+import { activate, aim, aimThread, navigate, receive, splitCodex, forgetDevice } from './recent'
 import PlatformWorkspace from './PlatformWorkspace.vue'
 import { names, platformKey, localGet, localSet, type Platform, type External } from './platform'
 import { activityKey } from './activity'
@@ -63,6 +65,7 @@ function retryStartup(){
 const startupBlockers=ref<Blocker[]>([])
 const sharedReady=ref(!!props.arrival)
 type Status = {
+  remoteWorkspace?:boolean
   sharedWorkspace?:boolean
   delegated?:boolean; role?:'read'|'control';platformOverview?:boolean
   platforms?:boolean; canChooseAccess?:boolean; threadDesktop?:boolean; host:string; mode:'desktop'|'waiting'|'phone'|'blocked'; generation:string
@@ -293,9 +296,65 @@ const automaticWaiting=computed(()=>waiting.value&&!!state.value?.automatic)
 const failed=computed(()=>state.value?.phase==='failed')
 const isPhone=computed(()=>state.value?.mode==='phone')
 const direct=computed(()=>!device&&!state.value?.delegated&&!!(state.value?.local||state.value?.trusted))
+provide('remoteWorkspaceAvailable', computed(() => direct.value && state.value?.remoteWorkspace === true))
 const pendingControl=computed(()=>busy.value||disconnected.value||!!state.value?.changing)
 const held=computed(()=>isPhone.value||state.value?.mode==='blocked')
 const label=computed(()=>device?.name ?? state.value?.host ?? (windows?'Windows':'Mac'))
+const directHermes=computed(()=>!!canManage.value&&!destroyed&&!device&&!split.value&&!busy.value&&
+  !!state.value?.platforms&&!!platformScope.value&&selectable.value.includes('hermes'))
+const collaboration=useCollaborationBase(platformScope,
+  computed(()=>directHermes.value&&managing.value&&!detecting.value&&!openingAgent.value&&!detectionError.value),
+  ()=>JSON.stringify([destroyed,platformScope.value,state.value?.generation,state.value?.scope,scanId]),
+  valid=>inspectHermes(api,valid))
+// Return navigation belongs to this verified visit only. Never index messages
+// across workspaces or carry the origin in a URL or a request to Hermes.
+type Origin={scope:string;generation:string;thread:string;source?:HandoffSource}
+let pendingOrigin:Origin|undefined
+const handoffReturn=ref<{id:string;epoch:string;message:boolean;go:()=>void}>()
+watch([platform,platformScope,shared,split,canManage,()=>state.value?.scope,()=>state.value?.generation,
+  ()=>workspace.value?.scope,()=>workspace.value?.generation],()=>{
+  handoffReturn.value=undefined
+  pendingOrigin=undefined
+},{flush:'sync'})
+provide(hermesHandoffKey,createHermesHandoff({
+  base:collaboration,
+  available:computed(()=>directHermes.value&&platform.value==='codex'&&(!shared.value||sharedReady.value)),
+  host:computed(()=>[props.localAlias||label.value,location.hostname].join(' · ')),
+  identity:()=>JSON.stringify([destroyed,platform.value,phoneSelected.value,platformScope.value,state.value?.generation,state.value?.scope,
+    workspace.value?.scope,workspace.value?.generation]),
+  scope:()=>platformScope.value,
+  api,
+  takeOrigin(scope,generation,id){
+    const origin=pendingOrigin
+    pendingOrigin=undefined
+    if(origin?.scope===scope&&origin.generation===generation&&origin.thread===id)return origin.source
+  },
+  activate(id,listing,source){
+    const workspaceState=shared.value?workspace.value:state.value
+    const thread=phoneSelected.value
+    if(!thread||!workspaceState?.scope||!workspaceState.generation)throw Error()
+    const origin:Origin={scope:workspaceState.scope,generation:workspaceState.generation,thread,source}
+    connections.handoff('hermes',listing)
+    if(devices?.autoShared.value){
+      devices.all.value=false
+      devices.filter.value='hermes'
+    }
+    choose('hermes')
+    // choose clears any previous jump. Set the exact target before Vue mounts.
+    aimThread('hermes',platformScope.value,id)
+    const go=()=>{
+      if(destroyed||platform.value!=='hermes'||handoffReturn.value?.go!==go||!canManage.value||busy.value)return
+      if(devices?.autoShared.value){
+        devices.all.value=false
+        devices.filter.value='codex'
+      }
+      choose('codex')
+      aimThread('codex',origin.scope,origin.thread)
+      pendingOrigin=origin
+    }
+    handoffReturn.value={id,epoch:listing.epoch,message:!!source,go}
+  }
+}))
 const canRelease=computed(()=>state.value?.local||state.value?.paired||state.value?.trusted)
 const canRetry=computed(()=>!!(failed.value&&(direct.value||state.value?.trusted)&&(state.value?.paired||state.value?.delegated)))
 const canCancel=computed(()=>canRelease.value&&state.value?.cancellable===true)
@@ -616,13 +675,18 @@ onMounted(async()=>{
   document.addEventListener('visibilitychange',visibility)
 })
 onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updatedTimer);document.removeEventListener('visibilitychange',visibility)})
+async function openSettings(){
+  const name=platform.value
+  await closeManager()
+  window.dispatchEvent(new CustomEvent('tailagent:open-settings',{detail:name}))
+}
 </script>
 <template>
   <dialog v-if="managing" ref="manager" class="agent-management-dialog" aria-label="智能体管理" @cancel.prevent="closeManager">
-    <AgentManagement :host="localAlias || state?.host || '本机'" :current="platform" :supported="supported"
+    <AgentManagement :collaboration="collaboration" :host="localAlias || state?.host || '本机'" :current="platform" :supported="supported"
       :detected="detectionError ? [] : installed" :connected="connections.matching('connected')" :failed="connections.matching('failed')"
       :blocked="connections.matching('blocked')" :scanning="detecting" :error="detectionError" :open-error="openError" :opening="openingAgent" can-return
-      :can-open="!!canManage && !busy && !openingAgent" @back="closeManager" @refresh="detect" @open="openManaged" />
+      :can-open="!!canManage && !busy && !openingAgent" :has-settings="(platform!=='codex' ? !!(platformScope && state?.platforms) : !!(shared && workspace || state?.scope && canEnterWorkspace(state)))" @settings="openSettings" @back="closeManager" @refresh="detect" @open="openManaged" />
   </dialog>
   <ConnectionView v-if="openingJump" title="正在打开会话"/>
   <main v-else-if="device&&!shared&&!state" class="control-landing">
@@ -632,6 +696,7 @@ onBeforeUnmount(()=>{destroyed=true;clearInterval(interval);clearTimeout(updated
   </main>
   <ConnectionView v-else-if="!shared && state?.restoring" title="正在恢复 Web 主控" message="正在核对账号和会话归属，桌面任务会继续运行。"/>
   <PlatformWorkspace v-else-if="platform !== 'codex' && platformScope && state?.platforms" :key="platform + platformScope"
+    :handoff-return="handoffReturn"
     :generation="state.generation"
     :start-new="newAgent===platform" @agent-started="emit('agent-started')" :name="platform" :scope="platformScope" :api="connections.workspaceApi" :resume="resume" :remote="!!device" />
   <PhoneWorkspace v-else-if="shared && workspace" :key="workspace.generation+':'+workspace.scope"

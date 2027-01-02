@@ -48,13 +48,15 @@ export async function preparePlatformInput(p,id,data,recheck,store){
   try{
     const entries=describeFiles(data.files)
     const native=entries.some(entry=>entry.format)&&await acceptsImages(p)
-    const images=[],blocks=[],local=[]
-    for(const {file,format} of entries){
+    const images=[],blocks=[],local=[],receipt=[]
+    for(const {file,format,name} of entries){
       if(!native||!format){
         local.push(file)
+        receipt.push({name,mode:'path'})
         continue
       }
       const image=await nativeImage(file)
+      receipt.push({name,mode:'image'})
       if(p.desktop)images.push(image)
       else blocks.push({type:'image',mimeType:image.mime,data:image.data})
     }
@@ -62,11 +64,37 @@ export async function preparePlatformInput(p,id,data,recheck,store){
     if(local.length)upload=await store.save(uploadBucket(p,id),randomUUID(),local)
     const text=withFiles(display,upload?.attachments??[])
     await recheck?.()
-    return {display,text,images,blocks,discard}
+    return {display,text,images,blocks,receipt,discard}
   }catch(e){
     await discard()
     if(e.publicMessage)throw e
     if(e.statusCode)throw uploadError(e.message,e.statusCode)
     throw uploadError('附件准备失败，未发送。',503)
   }
+}
+
+export function rememberAttachmentReceipt(p,id,canonical,key,items){
+  const receipts=p.attachmentReceipts??=new Map()
+  receipts.set(key,{id,canonical,items})
+  if(receipts.size>128)receipts.delete(receipts.keys().next().value)
+}
+
+export function projectAttachmentReceipts(p,view){
+  const row=p?.rows.get(view.id)
+  const session=p?.sessions.get(view.id)
+  const receipts=p?.desktop&&!p.dead&&row&&!row.channel&&!view.channel&&session
+    ?p.attachmentReceipts:undefined
+  const seen=new Set(),duplicates=new Set()
+  for(const {attachmentKey} of view.messages){
+    if(!receipts?.has(attachmentKey))continue
+    if(seen.has(attachmentKey))duplicates.add(attachmentKey)
+    seen.add(attachmentKey)
+  }
+  return view.messages.map(({attachmentKey:key,attachmentReceipt,imageProof,...message})=>{
+    const receipt=receipts?.get(key)
+    if(receipt&&receipt.id===view.id&&receipt.canonical===session.canonical&&
+       !duplicates.has(key)&&message.role==='user'&&typeof message.text==='string'&&message.text.trim())
+      message.attachmentReceipt={key,items:receipt.items}
+    return message
+  })
 }

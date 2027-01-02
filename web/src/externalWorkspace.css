@@ -1,0 +1,57 @@
+.external.collapsedSidebar { grid-template-columns:minmax(0,1fr); }
+.external-side .workspace-nav-title { min-height:62px; padding:6px 12px; flex:none; }
+.workspace-nav-title :deep(.platform-menu), .workspace-nav-title .phone-switches { flex:1; min-width:0; margin:0; }
+.workspace-nav-title :deep(.platform-current) { border-color:transparent; background:none; font-size:16px; }
+.workspace-nav-title :deep(.platform-current strong) { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+.workspace-nav-title :deep(.platform-choices) { min-width:200px; }
+.external-side .ext-actions { display:flex; flex-direction:column; gap:0; flex:none; }
+.external-side .ext-actions .ext-new { flex:none; min-height:40px; margin:0; padding-inline:12px; gap:12px; font-weight:450; }
+.external-side .ext-section.navigation-heading { margin:18px 12px 6px; padding:0; font-weight:500; }
+.external-side .live-count { color:var(--muted); }
+.external-side .phone-thread-list { min-height:0; flex:1; padding-inline:12px; }
+.phone-thread-list :deep(.phone-folder-toggle), .phone-thread-list :deep(.phone-thread),
+.phone-thread-list :deep(.phone-folder-thread) { min-height:39px; border-radius:9px; font-size:14px; }
+.phone-thread-list :deep(.phone-thread), .phone-thread-list :deep(.phone-folder-thread) { padding-block:6px; }
+.phone-thread-list :deep(.phone-folder-thread) { padding-inline:38px 12px; }
+.phone-thread-list :deep([aria-current=true]) { background:var(--control-active); }
+.phone-thread-list :deep(.phone-folder-toggle strong) { font-weight:500; }
+.phone-thread-list :deep(.phone-folder-list) { margin-inline:0; }
+.external-main :deep(.workspace-heading) { min-width:0; }
+.external-main .phone-header { gap:2px; }
+.external-main .phone-header :deep(.quick-trigger::before) { background:none; }
+.external-main .ext-transcript { max-width:784px; }
+.external-main .phone-composer-wrap { width:min(100%,784px); margin-inline:auto; }
+.external .workspace-composer {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  align-items:center;
+  gap:0;
+  padding:7px 11px 8px;
+  border-radius:23px;
+}
+.workspace-composer:has(.attachment-picker) { grid-template-columns:36px minmax(0,1fr); }
+.workspace-composer :deep(.owner-attachments), .workspace-composer :deep(.owner-input) { display:contents; }
+.workspace-composer :deep(.owner-attachments > :is(p,ul)), .workspace-composer textarea { grid-column:1 / -1; }
+.external .workspace-composer textarea {
+  min-height:49px;
+  padding:8px 7px 12px;
+  font-size:16px;
+  line-height:24px;
+}
+.workspace-composer :deep(.attachment-picker) { grid-column:1; grid-row:auto; order:1; }
+.workspace-composer :deep(.attachment-toggle) { color:var(--ink); }
+.workspace-composer :deep(.platform-tools) { order:1; min-height:36px; }
+.workspace-composer :deep(.phone-send) { width:34px; height:34px; }
+@media (width <= 700px) {
+  .workspace-composer :deep(.owner-input) { display:flex; align-items:center; grid-column:1 / -1; }
+  .workspace-composer :deep(.attachment-picker) { order:0; }
+  .workspace-composer :deep(.platform-tools) { grid-column:1 / -1; }
+  .external-side { background:var(--base); }
+  .external-side .ext-actions .ext-new, .external-side :deep(.search-trigger),
+  .phone-thread-list :deep(.phone-folder-toggle), .phone-thread-list :deep(.phone-thread),
+  .phone-thread-list :deep(.phone-folder-thread) { min-height:44px; }
+  .external-main .phone-composer-wrap { padding-inline:10px; }
+  .external .workspace-composer { padding:6px 10px 8px; }
+  .external .workspace-composer textarea { min-height:43px; font-size:16px; }
+  .external-main .phone-header :is(.phone-icon,.pin-button,.quick-trigger) { flex:none; width:34px; min-width:0; }
+}
