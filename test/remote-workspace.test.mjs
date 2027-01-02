@@ -7,6 +7,31 @@ import {request} from 'node:http'
 import {test} from 'node:test'
 import {mobileServer} from '../src/http.mjs'
 import {createRemoteWorkspace} from '../src/remote-workspace.mjs'
+import {createRemoteWindows} from '../src/remote-windows.mjs'
+
+test('Windows exposes only a verified local host and rechecks device access after probing', async () => {
+  const host = 'pc.example.ts.net:10443'
+  let url = 'https://pc.example.ts.net:7443'
+  const execute = async action => action === 'status' ? 'Status:   Ready\r\n' : url
+  const snapshot = {platform:'windows', displayModes:true, displays:[{primary:true,id:'DISPLAY1'}]}
+  const windowsStatus = createRemoteWindows(host, () => true, execute, async () => snapshot)
+  const grants = {check:async () => ({id:'phone'})}
+  const workspace = createRemoteWorkspace({windowsStatus, grants})
+  const context = {principal:{key:'user', recheck:async () => true}, cancelled:() => false}
+  const state = await workspace(null, context)
+  assert.equal(state.url, url + '/display/DISPLAY1')
+  assert.equal(state.match, true)
+  assert.equal(state.canRestore, false)
+  for (const action of ['takeover','landscape','hermes','prepare','windows','move','authorizeTakeover'])
+    await assert.rejects(workspace({action}, context), {statusCode:400})
+  await assert.rejects(workspace({action:'revoke'}, context), {statusCode:403})
+  url = 'https://other.example.ts.net:7443'
+  assert.equal((await windowsStatus()).url, undefined)
+  assert.equal((await createRemoteWindows(host, () => false)()).installed, false)
+  let checks = 0
+  context.principal.recheck = async () => ++checks === 1
+  await assert.rejects(workspace(null, context), {statusCode:403})
+})
 
 test('landscape validates CSS dimensions before starting and fits the virtual display to an even pixel grid',async()=>{
   let starts=0

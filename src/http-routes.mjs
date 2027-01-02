@@ -1,6 +1,7 @@
 import {threadName} from './thread-name.mjs';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {remoteInstalled} from './remote-mac.mjs';
+import {windowsRemoteInstalled} from './remote-windows.mjs';
 import {join} from 'node:path';
 import {imageKeyPattern} from './images.mjs';
 import {validateFiles} from './uploads.mjs';
@@ -91,7 +92,7 @@ export function createRoutes({gateway,owner,workspace,startup,maintenance,record
         } catch (error) {
           const code=error.statusCode ?? error.status;
           if (Number.isInteger(code) && code>=400 && code<600) return fail(code,error.message);
-          return fail(503,'无法操作远程工作区，请检查 Mac 上的 TailRemote。');
+          return fail(503,'无法操作远程工作区，请检查电脑上的 TailRemote。');
         }
       }
       if (ios && path==='/api/native/ios') {
@@ -215,8 +216,8 @@ export function createRoutes({gateway,owner,workspace,startup,maintenance,record
             result=await devices.route(viaShared?route+new URL(req.url,origin).search:route,body,ctx)
           }else result=await owner.request(route,body,ctx)
           if (route==='/status' && remoteWorkspace && (local || principal?.key) && linkHeader===undefined &&
-              (local || remoteInstalled()))
-            result={...result,remoteWorkspace:true}
+              (local || (windows ? windowsRemoteInstalled() : remoteInstalled())))
+            result={...result,remoteWorkspace:true,...(windows && {remoteWindows:true})}
           if(res.headersSent||res.destroyed)return
           if(viaPicture && Buffer.isBuffer(result?.bytes)){
             res.writeHead(200,{'Content-Type':result.mime,'Content-Length':result.bytes.length});

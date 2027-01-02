@@ -27,7 +27,7 @@ export function createRemoteGrants({directory,read=readSelf}) {
       const matches=(await devices()).filter(node=>node.ips.includes(ip))
       if (matches.length!==1) throw fail(403,'请使用同账号的 Tailscale 设备直连。')
       const {id,label,self}=matches[0]
-      if (await policy.disabled(id)) throw fail(403,'此设备的远程工作区已停用，请在 Mac 本机重新启用。')
+      if (await policy.disabled(id)) throw fail(403,'此设备的远程工作区已停用，请在本机重新启用。')
       return {id,label,self}
     },
     async list() {

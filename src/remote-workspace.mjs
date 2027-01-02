@@ -16,7 +16,7 @@ function landscapeSize({width,height}) {
   return size
 }
 
-export function createRemoteWorkspace({directory, hermesDestination, mac = createRemoteMac(), grants = createRemoteGrants({directory}), takeover = createTakeover({directory})}) {
+export function createRemoteWorkspace({directory, hermesDestination, windowsStatus, mac = windowsStatus ? null : createRemoteMac(), grants = createRemoteGrants({directory}), takeover = windowsStatus ? null : createTakeover({directory})}) {
   return async function workspace(body, {local, principal, ip, cancelled}) {
     let device
     async function verify(live) {
@@ -30,6 +30,11 @@ export function createRemoteWorkspace({directory, hermesDestination, mac = creat
     }
     const authorize=()=>verify(true)
     const owner=()=>local?'local':device.id
+    async function result(status) {
+      const devices = local ? await grants.list() : undefined
+      await authorize()
+      return local ? {...status,local,devices} : {...status,local,device}
+    }
     async function view(status) {
       status={...status,takeover:await takeover.status(owner(),local)}
       if(!local&&!device?.self&&status.running&&!status.takeover.active&&mac.desktopOrigin){
@@ -37,18 +42,19 @@ export function createRemoteWorkspace({directory, hermesDestination, mac = creat
         catch {status.message??='暂时无法读取主屏，请检查 TailRemote 后刷新。'}
       }
       if(device?.self && !status.takeover.active) status.takeover={...status.takeover,available:false,reason:'请从手机或其他设备发起接管。'}
-      await authorize()
-      return local ? {...status,local,devices:await grants.list()} : {...status,local,device}
+      return result(status)
     }
     await authorize()
-    if (!body) return view(await mac.status())
+    const currentStatus = async () => windowsStatus ? result(await windowsStatus()) : view(await mac.status())
+    if (!body) return currentStatus()
     const {action,id} = body
     if (action === 'enable' || action === 'revoke') {
-      if (!local) throw fail(403,'只能在这台 Mac 的本机页面管理设备。')
+      if (!local) throw fail(403,'只能在本机页面管理设备。')
       await grants.set(id,action === 'revoke')
-      if(action==='revoke') await takeover.revoke(id)
-      return view(await mac.status())
+      if(action==='revoke') await takeover?.revoke(id)
+      return currentStatus()
     }
+    if (windowsStatus) throw fail(400,'此 Windows 工作区不支持该操作。')
     if(action==='authorizeTakeover'){
       if(!local) throw fail(403,'只能在 Mac 本机申请系统权限。')
       await takeover.authorize()

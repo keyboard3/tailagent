@@ -15,6 +15,7 @@ const grant = {id:randomUUID(),label:'手机'}
 const url = 'https://mac.example.ts.net:7443/display/virtual'
 const mainUrl = 'https://mac.example.ts.net:7443/display/main'
 const wideUrl = mainUrl+'?orientation=landscape'
+const windowsFitUrl = wideUrl+'&fit=temporary'
 const adaptiveUrl = url+'?orientation=landscape'
 let desktop
 let disabled = false
@@ -23,7 +24,7 @@ let installed = true
 let takeover
 let request
 const actions = []
-async function connect(local,colorScheme=local?'light':'dark') {
+async function connect(local,colorScheme=local?'light':'dark',windows=false) {
   const page = await browser.newPage({
     viewport: local ? {width:1280,height:820} : {width:375,height:810},
     colorScheme,hasTouch:!local,isMobile:!local,serviceWorkers:'block'
@@ -32,11 +33,12 @@ async function connect(local,colorScheme=local?'light':'dark') {
   await page.route('**/*',async route=>{
     const req = route.request()
     const {origin:host,pathname} = new URL(req.url())
-    if([url,mainUrl,wideUrl,adaptiveUrl].includes(req.url()))return route.fulfill({contentType:'text/html',body:'TailRemote fixture'})
+    if([url,mainUrl,wideUrl,adaptiveUrl,windowsFitUrl].includes(req.url()))return route.fulfill({contentType:'text/html',body:'TailRemote fixture'})
     if(host!==origin)return route.abort()
     if(!pathname.startsWith('/api/'))return route.fulfill(await assets(pathname))
     const send = json=>route.fulfill({json})
     if(pathname==='/api/remote-workspace'){
+      if(windows)return send({platform:'windows',local,installed:true,running:true,match:true,url:mainUrl,device:grant})
       const body=req.postDataJSON()
       if(body)actions.push(body.action)
       if(body?.action==='revoke' && local)disabled=true
@@ -73,6 +75,14 @@ async function connect(local,colorScheme=local?'light':'dark') {
   return {page,panel,click}
 }
 try {
+  for(const theme of ['light','dark']){
+    const win=await connect(false,theme,true)
+    await win.panel.getByText('Windows 桌面',{exact:true}).waitFor()
+    assert.equal(await win.panel.getByText(/Mac|准备竖屏|接管电脑/).count(),0)
+    await win.click(theme==='light'?'自适应横屏':'横屏打开桌面')
+    await win.page.waitForURL(theme==='light'?windowsFitUrl:wideUrl)
+    await win.page.close()
+  }
   const phone=await connect(false)
   await phone.panel.getByText('当前设备 · 手机').waitFor()
   const timeline=phone.page.locator('.phone-timeline')

@@ -373,12 +373,13 @@ test('revocation during adaptive startup still finishes cleanup without masking 
 })
 
 test('only the active Landscape host with protocol 1 replaces both legacy helpers',async()=>{
+  const {normalize}=await import('node:path')
   const {landscape}=await import('../src/remote-mac.mjs')
   const official='/Applications/TailRemote.app/Contents/MacOS/TailRemote'
   const select=(running,version)=>displayTools(async(file,args)=>{
     if(file==='/bin/ps') return {stdout:running}
     assert.equal(file,'/usr/bin/plutil')
-    assert.equal(args.at(-1),landscape.replace('/MacOS/TailRemote','/Info.plist'))
+    assert.equal(args.at(-1),normalize(landscape.replace('/MacOS/TailRemote','/Info.plist')))
     return {stdout:JSON.stringify({TailRemoteWorkspaceDisplayVersion:version})}
   },()=>true)
   const old=await select(landscape)

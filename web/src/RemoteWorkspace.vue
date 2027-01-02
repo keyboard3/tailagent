@@ -2,8 +2,11 @@
 import { inject, onUnmounted, ref, watch } from 'vue'
 import { ArrowUpRight, Monitor, RefreshCw, X } from 'lucide-vue-next'
 
-type RemoteDevice = { id: string; label: string; disabled?: boolean }
+type RemoteDevice = { id: string; label: string; disabled?: boolean; self?: boolean }
 type Status = {
+  platform?: 'windows'
+  match?: boolean
+  canRestore?: boolean
   local: boolean
   device?: RemoteDevice
   devices?: RemoteDevice[]
@@ -180,7 +183,26 @@ onUnmounted(() => {
       <p v-else-if="busy || notice" role="status">{{ busy ? '正在处理…' : notice }}</p>
       <template v-if="status && !error">
         <p v-if="status.device">当前设备 · {{ status.device.label }}</p>
-        <section v-if="status.takeover?.active">
+        <section v-if="status.platform === 'windows'">
+          <h3>Windows 桌面</h3>
+          <template v-if="status.running && status.url">
+            <p v-if="status.local || status.device?.self">TailRemote 已就绪。请从另一台设备打开桌面。</p>
+            <template v-else>
+              <p>横屏版 TailRemote 会自动旋转画面。使用官方版时，请开启自动旋转并横放手机。</p>
+              <p v-if="status.match && !status.canRestore">自适应会临时切换主屏到最接近手机比例的分辨率，可能留有少量黑边。最后一个连接结束后，TailRemote 会尝试恢复。</p>
+              <p v-if="status.canRestore">当前主屏已有可恢复的显示设置。</p>
+              <button v-if="status.match && !status.canRestore" type="button" class="primary" :disabled="busy"
+                @click="openDesktop(status.url + '?orientation=landscape&fit=temporary')">
+                自适应横屏 <ArrowUpRight :size="16" />
+              </button>
+              <button type="button" :disabled="busy" @click="openDesktop(status.url + '?orientation=landscape')">
+                横屏打开桌面 <ArrowUpRight :size="16" />
+              </button>
+              <button type="button" :disabled="busy" @click="openDesktop(status.url)">原始桌面 <ArrowUpRight :size="16" /></button>
+            </template>
+          </template>
+        </section>
+        <section v-else-if="status.takeover?.active">
           <h3>电脑接管中</h3>
           <p>断开后自动恢复桌面，单次最长 2 小时。</p>
           <p v-if="status.takeover.reason">{{ status.takeover.reason }}</p>
@@ -249,7 +271,7 @@ onUnmounted(() => {
         </template>
         <section v-if="status.local">
           <h3>同账号设备</h3>
-          <p>同一 Tailscale 账号的设备默认可用。停用会阻止该设备通过 TailAgent 管理窗口，TailRemote 直连权限需单独管理。</p>
+          <p>同一 Tailscale 账号的设备默认可用。停用会阻止该设备通过 TailAgent 使用远程工作区，TailRemote 直连权限需单独管理。</p>
           <div v-for="device in status.devices" :key="device.id" class="row">
             <span>{{ device.label }} · {{ device.id.slice(0, 8) }}{{ device.disabled ? ' · 已停用' : '' }}</span>
             <button type="button" :disabled="busy" @click="send({ action: device.disabled ? 'enable' : 'revoke', id: device.id })">{{ device.disabled ? '重新启用' : '停用' }}</button>

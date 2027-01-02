@@ -12,6 +12,7 @@ import {createWebProcess} from './web-process.mjs';
 import {createRoutes} from './http-routes.mjs';
 import {createFirstConnection} from './first-connection.mjs';
 import {createRemoteWorkspace} from './remote-workspace.mjs';
+import {createRemoteWindows} from './remote-windows.mjs';
 import {sourceId} from './build-identity.mjs';
 
 // A staged route switch keeps the original listener and its shared services.
@@ -42,8 +43,9 @@ export function mobileServer(gateway, {
   const serveAsset=web?.serveAsset??createWebAssets({dist,windows,diagnostics});
   // These objects belong to the listener, never to an individual release.
   const firstConnection=!diagnostics && createFirstConnection({...connectionOptions,gateway,owner,tailnetHost});
-  if (!windows && !diagnostics && owner && process.platform === 'darwin' && tailnetHost) {
-    remoteWorkspace ??= createRemoteWorkspace({directory:localPath('remote-workspace'),hermesDestination:owner.hermesDestination});
+  if (!diagnostics && owner && tailnetHost && (windows ? process.platform === 'win32' : process.platform === 'darwin')) {
+    remoteWorkspace ??= createRemoteWorkspace({directory:localPath('remote-workspace'),hermesDestination:owner.hermesDestination,
+      windowsStatus:windows ? createRemoteWindows(tailnetHost) : undefined});
   }
   const shared={gateway,owner,workspace,startup,maintenance,records,tailnetHost,push,ios,diagnostics,windows,firstConnection,remoteWorkspace,
     backendId,windowsEvents,identify,devices,subscribe,subscribeList,uploads:{count:0}};

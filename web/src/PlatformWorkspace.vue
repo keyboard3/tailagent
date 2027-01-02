@@ -268,9 +268,10 @@ function answerSettled(message:string,session:string,questionId:string,connectio
 const permission = computed(()=>hermes ? undefined : current.value?.permission)
 const workspace = ref<InstanceType<typeof RemoteWorkspace>>()
 const workspaceEnabled = inject('remoteWorkspaceAvailable', ref(false))
+const remoteWindows = inject('remoteWindows', ref(false))
 const hermesTask = computed(()=>{
   const view=current.value
-  if(!view||!hermesWaiting.value||!workspaceEnabled.value||props.remote||!hermesPath.value||
+  if(!view||!hermesWaiting.value||!workspaceEnabled.value||remoteWindows.value||props.remote||!hermesPath.value||
      unavailable.value||error.value||pendingCheck.value||pendingStop.value)return
   return {id:view.id,epoch:epoch.value,target:view.hermesTarget,ticket:view.hermesTicket}
 })
