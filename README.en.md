@@ -1,25 +1,32 @@
-# TailAgent — Codex Web UI & Mobile App
+# TailAgent · A personal AI workspace across devices
 
-**A self-hosted web and mobile client for OpenAI Codex, Hermes Agent, DeepSeek Harness and Antigravity.**
+Start a coding task on your computer, then check progress, answer questions and approve actions from your phone. Send selected text to Hermes for a follow-up task, or open the remote desktop to inspect the result yourself.
 
-Run TailAgent on your Windows PC or Mac. Connect over your private Tailscale network from a mobile browser, a Home Screen web app or a self-built iOS or Android app. Your assistants and projects stay on your computer. Keep it awake and online.
+TailAgent is a self-hosted Codex Web UI and mobile client with support for Hermes Agent, DeepSeek Harness and Antigravity. Your assistants and projects stay on your Windows PC or Mac. Your phone connects over a private Tailscale network. **Start with Codex alone. Hermes and remote desktop access are optional.**
 
-[简体中文](README.md) · [Quick start](#quick-start) · [Supported assistants](#supported-assistants) · [User guide](docs/guide.md) · [MIT license](LICENSE)
+[简体中文](README.md) · [Quick start](#quick-start) · [Supported assistants](#supported-assistants) · [Remote desktop](#remote-desktop-experimental) · [User guide](docs/guide.md)
 
 ## On your phone
 
-| Browse conversations | Answer a question | Review the result |
+| Check installed assistants | Review a handoff to Hermes | Choose a Windows display mode |
 | :---: | :---: | :---: |
-| <img src="docs/assets/shared-list.png" width="280" alt="Codex shared conversations on a phone"> | <img src="docs/assets/shared-question.png" width="280" alt="Answering a Codex question in the original thread"> | <img src="docs/assets/shared-result.png" width="280" alt="Reading the result of a Codex task"> |
+| <img src="docs/assets/agent-management.png" width="280" alt="Check installed assistants"> | <img src="docs/assets/hermes-handoff.png" width="280" alt="Review a handoff to Hermes"> | <img src="docs/assets/windows-workspace.png" width="280" alt="Choose a Windows display mode"> |
 
-*Screenshots show the current Codex shared workspace with simulated data. TailAgent is an unofficial, self-hosted beta for one person. The interface is in Simplified Chinese. The project is independent of OpenAI.*
+*Screenshots show the running web client with sample conversations and simulated devices. The third screen shows the desktop launcher. TailAgent is an unofficial personal beta with a Simplified Chinese interface and no affiliation with OpenAI.*
 
-## Key features
+- **Continue a task.** Find questions, approvals, running tasks and unread replies in the inbox. Add instructions in the original thread, inspect tool activity and review attachments and code changes. [Respond to requests](docs/guide.md#respond-to-requests)
+- **Switch computers.** Browse projects and Codex conversations on compatible devices under the same account, subject to device permissions. Upload files through a direct connection to the target host. [Device switching (experimental)](docs/guide.md#device-switching-experimental)
+- **Hand work to Hermes.** Connect the main client directly to Codex and the Hermes desktop gateway on the same host. Select text, check the destination and edit the task. Only the text you confirm is sent. Follow the receipt to the new conversation and return to the source message. Switching assistants never forwards a conversation automatically. [Handoffs and subtasks (experimental)](docs/guide.md#local-assistants-experimental)
+- **Get notified.** Enable notifications on supported devices and browsers to catch requests and review results. [Notification setup](docs/guide.md#windows-and-mac-notifications)
 
-- **Track several projects.** Pin frequent conversations and open **会话与进度** to find questions, approvals and unread replies. On wide screens, the quick switch button sits to the left of the model selector in the composer toolbar. When the toolbar is unavailable, use the button in the sidebar. Switching assistants leaves running tasks active.
-- **Keep work moving.** Answer questions, review supported approvals and send follow-up instructions in a shared Codex thread. If a task stops and **恢复执行** appears, resume it in the same thread.
-- **Check the result.** Read replies, inspect execution steps and review code changes. Open links that allow embedding in a movable, resizable window alongside the conversation.
-- **Monitor context usage.** See how much of the context window a conversation uses when the assistant reports usage and capacity.
+<details>
+<summary>See a shared Codex conversation</summary>
+
+| Find a pending question | Answer in the original thread | Review the result |
+| :---: | :---: | :---: |
+| <img src="docs/assets/shared-list.png" width="260" alt="Shared conversations"> | <img src="docs/assets/shared-question.png" width="260" alt="Answer a Codex question"> | <img src="docs/assets/shared-result.png" width="260" alt="Review the Codex reply"> |
+
+</details>
 
 ## Moving between devices
 
@@ -28,6 +35,10 @@ Start a task on your computer and answer questions from your phone. Keep your Wi
 **Already use a proxy on Android?** Choose FlClash with built-in Tailscale. Route connections to your host through the Tailscale outbound while keeping your usual rules for other traffic. On iPhone and iPad, use official Tailscale. See [network setup and routing examples](docs/network.md).
 
 ## Quick start
+
+Give this prompt to a coding assistant on your host computer, or follow the manual steps below.
+
+> Install TailAgent on this computer using the README at https://github.com/keyboard3/tailagent. Check existing services and Tailscale routes first and preserve their settings. Set up the shared Codex connection for this OS, then verify local and private phone access. Tell me before any sign-in, permission prompt or desktop app restart.
 
 > [!WARNING]
 > **There is no app login.** Anyone who can reach the service, including other local users, may be able to read conversations and images, upload files, change pins and send instructions to your assistants. Use a trusted personal computer. Restrict Tailscale access to your own devices before enabling remote access. Keep the service off the public internet and shared LANs. Never enable Funnel.
@@ -75,26 +86,46 @@ npm run doctor
 2. Once the host verifies its private route and HTTPS home page, open the address in your phone’s browser or scan the QR code inside the [mobile app](mobile/README.md) on the same tailnet. Select a thread. If the list is empty, create a thread on the desktop first.
 3. The code contains only the private home URL. It disappears after one minute, but the URL stays valid. Tap **重新检查** to show it again. Scanning does not grant write access. [Troubleshoot the connection](docs/guide.md#connection-checks)
 
+## Remote desktop (experimental)
+
+Connect directly to the host and open **远程工作区** in the conversation toolbar. TailRemote is an optional, separately installed component. Restrict TCP 7443 to your own devices as well. Disabling a device in TailAgent only controls access through the workspace.
+
+| Host | Supported behavior |
+| --- | --- |
+| Windows 10/11 x64 | The custom viewer supports rotation. With **自适应横屏**, a single touch viewer can temporarily switch the physical primary display to a supported resolution. Some letterboxing may remain. The host attempts to restore the original mode after the last viewer disconnects. |
+| macOS | The separate Landscape development app supports landscape takeover and virtual displays. Grant Screen Recording and Accessibility permissions. Mirroring and window adjustments affect the local desktop. |
+
+After setting up TailAgent on a new Windows PC, give your local assistant this prompt.
+
+> Follow SKILL.md at https://github.com/keyboard3/tailremote/tree/landscape to set up adaptive landscape on Windows. Check the installed version, run `node windows/install-landscape.mjs` from the fork in an elevated terminal as the same desktop user, and verify the viewer and TailAgent entry. Preserve the existing installation if versions conflict.
+
+The installer targets TailRemote 2.6.1. Check touch input, aspect ratio and restoration with a real phone. [Windows and Mac setup and verification](docs/guide.md#optional-tailremote-desktop-access) · [Separate fork and AGPL-3.0 license](https://github.com/keyboard3/tailremote/blob/landscape/LICENSE)
+
 ## Supported assistants
 
 | Assistant and mode | Conversations | Questions and approvals |
 | --- | --- | --- |
-| Codex Web UI & Mobile App · Shared workspace | Start, resume, steer, interrupt and inspect execution steps | Respond to supported requests on your phone |
-| Hermes Agent Web UI (experimental) | Resume, load history and see tool summaries through the desktop gateway, with ACP fallback | When the gateway reports a wait, respond in Hermes |
-| DeepSeek Harness Web UI (experimental) | Browse by project and resume via ACP. History previews depend on local logs and runtime support. | No pending requests inferred from ACP |
-| Antigravity Desktop (macOS, experimental) | Stream replies and supported tool activity in an existing App conversation and send text. Requires the local TailAgent sidecar. | Handle approvals and stops in the App. If delivery is uncertain, check the App before retrying. |
-| Antigravity CLI (experimental) | Install and sign in to `agy`. Use `/resume` → Other to import an App conversation, then refresh. Replies stay in the CLI copy. | Only the directly connected main client can approve a tool once |
+| Codex shared workspace | Start, resume, steer, interrupt and inspect execution steps | Respond to supported requests on your phone, including one-time approval for some MCP actions |
+| Hermes Agent (experimental) | Desktop gateway history, tool summaries, subtasks and handoffs. ACP fallback has fewer capabilities. | Answer individual questions over a direct gateway connection and steer eligible tasks. Handle multi-select, batches and tool approvals in Hermes. |
+| DeepSeek Harness (experimental) | Browse by project and resume via ACP. History previews depend on local logs and runtime support. | No pending requests inferred from ACP |
+| Antigravity Desktop (macOS, experimental) | Use the local sidecar to continue original conversations, stream replies, view available tool activity and preselect models. | Approve and stop in the desktop app. Check uncertain sends before retrying. |
+| Antigravity CLI (experimental) | Sign in to `agy` to create, replay and resume via ACP. After importing an app conversation with `/resume` → Other, replies stay in the CLI copy. | Only the directly connected main client can approve a tool once |
+
+<details>
+<summary>Antigravity setup, model selection and reconnection</summary>
 
 In direct connections, open the account panel for CLI quota and reset times. The App may use a different account. CLI chats display streamed replies, model and effort controls, and context usage when provided by ACP. Desktop conversations preselect the last generation’s model and effort when its exact ID is available in the CLI list. Each message requests the selected variant. You can change it before sending. Unmatched models fall back to the App default. A notice appears when the App reports a different model for your request. The live view shows streamed text and the App’s context estimate. A running tool may initially have a generic label until the App reports its type. The indexed view can lag during reconnection. You can edit drafts while sending is paused. When the live view returns and the conversation is idle, check the history before sending manually. Reconnecting does not resend messages.
 
 On macOS, start Antigravity App first. Run `/usr/bin/python3 -IB scripts/install-agy-sidecar.py` once to enable the local bridge. This updates the App configuration directly, without its review dialog. It grants no tool permissions. The bridge lets the current OS user and authorized direct TailAgent clients read indexed conversations and continue them as the user. Disable it under Automations → TailAgent 桌面会话. Search results may lag or omit content.
 
-Each assistant uses its own local permissions and billing settings. [Assistant setup and limits](docs/guide.md#local-assistants-experimental)
+</details>
+
+Each assistant uses its own local permissions and billing settings. [Assistant setup and limits](docs/guide.md#local-assistants-experimental) · [TailAgent MIT license](LICENSE)
 
 ## Further reading
 
 - [Reading and copying](docs/guide.md#mobile-reading) · [Images and documents](docs/guide.md#images-and-documents) · [Projects and change previews](docs/guide.md#projects-and-change-previews)
-- [Device switching](docs/guide.md#device-switching-experimental). Compatible personal devices on the same Tailscale account automatically share read and write access.
+- [Device switching](docs/guide.md#device-switching-experimental). Check which devices on your Tailscale account can read and write Codex conversations.
 - [Mac verification](docs/collaboration.md) (legacy Web control experiment). Approve each read-only check from a Windows project thread. Both computers need clean copies of the same repository at the same commit.
 - [Updates and rollback](docs/guide.md#updates-and-rollback) · [Windows login task](WINDOWS.md#windows-管理器与系统更新) · [macOS LaunchAgent](docs/guide.md#macos-shared-startup-and-phone-access)
 - [Mobile apps and PWA](docs/guide.md#mobile-apps) · [Notifications](docs/guide.md#windows-and-mac-notifications)

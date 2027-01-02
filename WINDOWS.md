@@ -87,3 +87,25 @@ Desktop and Relay share the official App Server through a local connection. Use 
 The Windows tests include mock dispatch, lock ownership, account isolation and duplicate submission handling. macOS uses its existing socket transport and needs its own regression check.
 
 The full `npm.cmd test` command still includes macOS and POSIX fixtures, including Unix socket paths, file modes and Web Push storage. Run that suite separately in its supported environment. The Windows command does not exercise a real send.
+
+## Optional TailRemote desktop access
+
+**可选安装 Windows 自适应横屏。** 先完成上方主站安装，用同一桌面账号启动 TailAgent 并启用 Tailscale 访问。确认 MagicDNS 和 HTTPS 已开启，限制 TCP 7443 仅供自己的设备访问。关闭所有远控连接。在仓库外的父目录中打开管理员 PowerShell，首次安装执行以下命令。已有 `landscape` 检出目录时，直接进入该目录运行最后一行。
+
+脚本适用于 Windows 10/11 x64，要求 Node.js 20.19+，主站仍建议使用 22.22.0。新机会安装官方 2.6.1 主机；已装该版本时请先启动，其他版本会提示冲突并停止。仅测试构建可加 `--check`。完成后按[中文指南](docs/guide.zh-CN.md#可选的-tailremote-桌面访问)在手机上核对触控和断开恢复。
+
+To use **自适应横屏** from a phone, use a Windows 10/11 x64 host with Node.js 20.19 or later. Sign in to Tailscale, enable MagicDNS and HTTPS, and confirm that TailAgent is running with Tailscale access. Close remote viewers. If TailRemote 2.6.1 is already installed, start its host. Restrict TCP 7443 to your own devices. Open an elevated PowerShell under the same desktop account in the parent directory where you want to clone the fork. For an existing `landscape` checkout, run only the last command from its root. [Fork installation instructions at `2ec1226`](https://github.com/keyboard3/tailremote/blob/2ec1226/README.md#landscape-viewer-development-fork)
+
+```powershell
+git clone --branch landscape --single-branch https://github.com/keyboard3/tailremote.git
+cd tailremote
+node windows/install-landscape.mjs
+```
+
+On a fresh machine, the script verifies and installs the upstream 2.6.1 x64 host in Program Files. It preserves other host versions. It replaces the host's viewer HTML, CSS and JavaScript and checks the served viewer on 7443 and local TailAgent on 4327. Rerun it after replacing the host files. `node windows/install-landscape.mjs --check` performs an isolated build and staging test without touching the installed host.
+
+1. From a second touch device on your tailnet, choose **自适应横屏** in TailAgent. After the first frame, check the picture and touch input. The viewer requests one temporary resolution change for a single viewer on the physical primary display. Pending restores take precedence, and supported display modes may leave narrow bars.
+2. Disconnect the last viewer and check that the original resolution returns after three seconds of host idle time. Use **Restore** in the TailRemote Display panel if needed.
+3. Choose **横屏打开桌面** to check rotation alone.
+
+On Mac, the fork instead builds a separate **TailRemote Landscape** app using `bash macos/install.sh --debug`. See the [Mac development installation and permission steps](https://github.com/keyboard3/tailremote/blob/2ec1226/README.md#macos-development-install).

@@ -216,6 +216,14 @@ tailscale serve status
 
 On Mac, the route persists after the web app exits. Run `tailscale serve --https=10443 off` to remove that route and stop the web process separately.
 
+## Optional TailRemote desktop access
+
+For adaptive landscape on Windows, start TailAgent with Tailscale access on Windows 10/11 x64 with Node.js 20.19 or later. Sign in to Tailscale and enable MagicDNS and HTTPS. Close remote viewers, then run `node windows/install-landscape.mjs` as administrator under the same desktop account from the TailRemote fork's `landscape` checkout. The script installs the upstream 2.6.1 host on a fresh machine and replaces its web viewer assets. `--check` runs an isolated build and staging test. [Fork installation instructions at `2ec1226`](https://github.com/keyboard3/tailremote/blob/2ec1226/README.md#landscape-viewer-development-fork)
+
+From a second touch device on the tailnet, open **自适应横屏** in TailAgent and check the display after the first frame. Temporary resolution changes require one viewer on the physical primary display and use supported resolutions. Disconnect the last viewer and check that the original resolution returns after three seconds of idle time. Choose **横屏打开桌面** for rotation alone. See the [Windows installation and verification steps](../WINDOWS.md#optional-tailremote-desktop-access) for details.
+
+On Mac, `bash macos/install.sh --debug` builds a separate **TailRemote Landscape** app under `~/Applications` with its own settings and permissions. The Mac app can temporarily change resolution or mirror a portrait display and fit windows. [Mac development installation and display permissions](https://github.com/keyboard3/tailremote/blob/2ec1226/README.md#macos-development-install)
+
 ## Mobile apps
 
 | On your phone | How to get started |

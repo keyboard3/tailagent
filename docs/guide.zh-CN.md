@@ -180,6 +180,14 @@ tailscale serve status
 
 Mac 的 Serve 路由在网页退出后仍然保留。要关闭该入口，运行 `tailscale serve --https=10443 off`，并单独停止网页进程。
 
+## 可选的 TailRemote 桌面访问
+
+Windows 自适应横屏需要 Windows 10/11 x64、Node.js 20.19 或更高版本。登录 Tailscale，启用 MagicDNS 和 HTTPS，并启动支持 Tailscale 访问的 TailAgent。断开远程观看后，用同一桌面账户打开管理员终端，在 TailRemote 分支 `landscape` 的检出目录运行 `node windows/install-landscape.mjs`。脚本会在新机上安装上游 2.6.1 主机并替换其网页观看器资源。`--check` 只做隔离构建和暂存测试。[分支 `2ec1226` 安装说明](https://github.com/keyboard3/tailremote/blob/2ec1226/README.md#landscape-viewer-development-fork)
+
+在同一 Tailscale 私网上用另一台触屏设备打开 TailAgent 的 **自适应横屏**，看到首帧后检查画面。临时分辨率调整要求只有一个观看会话且目标是实体主显示器，分辨率以显示器支持的模式为准。断开最后一个观看会话，空闲三秒后检查原分辨率是否恢复。只需旋转画面时选 **横屏打开桌面**。[Windows 安装和验收细节](../WINDOWS.md#optional-tailremote-desktop-access)
+
+Mac 使用 `bash macos/install.sh --debug` 在 `~/Applications` 构建独立的 **TailRemote Landscape** 应用，有自己的设置和权限。Mac 版可临时调整分辨率，也可镜像竖屏显示器并调整窗口布局。[Mac 开发版安装与权限](https://github.com/keyboard3/tailremote/blob/2ec1226/README.md#macos-development-install)
+
 ## 移动客户端
 
 | 使用方式 | 如何开始 |
