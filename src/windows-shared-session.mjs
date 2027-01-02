@@ -19,6 +19,15 @@ import { openWindowsBridge, sameInstance } from './windows-shared-bridge.mjs';
 import { inspectLocalProcess } from './windows-shared-peer.mjs';
 import { createTransport } from './transport.mjs';
 
+export function windowsSharedDesktopEnv(env, bridgeUrl) {
+  return {
+    ...env,
+    CODEX_APP_SERVER_WS_URL: bridgeUrl,
+    // 共享服务早于桌面端启动，由桌面端按会话传递浏览器访问配置。
+    CODEX_APP_SERVER_USE_LOCAL_DAEMON: '1',
+  };
+}
+
 async function testPort() {
   const server=createServer();
   server.listen(0,'127.0.0.1');
@@ -139,7 +148,7 @@ export async function startWindowsSession({records, authorizeRelay, report, sign
         if (current.running || current.executable !== executable || !live() || !bridge.connected(me))throw Error('already running');
         signal.throwIfAborted();
         report('launching', '正在启动共享桌面。');
-        const child=spawn(app,[],{env:{...process.env,CODEX_APP_SERVER_WS_URL:bridge.url},cwd:home,stdio:'ignore'});
+        const child=spawn(app,[],{env:windowsSharedDesktopEnv(process.env,bridge.url),cwd:home,stdio:'ignore'});
         child.on('error', () => {});
         await once(child,'spawn');
         launched=true;
